@@ -222,7 +222,10 @@ if [[ ! -f "$PREFIX/lib/libuchardet.a" ]]; then
 fi
 if [[ ! -f "$PREFIX/lib/libiconv.a" ]]; then
     if [[ ! -d "$TP/libiconv-1.18" ]]; then
-        (cd "$TP" && wget -q -O libiconv-1.18.tar.gz https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz && sha_check libiconv-1.18.tar.gz "$LIBICONV_SHA256" && tar -xzf libiconv-1.18.tar.gz)
+        (cd "$TP" && bash "$CAND_SRC/scripts/download-source.sh" libiconv-1.18.tar.gz "$LIBICONV_SHA256" \
+            https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz \
+            https://mirrors.kernel.org/gnu/libiconv/libiconv-1.18.tar.gz && \
+            tar -xzf libiconv-1.18.tar.gz)
     fi
     # libiconv: build ONLY lib/ (the conversion library). srclib/ (gnulib
     # helpers for the iconv CLI) does not compile against Vita newlib

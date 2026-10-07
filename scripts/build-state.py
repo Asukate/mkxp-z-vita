@@ -36,7 +36,7 @@ def state(kind, ws, profile):
     if kind == 'dependencies':
         # EasyRPG inputs are verified separately by easyrpg-state.py.
         dependency_inputs = inputs('deps', 'linux/toolchain-vita.cmake',
-            'scripts/bootstrap-vita.sh', 'scripts/ruby-merge-archive.sh', 'scripts/ruby-install-headers.sh')
+            'scripts/bootstrap-vita.sh', 'scripts/download-source.sh', 'scripts/ruby-merge-archive.sh', 'scripts/ruby-install-headers.sh')
         result['inputs_sha256'] = digest(p for p in dependency_inputs
             if 'deps/patches/easyrpg/' not in str(p.relative_to(ROOT)))
     else:
