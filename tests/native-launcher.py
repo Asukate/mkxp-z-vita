@@ -993,7 +993,7 @@ class NativeLauncher(unittest.TestCase):
         self.assertEqual(found['MzGame'], ('game', 6))   # no window title: the folder name
         self.assertEqual(found['MvZip.zip'], ('zip', 5))
         self.assertEqual(found['Website/'], ('folder', None))
-        # Cross launches unpacked MV/MZ games on the mvmz backend; ZIP asks to unpack first.
+        # Cross launches unpacked MV/MZ games on the mvmz backend.
         names = [e['name'] for e in state['homeEntries']]
         state = self.ui('down,'*names.index('Bunny Quest') + 'cross')
         self.assertTrue(state['launchRequested'])
@@ -1001,11 +1001,13 @@ class NativeLauncher(unittest.TestCase):
         sel = json.loads((self.root/'selection.json').read_text())
         self.assertEqual(sel['backend'], 'mvmz')
         self.assertEqual(sel['engine'], 'mv')
+        names = [e['name'] for e in self.ui()['homeEntries']]
         state = self.ui('down,'*names.index('MzGame') + 'cross')
         self.assertTrue(state['launchRequested'])
         sel = json.loads((self.root/'selection.json').read_text())
         self.assertEqual(sel['backend'], 'mvmz')
         self.assertEqual(sel['engine'], 'mz')
+        names = [e['name'] for e in self.ui()['homeEntries']]
         state = self.ui('down,'*names.index('MvZip.zip') + 'cross')
         self.assertTrue(state['launchRequested'])
         sel = json.loads((self.root/'selection.json').read_text())
