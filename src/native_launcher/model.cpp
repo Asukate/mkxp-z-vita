@@ -2004,6 +2004,20 @@ Json Model::launch(const Entry &e, Progress progress, PreparationStatus status) 
     v["save"] = join(saveBase, key(e.node.identity(paths)));
     return writeSelection(e, selection);
   }
+  if (e.version == formatMV || e.version == formatMZ) {
+    bool unpacked = !e.node.archive && e.node.root == paths.at("cache");
+    auto folder = e.node.archive ? prepareZip(e.node, progress)
+                  : unpacked || e.node.root == paths.at("games") ? e.node.relative
+                                                                 : e.node.path();
+    auto selection = object();
+    auto &v = selection.as_object();
+    v["backend"] = "mvmz";
+    v["schema"] = Json::integer_type(1);
+    v["config"] = key(e.node.identity(paths));
+    v["project"] = e.node.archive || unpacked ? paths.at("cache/" + folder) : e.node.path();
+    v["engine"] = e.version == formatMZ ? "mz" : "mv";
+    return writeSelection(e, selection);
+  }
   auto mounts = e.version == 4 ? std::vector<Mount>{} : resolveRtp(e.node);
   // A game unpacked from a ZIP that is gone runs from its unpacked copy.
   bool unpacked = !e.node.archive && e.node.root == paths.at("cache");

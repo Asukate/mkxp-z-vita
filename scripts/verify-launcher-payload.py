@@ -176,6 +176,19 @@ def main() -> int:
                 raise ValueError('Dante 98 runtime contains a developer home path')
             picker_names |= {'opendt.self', 'runtime/opendt-manifest.json',
                              'licenses/opendt/OpenDT.txt', 'licenses/opendt/ymfm.txt'}
+        if 'mvmz.self' in names or 'runtime/mvmz-manifest.json' in names:
+            backend = json.loads(vpk.read('runtime/mvmz-manifest.json'))
+            binary = vpk.read('mvmz.self')
+            image = self_payload(binary) if binary else b''
+            if not image or b'HardRPG MVMZ backend' not in image:
+                raise ValueError('MV/MZ runtime needs the HardRPG entry point')
+            if hashlib.sha256(binary).hexdigest() != backend.get('sha256'):
+                raise ValueError('MV/MZ runtime hash differs')
+            if not test and developer_home_paths(image):
+                raise ValueError('MV/MZ runtime contains a developer home path')
+            picker_names |= {'mvmz.self', 'runtime/mvmz-manifest.json'}
+            for asset, digest in backend.get('assets', {}).items():
+                expected[asset] = digest
         if metadata.get('ATTRIBUTE2', 0) & 12 != 12:
             raise ValueError('the engine requires ATTRIBUTE2=12 extended memory flags')
         wanted = set(expected) | {"eboot.bin", "sce_sys/param.sfo"} | picker_names

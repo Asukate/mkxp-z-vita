@@ -51,7 +51,7 @@ Json listing(const std::vector<Entry> &list, const Paths &paths) {
     o["inner"] = e.node.inner;
     o["config"] = key(e.node.identity(paths));
     o["rgss"] = e.version <= 3 ? e.version : 0;
-    if (e.version == 4 || e.version == formatPC98) {
+    if (e.version == 4 || e.version == formatMV || e.version == formatMZ || e.version == formatPC98) {
       o["format"] = e.version;
       o["backend"] = engineFor(e.version)->id;
     }

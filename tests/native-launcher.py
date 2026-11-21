@@ -993,17 +993,24 @@ class NativeLauncher(unittest.TestCase):
         self.assertEqual(found['MzGame'], ('game', 6))   # no window title: the folder name
         self.assertEqual(found['MvZip.zip'], ('zip', 5))
         self.assertEqual(found['Website/'], ('folder', None))
-        # Cross says what it is instead of starting anything; so do its settings.
+        # Cross launches unpacked MV/MZ games on the mvmz backend; ZIP asks to unpack first.
         names = [e['name'] for e in state['homeEntries']]
         state = self.ui('down,'*names.index('Bunny Quest') + 'cross')
-        self.assertFalse(state['launchRequested'])
-        self.assertEqual(state['launchingName'], '')
-        self.assertEqual(state['message'], 'RPG Maker MV game detected. HardRPG cannot run MV or MZ games yet: '
-                                           'support is coming in a future version.')
-        self.assertIn('MZ game detected', self.ui('down,'*names.index('MzGame') + 'cross')['message'])
-        self.assertIn('MV game detected', self.ui('down,'*names.index('MvZip.zip') + 'cross')['message'])
-        self.assertIn('MV game detected', self.ui('down,'*names.index('Bunny Quest') + GAME)['message'])
-        self.assertFalse(self.ui('down,'*names.index('Bunny Quest') + GAME)['gameOptions'])
+        self.assertTrue(state['launchRequested'])
+        self.assertEqual(state['launchingName'], 'Bunny Quest')
+        sel = json.loads((self.root/'selection.json').read_text())
+        self.assertEqual(sel['backend'], 'mvmz')
+        self.assertEqual(sel['engine'], 'mv')
+        state = self.ui('down,'*names.index('MzGame') + 'cross')
+        self.assertTrue(state['launchRequested'])
+        sel = json.loads((self.root/'selection.json').read_text())
+        self.assertEqual(sel['backend'], 'mvmz')
+        self.assertEqual(sel['engine'], 'mz')
+        state = self.ui('down,'*names.index('MvZip.zip') + 'cross')
+        self.assertTrue(state['launchRequested'])
+        sel = json.loads((self.root/'selection.json').read_text())
+        self.assertEqual(sel['backend'], 'mvmz')
+        self.assertEqual(sel['engine'], 'mv')
         # Every view draws them.
         for view in ['list', 'carousel', 'grid']:
             (self.root/'launcher-preferences.json').write_text('{"homeView": "%s", "welcomeSeen": true}' % view)

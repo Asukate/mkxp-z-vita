@@ -10,16 +10,18 @@ PROFILE="real-vita"
 EASY_WS=""
 NP2_WS=""
 ODT_WS=""
+MVMZ_WS=""
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -h|--help) printf 'usage: %s [--ws DIR] [--profile real-vita|vita3k] [--out DIR] [--title-id ID] [--easyrpg-ws DIR] [--np2kai-ws DIR] [--opendt-ws DIR]\n' "$0"; exit 0;;
-        --ws|--profile|-j|--out|--title-id|--easyrpg-ws|--np2kai-ws|--opendt-ws)
+        -h|--help) printf 'usage: %s [--ws DIR] [--profile real-vita|vita3k] [--out DIR] [--title-id ID] [--easyrpg-ws DIR] [--np2kai-ws DIR] [--opendt-ws DIR] [--mvmz-ws DIR]\n' "$0"; exit 0;;
+        --ws|--profile|-j|--out|--title-id|--easyrpg-ws|--np2kai-ws|--opendt-ws|--mvmz-ws)
             [[ $# -ge 2 && "$2" != --* && -n "$2" ]] || { printf 'missing value for %s\n' "$1" >&2; exit 2; } ;;
     esac
     case "$1" in
         --easyrpg-ws) EASY_WS="$2"; shift 2;;
         --np2kai-ws) NP2_WS="$2"; shift 2;;
         --opendt-ws) ODT_WS="$2"; shift 2;;
+        --mvmz-ws) MVMZ_WS="$2"; shift 2;;
         --ws) WS="$2"; shift 2;;
         --out) OUT="$2"; shift 2;;
         --title-id) TITLE_ID="$2"; shift 2;;
@@ -130,6 +132,21 @@ if [[ -n "$ODT_WS" ]]; then
               -a "$ODT_WS/runtime/licenses/ymfm.txt=licenses/opendt/ymfm.txt")
 fi
 
+# MV/MZ runtime (V8 web runtime).
+MVMZ_ARGS=()
+if [[ -n "$MVMZ_WS" ]]; then
+    MVMZ_WS="$(realpath "$MVMZ_WS")"
+    [[ -s "$MVMZ_WS/runtime/mvmz.self" && -s "$MVMZ_WS/runtime/manifest.json" ]] ||
+        { echo "missing MV/MZ runtime in $MVMZ_WS" >&2; exit 1; }
+    MVMZ_ARGS=(-a "$MVMZ_WS/runtime/mvmz.self=mvmz.self"
+               -a "$MVMZ_WS/runtime/manifest.json=runtime/mvmz-manifest.json")
+    while IFS= read -r rel; do
+        [[ -n "$rel" ]] || continue
+        [[ -s "$MVMZ_WS/assets/$rel" ]] || { echo "missing MV/MZ asset: $rel" >&2; exit 1; }
+        MVMZ_ARGS+=(-a "$MVMZ_WS/assets/$rel=$rel")
+    done < <(python3 -c 'import json,sys; print("\n".join(sorted(json.load(open(sys.argv[1]))["assets"])))' "$MVMZ_WS/runtime/manifest.json")
+fi
+
 VPK="$OUT/HardRPG-$TITLE_ID-$PROFILE.vpk"
 (cd "$STAGE" && "$BIN/vita-pack-vpk" \
     -s param.sfo -b eboot.bin \
@@ -177,6 +194,7 @@ VPK="$OUT/HardRPG-$TITLE_ID-$PROFILE.vpk"
     "${EASY_ARGS[@]}" \
     "${NP2_ARGS[@]}" \
     "${ODT_ARGS[@]}" \
+    "${MVMZ_ARGS[@]}" \
     "$VPK")
 python3 "$ROOT/scripts/verify-launcher-payload.py" "$VPK" "$TITLE_ID"
 sha256sum "$VPK"
