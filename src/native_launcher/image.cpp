@@ -9,6 +9,24 @@
 namespace hardrpg {
 namespace {
 constexpr int maxSide = 4096; // launcher art is small; refuse anything larger
+std::vector<uint8_t> expandRgb565(const std::vector<uint16_t> &src, int w, int h) {
+  const size_t n = size_t(w) * h;
+  if (src.size() < n)
+    return {};
+  std::vector<uint8_t> out(n * 4);
+  uint8_t *d = out.data();
+  for (size_t i = 0; i < n; ++i, d += 4) {
+    uint16_t p = src[i];
+    uint8_t r = uint8_t((p >> 8) & 0xf8);
+    uint8_t g = uint8_t((p >> 3) & 0xfc);
+    uint8_t b = uint8_t((p << 3) & 0xf8);
+    d[0] = uint8_t(r | (r >> 5));
+    d[1] = uint8_t(g | (g >> 6));
+    d[2] = uint8_t(b | (b >> 5));
+    d[3] = 255;
+  }
+  return out;
+}
 void premultiply(Image &img) {
   bool allOpaque = !img.empty();
   for (size_t i = 0; i < img.rgba.size(); i += 4) {
@@ -113,12 +131,20 @@ Image Image::decode(const std::vector<uint8_t> &b) {
 bool Image::saveJpeg(const std::string &path, int quality) const {
   if (empty())
     return false;
+  std::vector<uint8_t> expanded;
+  const uint8_t *src = rgba.size() >= size_t(width) * height * 4 ? rgba.data() : nullptr;
+  if (!src && !rgb565.empty()) {
+    expanded = expandRgb565(rgb565, width, height);
+    src = expanded.empty() ? nullptr : expanded.data();
+  }
+  if (!src)
+    return false;
   tjhandle tj = tjInitCompress();
   if (!tj)
     return false;
   unsigned char *jpeg = nullptr;
   unsigned long size = 0;
-  bool ok = tjCompress2(tj, rgba.data(), width, 0, height, TJPF_RGBA, &jpeg, &size, TJSAMP_420, quality, TJFLAG_FASTDCT) == 0;
+  bool ok = tjCompress2(tj, src, width, 0, height, TJPF_RGBA, &jpeg, &size, TJSAMP_420, quality, TJFLAG_FASTDCT) == 0;
   if (ok) {
     // Write beside the target, then rename, so a half-written file is never read.
     auto temp = path + ".part";
@@ -140,12 +166,21 @@ bool Image::saveJpeg(const std::string &path, int quality) const {
 bool Image::saveRaw(const std::string &path) const {
   if (empty())
     return false;
+  std::vector<uint8_t> expanded;
+  const uint8_t *src = rgba.size() >= size_t(width) * height * 4 ? rgba.data() : nullptr;
+  if (!src && !rgb565.empty()) {
+    expanded = expandRgb565(rgb565, width, height);
+    src = expanded.empty() ? nullptr : expanded.data();
+  }
+  if (!src)
+    return false;
   auto temp = path + ".part";
   FILE *f = std::fopen(temp.c_str(), "wb");
   if (!f)
     return false;
   uint32_t header[3] = {0x31475248u /* "HRG1" */, uint32_t(width), uint32_t(height)};
-  bool ok = std::fwrite(header, sizeof header, 1, f) == 1 && std::fwrite(rgba.data(), 1, rgba.size(), f) == rgba.size();
+  const size_t bytes = size_t(width) * height * 4;
+  bool ok = std::fwrite(header, sizeof header, 1, f) == 1 && std::fwrite(src, 1, bytes, f) == bytes;
   ok = std::fclose(f) == 0 && ok;
   if (ok)
     std::remove(path.c_str());
@@ -176,6 +211,14 @@ Image Image::resized(int w, int h) const {
   Image out;
   if (empty() || w <= 0 || h <= 0)
     return out;
+  std::vector<uint8_t> expanded;
+  const uint8_t *srcRgba = rgba.size() >= size_t(width) * height * 4 ? rgba.data() : nullptr;
+  if (!srcRgba && !rgb565.empty()) {
+    expanded = expandRgb565(rgb565, width, height);
+    srcRgba = expanded.empty() ? nullptr : expanded.data();
+  }
+  if (!srcRgba)
+    return out;
   out.width = w;
   out.height = h;
   out.opaque = opaque;
@@ -188,7 +231,7 @@ Image Image::resized(int w, int h) const {
         int x0 = x * width / w, x1 = std::max(x0 + 1, (x + 1) * width / w);
         unsigned sum[4] = {0, 0, 0, 0}, n = 0;
         for (int sy = y0; sy < y1; ++sy) {
-          const uint8_t *p = &rgba[(size_t(sy) * width + x0) * 4];
+          const uint8_t *p = &srcRgba[(size_t(sy) * width + x0) * 4];
           for (int sx = x0; sx < x1; ++sx, p += 4, ++n)
             for (int c = 0; c < 4; ++c)
               sum[c] += p[c];
@@ -209,8 +252,8 @@ Image Image::resized(int w, int h) const {
       int sx = std::max<int64_t>(0, (int64_t(2 * x + 1) * width * 32768) / w - 32768);
       int x0 = std::min(width - 1, sx >> 16), x1 = std::min(width - 1, x0 + 1);
       unsigned fx = (sx >> 8) & 255;
-      const uint8_t *a = &rgba[(size_t(y0) * width + x0) * 4], *b = &rgba[(size_t(y0) * width + x1) * 4],
-                    *c = &rgba[(size_t(y1) * width + x0) * 4], *d = &rgba[(size_t(y1) * width + x1) * 4];
+      const uint8_t *a = &srcRgba[(size_t(y0) * width + x0) * 4], *b = &srcRgba[(size_t(y0) * width + x1) * 4],
+                    *c = &srcRgba[(size_t(y1) * width + x0) * 4], *d = &srcRgba[(size_t(y1) * width + x1) * 4];
       uint8_t *o = &out.rgba[(size_t(y) * w + x) * 4];
       for (int k = 0; k < 4; ++k) {
         unsigned top = a[k] * (256 - fx) + b[k] * fx, bottom = c[k] * (256 - fx) + d[k] * fx;
@@ -232,6 +275,12 @@ Image Image::blurred(int radius) const {
   out.touch();
   if (empty() || radius < 1)
     return out;
+  if (out.rgba.size() < size_t(width) * height * 4) {
+    out.rgba = expandRgb565(out.rgb565, width, height);
+    out.rgb565.clear();
+    if (out.rgba.size() < size_t(width) * height * 4)
+      return Image{};
+  }
   std::vector<uint8_t> line(size_t(std::max(width, height)) * 4);
   // One box pass along a row or column of n pixels, step apart.
   auto pass = [&](uint8_t *p, int n, size_t step) {

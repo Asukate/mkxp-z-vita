@@ -123,5 +123,19 @@ int main(int argc, char **argv) {
     ArtLoader loader;
     assert(load(loader, "game").theme == root + "/art/game/theme.ogg");
   }
+  // RGB565-only images (rgba dropped) must remain safe for resized/cover/blurred/saveJpeg.
+  {
+    Image img = solid(120, 180, 64);
+    img.opaque = true;
+    img.toDitheredRgb565(true);
+    assert(img.rgba.empty() && img.rgb565.size() == 120u * 180u);
+    Image r = img.resized(80, 120);
+    assert(r.width == 80 && r.height == 120 && r.rgba.size() == 80u * 120u * 4u && r.rgba[3] == 255);
+    Image c = img.cover(60, 60);
+    assert(c.width == 60 && c.height == 60 && c.rgba.size() == 60u * 60u * 4u);
+    Image b = img.blurred(2);
+    assert(b.width == 120 && b.height == 180 && b.rgba.size() == 120u * 180u * 4u);
+    assert(img.saveJpeg(root + "/rgb565-out.jpg"));
+  }
   std::cout << "art-loader: all checks passed\n";
 }

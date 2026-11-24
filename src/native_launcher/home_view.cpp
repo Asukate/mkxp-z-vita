@@ -413,7 +413,7 @@ void View::rect(int x, int y, int w, int h, Color c, int alpha, int radius) {
 }
 
 void View::blit(const Image &img, int x, int y, int alpha) {
-  if (img.empty())
+  if (img.empty() || img.rgba.size() < size_t(img.width) * img.height * 4)
     return;
   for (int row = std::max(0, -y); row < img.height && y + row < surfaceH; ++row) {
     int start = std::max(0, -x), end = std::min(img.width, surfaceW - x);
@@ -428,7 +428,7 @@ void View::blit(const Image &img, int x, int y, int alpha) {
 }
 
 void View::blitScaled(const Image &img, double fx, double fy, double fw, double fh, int alpha, int brightness, int radius) {
-  if (img.empty() || fw < 1 || fh < 1)
+  if (img.empty() || fw < 1 || fh < 1 || img.rgba.size() < size_t(img.width) * img.height * 4)
     return;
   int x = int(std::lround(fx)), y = int(std::lround(fy)), w = int(std::lround(fw)), h = int(std::lround(fh));
   int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(surfaceW, x + w), y1 = std::min(surfaceH, y + h);
