@@ -151,25 +151,13 @@ void UI::fetchArt(bool all) {
   message = all ? std::string(tr("Looking for game info...")) : trf("Looking for game info for {}...", {homeEntry()->name});
 }
 
-namespace {
-std::set<std::string> readLines(const std::string &path) {
-  std::set<std::string> out;
-  std::ifstream in(path);
-  for (std::string line; std::getline(in, line);)
-    if (!line.empty())
-      out.insert(line);
-  return out;
-}
-} // namespace
-
 void UI::fetchArtAutomatically() {
   if (!autoGameInfo || (artFetch && artFetch->running()))
     return;
-  auto tried = readLines(model.paths.at("cache/game-info-tried.txt"));
   std::vector<ArtFetch::Job> jobs;
   std::vector<std::string> keys;
   for (auto &e : model.list) {
-    if (e.kind == Kind::Folder || tried.count(entryKey(e)))
+    if (e.kind == Kind::Folder)
       continue;
     auto folders = artFolders(e);
     std::string gameDir = e.node.archive ? model.paths.at("cache/zip-" + key(e.node.identity(model.paths))) : e.node.path();
@@ -179,7 +167,8 @@ void UI::fetchArtAutomatically() {
   if (jobs.empty())
     return;
   artFetch.reset(new ArtFetch);
-  artFetch->start(std::move(jobs), model.paths.at("art/"), model.paths.at(""), true);
+  artFetch->start(std::move(jobs), model.paths.at("art/"), model.paths.at(""), true,
+                  model.paths.at("cache/game-info-tried.txt"));
   artQuiet = true;
   artQuietKeys = std::move(keys);
 }
@@ -192,19 +181,8 @@ bool UI::pollArt() {
   for (auto &k : p.updated)
     artUpdated.push_back(k);
   if (artQuiet) {
-    // Each game is looked up once; offline, they are all tried next time.
-    if (finished && p.note.empty()) {
-      auto path = model.paths.at("cache/game-info-tried.txt");
-      auto tried = readLines(path);
-      tried.insert(artQuietKeys.begin(), artQuietKeys.end());
-      std::string text;
-      for (auto &k : tried)
-        text += k + "\n";
-      try {
-        atomicWrite(path, text);
-      } catch (const std::exception &) {
-      }
-    }
+    // Tried keys are persisted by ArtFetch's worker thread so the UI thread
+    // never blocks on memory-card writes.
     if (finished) {
       artFetch.reset();
       artQuiet = false;
@@ -253,6 +231,8 @@ bool UI::pollArt() {
 void UI::loadHome() {
   themeSourceCache.clear();
   detailsAchievementKey.clear();
+  cachedAchievements.clear();
+  ++homeCacheRev;
   activity = model.activity();
   favourites = model.favourites();
   int lang = -1;
@@ -360,6 +340,11 @@ bool UI::homeActive() const {
 }
 
 std::vector<int> UI::engineTabs() const {
+  const Entry *data = model.list.empty() ? nullptr : model.list.data();
+  if (cachedTabsGen == model.generation && cachedTabsListSize == model.list.size() &&
+      cachedTabsListData == data && cachedTabsHidden == home.hiddenEngines &&
+      cachedTabsRev == homeCacheRev)
+    return cachedTabs;
   std::vector<int> tabs{0};
   for (int f : runnableFormats) {
     if (home.hiddenEngines & (1u << f))
@@ -370,18 +355,39 @@ std::vector<int> UI::engineTabs() const {
         break;
       }
   }
+  cachedTabsGen = model.generation;
+  cachedTabsListSize = model.list.size();
+  cachedTabsListData = data;
+  cachedTabsHidden = home.hiddenEngines;
+  cachedTabsRev = homeCacheRev;
+  cachedTabs = tabs;
   return tabs;
 }
 
 std::vector<size_t> UI::homeList() const {
-  // Look each game up once, then sort on plain numbers and names: this runs
-  // every frame and on every input, so it must stay cheap with 100+ games.
+  HomeListStamp stamp;
+  stamp.gen = model.generation;
+  stamp.listSize = model.list.size();
+  stamp.listData = model.list.empty() ? nullptr : model.list.data();
+  stamp.rev = homeCacheRev;
+  stamp.engineFilter = engineFilter;
+  stamp.sort = home.sort;
+  stamp.direction = home.direction;
+  stamp.hiddenEngines = home.hiddenEngines;
+  stamp.favOnly = home.favouritesOnly;
+  stamp.unplayedOnly = home.unplayedOnly;
+  stamp.actSize = activity.size();
+  stamp.favSize = favourites.size();
+  stamp.query = query;
+  if (stamp == cachedHomeStamp)
+    return cachedHomeList;
   struct Row {
     size_t index;
     Activity stat;
     std::string name;
   };
   std::vector<Row> rows;
+  rows.reserve(model.list.size());
   for (auto i : visible()) {
     auto &e = model.list[i];
     if (e.version && (home.hiddenEngines & (1u << e.version)))
@@ -410,6 +416,8 @@ std::vector<size_t> UI::homeList() const {
   out.reserve(rows.size());
   for (auto &r : rows)
     out.push_back(r.index);
+  cachedHomeStamp = std::move(stamp);
+  cachedHomeList = out;
   return out;
 }
 
@@ -420,20 +428,24 @@ const Entry *UI::homeEntry() const {
   return &model.list[list[home.target]];
 }
 
-const GameAchievements &UI::detailsAchievements(const Entry &source) const {
+const GameAchievements &UI::detailsAchievements(const Entry &source, bool allowSync) const {
   auto k = entryKey(source);
-  if (detailsAchievementKey != k) {
-    detailsAchievementKey = std::move(k);
-    detailsAchievementData = {};
-    try {
-      Entry game;
-      if (configurableGame(source, game))
-        detailsAchievementData = gameAchievements(model.paths, game);
-    } catch (const std::exception &) {
-      // A collection or an unreadable catalog should leave the details usable.
-    }
+  auto cached = cachedAchievements.find(k);
+  if (cached != cachedAchievements.end())
+    return cached->second;
+  if (!allowSync) {
+    static const GameAchievements empty{};
+    return empty;
   }
-  return detailsAchievementData;
+  GameAchievements data{};
+  try {
+    Entry game;
+    if (configurableGame(source, game))
+      data = gameAchievements(model.paths, game);
+  } catch (const std::exception &) {
+    // A collection or an unreadable catalog should leave the details usable.
+  }
+  return cachedAchievements.emplace(std::move(k), std::move(data)).first->second;
 }
 
 void UI::openDetailsAchievements(const Entry &entry) {
@@ -488,20 +500,27 @@ long artSteamApp(const Paths &paths, const std::vector<std::string> &folders) {
 } // namespace
 
 void UI::fetchAchievementsAutomatically() {
-  // Only games that use achievements: already recording them, shipping Steam
-  // files, or given a catalog by hand. Each is looked up once, its missing
-  // icons again; a game Steam lists no achievements for shows none.
+  // Queue candidates purely in memory on the UI thread; the background worker
+  // checks Steam/achievement files and catalog completeness off Core 0.
   for (auto &e : model.list) {
-    if (e.kind == Kind::Folder || !(achievementsUsed(model.paths, e) || steamGame(e)))
+    if (e.kind == Kind::Folder)
       continue;
     auto game = key(e.node.identity(model.paths));
-    if (steamCatalogComplete(model.paths.at("achievements/" + game)))
-      continue;
     bool queued = false;
     for (auto &j : achievementQueue)
       queued = queued || j.game == game;
-    if (!queued)
-      achievementQueue.push_back({game, e.name, artSteamApp(model.paths, artFolders(e)), false});
+    if (!queued) {
+      AchievementFetch::Job job;
+      job.game = game;
+      job.name = e.name;
+      job.autoCheck = true;
+      job.isGame = e.kind == Kind::Game;
+      job.archive = e.node.archive;
+      job.gamePath = e.node.path();
+      job.artRoot = model.paths.at("art/");
+      job.artFolders = artFolders(e);
+      achievementQueue.push_back(std::move(job));
+    }
   }
 }
 
@@ -509,7 +528,12 @@ void UI::lookUpAchievements(const Entry &e) {
   auto game = key(e.node.identity(model.paths));
   for (auto it = achievementQueue.begin(); it != achievementQueue.end();)
     it = it->game == game ? achievementQueue.erase(it) : std::next(it);
-  achievementQueue.push_back({game, e.name, artSteamApp(model.paths, artFolders(e)), true});
+  AchievementFetch::Job job;
+  job.game = game;
+  job.name = e.name;
+  job.appid = artSteamApp(model.paths, artFolders(e));
+  job.force = true;
+  achievementQueue.push_back(std::move(job));
   message = tr("Looking up achievements on Steam...");
 }
 
@@ -520,6 +544,7 @@ bool UI::pollAchievements() {
     auto p = achievementFetch->poll();
     for (auto &game : p.updated) {
       detailsAchievementKey.clear();
+      cachedAchievements.erase(game);
       if (page == Page::Achievements && achievements.game == game) {
         achievements = gameAchievements(model.paths, gameEntry);
         followAchievement();
@@ -686,6 +711,7 @@ void UI::homeAction(Button b) {
         bool on = !favourites.count(id);
         model.setFavourite(id, on);
         favourites = model.favourites();
+        ++homeCacheRev;
         message = tr(on ? "Added to favourites." : "Removed from favourites.");
         // A favourites-only list can lose the game; keep the index in range.
         clampTarget(home, int(homeList().size()));

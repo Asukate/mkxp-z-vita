@@ -442,9 +442,13 @@ std::string key(const std::string &p) {
   uint64_t v = 14695981039346656037ULL;
   for (unsigned char c : p)
     v = (v ^ c) * 1099511628211ULL;
-  std::ostringstream s;
-  s << std::hex << std::setfill('0') << std::setw(16) << v;
-  return s.str();
+  static const char hex[] = "0123456789abcdef";
+  char buf[16];
+  for (int i = 15; i >= 0; --i) {
+    buf[i] = hex[v & 15];
+    v >>= 4;
+  }
+  return std::string(buf, 16);
 }
 std::string readFile(const std::string &p, size_t limit) {
   std::ifstream f(p, std::ios::binary);

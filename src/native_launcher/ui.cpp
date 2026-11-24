@@ -190,9 +190,9 @@ void UI::adoptScan(Model &scan, unsigned startedAt) {
   auto *current = homeEntry();
   std::string keep = current ? entryKey(*current) : "";
   model.list = std::move(scan.list);
+  ++homeCacheRev;
   if (!scan.error.empty())
     message = scan.error;
-  themeSourceCache.clear();
   auto list = homeList();
   home.target = 0;
   for (size_t i = 0; i < list.size(); ++i)
@@ -239,7 +239,7 @@ struct RtpCheck {
       : generation(gen), pack(index), snapshot(std::move(copy)) {
 #ifdef __vita__
     worker = sceKernelCreateThread("hardrpg_rtp_check", run,
-                                  0x10000100, 128 * 1024, 0, 0, nullptr);
+                                  0x10000100 + 20, 128 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
     auto self = this;
     if (worker < 0 || sceKernelStartThread(worker, sizeof(self), &self) < 0) {
       if (worker >= 0) sceKernelDeleteThread(worker);
@@ -895,6 +895,7 @@ void UI::finishRemove() {
     }
   }
   model.remove(gameEntry, removeFiles, removeUnpacked);
+  ++homeCacheRev;
   gameOptions = false;
   page = Page::Home;
   focus = Focus::Home;
@@ -912,6 +913,7 @@ void UI::renameGame(const Entry &entry) {
     return;
   auto id = entry.node.identity(model.paths);
   model.setDisplayName(entry, name);
+  ++homeCacheRev;
   if (gameOptions) {
     Entry original;
     configurableGame(entry, original);

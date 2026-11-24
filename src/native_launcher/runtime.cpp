@@ -85,17 +85,29 @@ class Presenter {
   SDL_GLContext context = nullptr;
   GLuint program = 0, texture = 0, buffer = 0;
   GLint canvasLocation = -1;
-  // Scene quads: one program, a unit square, and a texture per image.
-  GLuint quadProgram = 0, unitSquare = 0;
+  // Scene quads: specialized fast programs (rectangular texture, solid fill,
+  // rounded-corner SDF, and single-pass opaque home background), a unit square,
+  // and a texture per image.
+  GLuint quadProgram = 0, quadTexProgram = 0, quadSolidProgram = 0, bgProgram = 0, bgFadeProgram = 0, unitSquare = 0;
   GLint rectLocation = -1, tintLocation = -1, shapeLocation = -1, solidLocation = -1, quadTextureLocation = -1;
+  GLint texRectLocation = -1, texTintLocation = -1, texImageLocation = -1;
+  GLint solidRectLocation = -1, solidTintLocation = -1;
+  GLint bgHero1Loc = -1, bgModeLoc = -1, bgScrimLoc = -1;
+  GLint bgfHero0Loc = -1, bgfHero1Loc = -1, bgfModeLoc = -1, bgfScrimLoc = -1;
   struct Texture {
     GLuint id;
     uint32_t used;
     uint64_t image; // the Image::id its pixels came from
     int width, height;
+    bool linear;
   };
   std::map<const Image *, Texture> textures;
   uint32_t frame = 0;
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+public:
+  PresentProfile lastProfile;
+private:
+#endif
   // Linked programs are kept in the engine's program cache, so a launch only
   // compiles them (and only then loads the shader compiler) after an update.
   GLuint link(const char *name, const char *vs, const char *fs, const char *a0, const char *a1) {
@@ -164,6 +176,19 @@ class Presenter {
   // again) the same texture is refilled rather than a new one made: a layer
   // that changes every frame would otherwise fill graphics memory with
   // textures waiting to be freed.
+  void uploadTexturePixels(const Image &img) {
+    if (!img.rgb565.empty()) {
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, img.width, img.height, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, img.rgb565.data());
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+      lastProfile.uploadBytes += img.rgb565.size() * 2;
+#endif
+    } else {
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+      lastProfile.uploadBytes += img.rgba.size();
+#endif
+    }
+  }
   GLuint textureFor(const Image &img) {
     auto found = textures.find(&img);
     if (found != textures.end()) {
@@ -171,25 +196,47 @@ class Presenter {
       t.used = frame;
       if (t.image == img.id)
         return t.id;
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+      auto up0 = SDL_GetPerformanceCounter();
+#endif
       glBindTexture(GL_TEXTURE_2D, t.id);
-      if (t.width == img.width && t.height == img.height)
-        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, img.width, img.height, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
-      else
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
+      if (t.linear != img.linear) {
+        const GLint flt = img.linear ? GL_LINEAR : GL_NEAREST;
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, flt);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, flt);
+        t.linear = img.linear;
+      }
+      // Always replace storage via glTexImage2D rather than glTexSubImage2D:
+      // vitaGL's _glTexSubImage2D drains the GPU (glFinish) when a scene write
+      // is pending (15-47 ms stall), whereas glTexImage2D allocates fresh storage
+      // and defers freeing the old backing store cleanly.
+      uploadTexturePixels(img);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+      ++lastProfile.texRealloc;
+      lastProfile.uploadMs += double(SDL_GetPerformanceCounter() - up0) * 1000.0 / SDL_GetPerformanceFrequency();
+#endif
       t.image = img.id;
       t.width = img.width;
       t.height = img.height;
       return t.id;
     }
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    auto up0 = SDL_GetPerformanceCounter();
+    ++lastProfile.texNew;
+#endif
     GLuint id;
     glGenTextures(1, &id);
     glBindTexture(GL_TEXTURE_2D, id);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    const GLint flt = img.linear ? GL_LINEAR : GL_NEAREST;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, flt);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, flt);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, img.width, img.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, img.rgba.data());
-    textures[&img] = {id, frame, img.id, img.width, img.height};
+    uploadTexturePixels(img);
+    textures[&img] = {id, frame, img.id, img.width, img.height, img.linear};
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    lastProfile.uploadMs += double(SDL_GetPerformanceCounter() - up0) * 1000.0 / SDL_GetPerformanceFrequency();
+#endif
     return id;
   }
   GLuint shader(GLenum type, const char *source) {
@@ -233,8 +280,11 @@ public:
         SceKernelFreeMemorySizeInfo info;
         info.size = sizeof(info);
         sceKernelGetFreeMemorySize(&info);
+        /* All launcher geometry is axis-aligned 2D quads with SDF-antialiased
+         * rounded corners in the fragment shader, so 4x MSAA adds no visual
+         * sharpness while quadrupling fragment shading and tile-resolve cost. */
         vglInitWithCustomSizes(0, 960, 544, 32 * 1024 * 1024, info.size_cdram,
-                               1024 * 1024, 0, SCE_GXM_MULTISAMPLE_4X);
+                               1024 * 1024, 0, SCE_GXM_MULTISAMPLE_NONE);
       }
 #endif
       context = SDL_GL_CreateContext(window);
@@ -269,6 +319,78 @@ public:
       shapeLocation = glGetUniformLocation(quadProgram, "shape");
       solidLocation = glGetUniformLocation(quadProgram, "solid");
       quadTextureLocation = glGetUniformLocation(quadProgram, "image");
+      quadTexProgram = link(
+          "launcher-quad-tex",
+          "attribute vec2 corner; uniform vec4 rect; varying vec2 local; "
+          "void main(){local=corner;vec2 p=rect.xy+corner*rect.zw;"
+          "gl_Position=vec4(p.x/480.0-1.0,1.0-p.y/272.0,0.0,1.0);}",
+          "precision mediump float; varying vec2 local; uniform sampler2D image; uniform vec4 tint; "
+          "void main(){vec4 c=texture2D(image,local);"
+          "gl_FragColor=vec4(c.rgb*tint.rgb,c.a)*tint.a;}",
+          "corner", nullptr);
+      texRectLocation = glGetUniformLocation(quadTexProgram, "rect");
+      texTintLocation = glGetUniformLocation(quadTexProgram, "tint");
+      texImageLocation = glGetUniformLocation(quadTexProgram, "image");
+      quadSolidProgram = link(
+          "launcher-quad-solid",
+          "attribute vec2 corner; uniform vec4 rect; "
+          "void main(){vec2 p=rect.xy+corner*rect.zw;"
+          "gl_Position=vec4(p.x/480.0-1.0,1.0-p.y/272.0,0.0,1.0);}",
+          "precision mediump float; uniform vec4 tint; "
+          "void main(){gl_FragColor=vec4(tint.rgb*tint.a,tint.a);}",
+          "corner", nullptr);
+      solidRectLocation = glGetUniformLocation(quadSolidProgram, "rect");
+      solidTintLocation = glGetUniformLocation(quadSolidProgram, "tint");
+      const char *bgVs =
+          "attribute vec2 corner; varying vec2 uv; "
+          "void main(){uv=corner;gl_Position=vec4(corner.x*2.0-1.0,1.0-corner.y*2.0,0.0,1.0);}";
+      bgProgram = link(
+          "launcher-bg", bgVs,
+          "precision mediump float; varying vec2 uv; uniform sampler2D hero1; "
+          "uniform vec4 bgMode; uniform vec4 scrimMode; "
+          "void main(){"
+          "vec3 ink=vec3(0.02745); vec3 col=ink;"
+          "if(bgMode.w>0.002){vec2 g=vec2((uv.x-0.5)*2.0,uv.y*2.0-0.5);"
+          "float ga=clamp(1.0-length(g),0.0,1.0)*0.133333*bgMode.w; col=col*(1.0-ga)+vec3(ga);}"
+          "if(bgMode.y>0.5){vec4 h=texture2D(hero1,uv); col=mix(col,h.rgb+col*(1.0-h.a),bgMode.z);}"
+          "float keep=1.0-scrimMode.z;"
+          "if(scrimMode.x>0.002){float b=1.0-uv.y;"
+          "float va=1.0-0.45*clamp((b-0.09)*3.030303,0.0,1.0)-0.20*clamp((b-0.42)*3.571429,0.0,1.0)+0.35*clamp((b-0.70)*3.333333,0.0,1.0);"
+          "keep*=1.0-va*scrimMode.x;}"
+          "if(scrimMode.y>0.002){"
+          "float ha=0.45+0.35*clamp(uv.x*2.777778,0.0,1.0)+0.13*clamp((uv.x-0.36)*1.5625,0.0,1.0);"
+          "keep*=1.0-ha*scrimMode.y;}"
+          "col=mix(ink,col,keep);"
+          "float ta=(max(0.0,0.321569-uv.y*2.49902)+max(0.0,uv.y*2.74286-2.46050))*scrimMode.w;"
+          "col=mix(col,vec3(0.588235,0.054902,0.149020),ta);"
+          "gl_FragColor=vec4(col,1.0);}",
+          "corner", nullptr);
+      bgHero1Loc = glGetUniformLocation(bgProgram, "hero1");
+      bgModeLoc = glGetUniformLocation(bgProgram, "bgMode");
+      bgScrimLoc = glGetUniformLocation(bgProgram, "scrimMode");
+      bgFadeProgram = link(
+          "launcher-bg-fade", bgVs,
+          "precision mediump float; varying vec2 uv; uniform sampler2D hero0; uniform sampler2D hero1; "
+          "uniform vec4 bgMode; uniform vec4 scrimMode; "
+          "void main(){"
+          "vec3 ink=vec3(0.02745); vec4 h0=texture2D(hero0,uv); vec3 col=h0.rgb+ink*(1.0-h0.a);"
+          "if(bgMode.y>0.5){vec4 h1=texture2D(hero1,uv); col=mix(col,h1.rgb+ink*(1.0-h1.a),bgMode.z);}"
+          "float keep=1.0-scrimMode.z;"
+          "if(scrimMode.x>0.002){float b=1.0-uv.y;"
+          "float va=1.0-0.45*clamp((b-0.09)*3.030303,0.0,1.0)-0.20*clamp((b-0.42)*3.571429,0.0,1.0)+0.35*clamp((b-0.70)*3.333333,0.0,1.0);"
+          "keep*=1.0-va*scrimMode.x;}"
+          "if(scrimMode.y>0.002){"
+          "float ha=0.45+0.35*clamp(uv.x*2.777778,0.0,1.0)+0.13*clamp((uv.x-0.36)*1.5625,0.0,1.0);"
+          "keep*=1.0-ha*scrimMode.y;}"
+          "col=mix(ink,col,keep);"
+          "float ta=(max(0.0,0.321569-uv.y*2.49902)+max(0.0,uv.y*2.74286-2.46050))*scrimMode.w;"
+          "col=mix(col,vec3(0.588235,0.054902,0.149020),ta);"
+          "gl_FragColor=vec4(col,1.0);}",
+          "corner", nullptr);
+      bgfHero0Loc = glGetUniformLocation(bgFadeProgram, "hero0");
+      bgfHero1Loc = glGetUniformLocation(bgFadeProgram, "hero1");
+      bgfModeLoc = glGetUniformLocation(bgFadeProgram, "bgMode");
+      bgfScrimLoc = glGetUniformLocation(bgFadeProgram, "scrimMode");
       const GLfloat square[] = {0, 0, 0, 1, 1, 0, 1, 1};
 #ifdef __vita__
       vitaStartupTimerMark("launcher_shaders_linked");
@@ -311,13 +433,21 @@ public:
         glDeleteBuffers(1, &unitSquare);
       if (quadProgram)
         glDeleteProgram(quadProgram);
+      if (quadTexProgram)
+        glDeleteProgram(quadTexProgram);
+      if (quadSolidProgram)
+        glDeleteProgram(quadSolidProgram);
+      if (bgProgram)
+        glDeleteProgram(bgProgram);
+      if (bgFadeProgram)
+        glDeleteProgram(bgFadeProgram);
       SDL_GL_DeleteContext(context);
     }
     if (window)
       SDL_DestroyWindow(window);
     window = nullptr;
     context = nullptr;
-    texture = buffer = program = quadProgram = unitSquare = 0;
+    texture = buffer = program = quadProgram = quadTexProgram = quadSolidProgram = bgProgram = bgFadeProgram = unitSquare = 0;
   }
   void show(const View &v, bool changed, bool keyboard = false) {
     glViewport(0, 0, 960, 544);
@@ -358,20 +488,66 @@ public:
   // Draws the home scene's quads; the canvas texture is not used.
   void showScene(const View &v, bool keyboard = false) {
     ++frame;
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    lastProfile = PresentProfile{};
+    auto s0 = SDL_GetPerformanceCounter();
+#endif
     glViewport(0, 0, 960, 544);
     glDisable(GL_DEPTH_TEST);
-    glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    glUseProgram(quadProgram);
     glActiveTexture(GL_TEXTURE0);
-    glUniform1i(quadTextureLocation, 0);
     glBindBuffer(GL_ARRAY_BUFFER, unitSquare);
     glEnableVertexAttribArray(0);
     glDisableVertexAttribArray(1);
     glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(GLfloat), nullptr);
+    GLuint activeProg = 0, boundTex = 0;
+    bool blendOn = false;
+    glDisable(GL_BLEND);
     bool scissor = false;
+    // Single-pass opaque home background (replaces 5-7 full-screen blended quads).
+    if (v.homeBg.active) {
+      const auto &bg = v.homeBg;
+      const bool has0 = bg.hero0 && !bg.hero0->empty();
+      const bool has1 = bg.hero1 && !bg.hero1->empty();
+      if (has0) {
+        glUseProgram(bgFadeProgram);
+        activeProg = bgFadeProgram;
+        GLuint t0 = textureFor(*bg.hero0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, t0);
+        boundTex = t0;
+        glUniform1i(bgfHero0Loc, 0);
+        if (has1) {
+          GLuint t1 = textureFor(*bg.hero1);
+          glActiveTexture(GL_TEXTURE1);
+          glBindTexture(GL_TEXTURE_2D, t1);
+          glActiveTexture(GL_TEXTURE0);
+          glUniform1i(bgfHero1Loc, 1);
+        } else {
+          glUniform1i(bgfHero1Loc, 0);
+        }
+        glUniform4f(bgfModeLoc, 1.0f, has1 ? 1.0f : 0.0f, bg.fade, bg.glowAlpha);
+        glUniform4f(bgfScrimLoc, bg.scrimV, bg.scrimH, bg.gridDim, bg.tint ? 1.0f : 0.0f);
+      } else {
+        glUseProgram(bgProgram);
+        activeProg = bgProgram;
+        GLuint t1 = has1 ? textureFor(*bg.hero1) : texture;
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, t1);
+        boundTex = t1;
+        glUniform1i(bgHero1Loc, 0);
+        glUniform4f(bgModeLoc, 0.0f, has1 ? 1.0f : 0.0f, bg.fade, bg.glowAlpha);
+        glUniform4f(bgScrimLoc, bg.scrimV, bg.scrimH, bg.gridDim, bg.tint ? 1.0f : 0.0f);
+      }
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+      ++lastProfile.quads;
+#endif
+    }
     for (auto &q : v.scene) {
       if (q.w <= 0 || q.h <= 0 || q.alpha <= 0.002f)
+        continue;
+      if (q.image && q.image->empty())
         continue;
       bool clip = q.clipTop > 0 || q.clipBottom < 544 || q.clipLeft > 0 || q.clipRight < 960;
       if (clip != scissor) {
@@ -383,31 +559,85 @@ public:
       }
       if (clip)
         glScissor(q.clipLeft, 544 - q.clipBottom, q.clipRight - q.clipLeft, q.clipBottom - q.clipTop);
-      if (q.image) {
-        if (q.image->empty())
-          continue;
-        glBindTexture(GL_TEXTURE_2D, textureFor(*q.image));
-        glUniform1f(solidLocation, 0.0f);
-        glUniform4f(tintLocation, q.bright, q.bright, q.bright, q.alpha);
-      } else {
-        glUniform1f(solidLocation, 1.0f);
-        glUniform4f(tintLocation, q.color[0] / 255.0f, q.color[1] / 255.0f, q.color[2] / 255.0f, q.alpha);
+      const bool rounded = q.radius > 0.01f;
+      const bool needBlend = rounded || q.alpha < 0.998f || (q.image && !q.image->opaque);
+      if (needBlend != blendOn) {
+        if (needBlend)
+          glEnable(GL_BLEND);
+        else
+          glDisable(GL_BLEND);
+        blendOn = needBlend;
       }
-      glUniform4f(rectLocation, q.x, q.y, q.w, q.h);
-      glUniform3f(shapeLocation, q.w, q.h, q.radius);
+      if (!rounded && q.image) {
+        if (activeProg != quadTexProgram) {
+          glUseProgram(quadTexProgram);
+          glUniform1i(texImageLocation, 0);
+          activeProg = quadTexProgram;
+        }
+        GLuint tid = textureFor(*q.image);
+        if (tid != boundTex) {
+          glBindTexture(GL_TEXTURE_2D, tid);
+          boundTex = tid;
+        }
+        glUniform4f(texTintLocation, q.bright, q.bright, q.bright, q.alpha);
+        glUniform4f(texRectLocation, q.x, q.y, q.w, q.h);
+      } else if (!rounded) {
+        if (activeProg != quadSolidProgram) {
+          glUseProgram(quadSolidProgram);
+          activeProg = quadSolidProgram;
+        }
+        glUniform4f(solidTintLocation, q.color[0] / 255.0f, q.color[1] / 255.0f, q.color[2] / 255.0f, q.alpha);
+        glUniform4f(solidRectLocation, q.x, q.y, q.w, q.h);
+      } else {
+        if (activeProg != quadProgram) {
+          glUseProgram(quadProgram);
+          glUniform1i(quadTextureLocation, 0);
+          activeProg = quadProgram;
+        }
+        if (q.image) {
+          GLuint tid = textureFor(*q.image);
+          if (tid != boundTex) {
+            glBindTexture(GL_TEXTURE_2D, tid);
+            boundTex = tid;
+          }
+          glUniform1f(solidLocation, 0.0f);
+          glUniform4f(tintLocation, q.bright, q.bright, q.bright, q.alpha);
+        } else {
+          glUniform1f(solidLocation, 1.0f);
+          glUniform4f(tintLocation, q.color[0] / 255.0f, q.color[1] / 255.0f, q.color[2] / 255.0f, q.alpha);
+        }
+        glUniform4f(rectLocation, q.x, q.y, q.w, q.h);
+        glUniform3f(shapeLocation, q.w, q.h, q.radius);
+      }
       glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+      ++lastProfile.quads;
+#endif
     }
     if (scissor)
       glDisable(GL_SCISSOR_TEST);
-    glDisable(GL_BLEND);
+    if (blendOn)
+      glDisable(GL_BLEND);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    auto sDel = SDL_GetPerformanceCounter();
+    lastProfile.glDrawMs = double(sDel - s0) * 1000.0 / SDL_GetPerformanceFrequency() - lastProfile.uploadMs;
+#endif
     // Textures not drawn for a while (old layers, evicted art) are freed.
     if (frame % 60 == 0)
       for (auto it = textures.begin(); it != textures.end();)
         if (frame - it->second.used > 120) {
           glDeleteTextures(1, &it->second.id);
           it = textures.erase(it);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+          ++lastProfile.texDeleted;
+#endif
         } else
           ++it;
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    auto sSwap = SDL_GetPerformanceCounter();
+    lastProfile.deleteMs = double(sSwap - sDel) * 1000.0 / SDL_GetPerformanceFrequency();
+    lastProfile.texTotal = int(textures.size());
+#endif
 #ifdef __vita__
     if (keyboard)
       vglSwapBuffers(GL_TRUE);
@@ -416,6 +646,9 @@ public:
     (void)keyboard;
 #endif
       SDL_GL_SwapWindow(window);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    lastProfile.swapMs = double(SDL_GetPerformanceCounter() - sSwap) * 1000.0 / SDL_GetPerformanceFrequency();
+#endif
   }
 #ifdef __vita__
   // paint draws one frame under the keyboard; the CPU canvas by default.
@@ -709,7 +942,7 @@ int runNativeLauncher(bool returning) {
           sceSysmoduleLoadModule(SCE_SYSMODULE_IME);
         sceKernelExitDeleteThread(0);
         return 0;
-      }, 0x10000100, 64 * 1024, 0, 0, nullptr);
+      }, 0x10000100 + 20, 64 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
       if (thread >= 0 && sceKernelStartThread(thread, 0, nullptr) < 0)
         sceKernelDeleteThread(thread);
     }
@@ -738,6 +971,7 @@ int runNativeLauncher(bool returning) {
       Model *fresh;
       std::string error;
       std::atomic<bool> done{false};
+      bool hasBenchQueue = false;
       void work() {
         try {
           if (fresh)
@@ -747,6 +981,8 @@ int runNativeLauncher(bool returning) {
         } catch (const std::exception &e) {
           error = e.what();
         }
+        struct stat st{};
+        hasBenchQueue = stat("ux0:/data/hardrpg-bench/queue.txt", &st) == 0;
         vitaStartupTimerMark("launcher_scan_done");
         done = true;
       }
@@ -774,8 +1010,8 @@ int runNativeLauncher(bool returning) {
     } scanJoin{scanThread};
     if (!returning || quick) {
       LibraryScan *argument = &scan;
-      scanThread = sceKernelCreateThread("hardrpg_library_scan", LibraryScan::run, 0x10000100,
-                                         256 * 1024, 0, 0, nullptr);
+      scanThread = sceKernelCreateThread("hardrpg_library_scan", LibraryScan::run, 0x10000100 + 10,
+                                         256 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
       if (scanThread >= 0 && sceKernelStartThread(scanThread, sizeof argument, &argument) < 0) {
         sceKernelDeleteThread(scanThread);
         scanThread = -1;
@@ -826,7 +1062,8 @@ int runNativeLauncher(bool returning) {
       void start() {
         wait();
         UI *argument = ui;
-        thread = sceKernelCreateThread("hardrpg_save_backups", run, 0x10000100, 256 * 1024, 0, 0, nullptr);
+        thread = sceKernelCreateThread("hardrpg_save_backups", run, 0x10000100 + 20, 256 * 1024, 0,
+                                       SCE_KERNEL_CPU_MASK_USER_2, nullptr);
         if (thread >= 0 && sceKernelStartThread(thread, sizeof argument, &argument) < 0) {
           sceKernelDeleteThread(thread);
           thread = -1;
@@ -911,6 +1148,7 @@ int runNativeLauncher(bool returning) {
     View view("app0:/font.ttf");
     // The home screen's covers, art and fades are drawn by the GPU.
     view.gpu = true;
+    view.preloadCjk();
 #ifdef __vita__
     vitaStartupTimerMark("launcher_view_ready");
 #endif
@@ -1009,7 +1247,8 @@ int runNativeLauncher(bool returning) {
               if (!view.pendingLoads || quit || SDL_GetTicks() - start > 1500)
                 break;
               input.poll(quit);
-              SDL_Delay(8);
+              if (!view.warmGlyphs(12))
+                SDL_Delay(8);
             }
           } catch (const std::exception &e) {
             ui.message = e.what();
@@ -1021,7 +1260,10 @@ int runNativeLauncher(bool returning) {
         // The title music follows the highlighted game once it has stayed
         // there a moment, so scrolling past games does not start each one.
         std::string themeWanted, themeAsked;
-        uint32_t themeSince = 0, themeCheckedAt = 0, themeListedAt = 0;
+        uint32_t themeSince = 0, themeCheckedAt = 0;
+        unsigned themePreparedGen = ~0u;
+        int themePreparedView = -1;
+        size_t themePreparedCount = 0;
         launchSoundAt = 0;
         view.draw(ui);
         present(true);
@@ -1044,6 +1286,9 @@ int runNativeLauncher(bool returning) {
         bool rtpSearched = !ui.home.list();
         audio.search(ui.model.paths.at("cache/themes"), rtpSearched ? ui.rtpFolders() : std::vector<std::string>{});
         audio.prepare(ui.themeSources());
+        themePreparedGen = ui.model.generation;
+        themePreparedView = ui.home.view;
+        themePreparedCount = ui.model.list.size();
 #ifdef HARDRPG_LAUNCHER_BENCH
         bench.mark("audio_ready");
 #endif
@@ -1100,7 +1345,15 @@ int runNativeLauncher(bool returning) {
 #ifdef __vita__
         bool benchChecked = false;
 #endif
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+        uint64_t benchPrevSwap = 0;
+        bool benchPrevWasMoving = false;
+#endif
         while (!quit && !ui.exitRequested && !ui.launchRequested) {
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+          uint64_t loopTop = SDL_GetPerformanceCounter();
+          uint64_t tScan0 = loopTop, tScan1 = loopTop, tBench1 = loopTop, tAuto1 = loopTop, tTheme0 = loopTop, tTheme1 = loopTop;
+#endif
           auto button = input.poll(quit);
 #ifdef HARDRPG_LAUNCHER_BENCH
           if (button == Button::None)
@@ -1112,6 +1365,9 @@ int runNativeLauncher(bool returning) {
           }
 #endif
 #ifdef __vita__
+#ifdef HARDRPG_LAUNCHER_BENCH
+          tScan0 = SDL_GetPerformanceCounter();
+#endif
           // While the library is read again, only moving around uses the
           // saved one; anything else waits for the scan (a second at most).
           bool libraryChanged = false;
@@ -1121,15 +1377,19 @@ int runNativeLauncher(bool returning) {
                           button == Button::R;
             libraryChanged = finishScan(!moving || touchDown());
           }
+#ifdef HARDRPG_LAUNCHER_BENCH
+          tScan1 = SDL_GetPerformanceCounter();
+#endif
 #else
           bool libraryChanged = false;
 #endif
 #ifdef __vita__
           // Regression bench: start the next queued game once the library
-          // is read. Nothing happens without the queue file.
+          // is read. Nothing happens without the queue file (checked off Core 0
+          // during the library scan so normal boots pay zero memory-card I/O).
           if (!benchChecked && scanThread < 0 && !fresh) {
             benchChecked = true;
-            int next = benchNextGame(ui.model);
+            int next = scan.hasBenchQueue ? benchNextGame(ui.model) : -1;
             Entry chosen;
             if (next >= 0 && ui.model.enter(ui.model.list[size_t(next)], chosen)) {
               ui.launchingName = chosen.name;
@@ -1137,6 +1397,9 @@ int runNativeLauncher(bool returning) {
               continue;
             }
           }
+#ifdef HARDRPG_LAUNCHER_BENCH
+          tBench1 = SDL_GetPerformanceCounter();
+#endif
 #endif
           bool touched = input.touch(ui);
           bool serviced = libraryChanged;
@@ -1150,6 +1413,9 @@ int runNativeLauncher(bool returning) {
             ui.fetchArtAutomatically();
             ui.fetchAchievementsAutomatically();
           }
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+          tAuto1 = SDL_GetPerformanceCounter();
+#endif
           if (releaseDeferred && ui.homeActive() && SDL_GetTicks() - lastInputAt > 5000) {
             releaseDeferred = false;
             update.start();
@@ -1193,6 +1459,9 @@ int runNativeLauncher(bool returning) {
           }
           if (moving)
             ui.tick(dt);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+          tTheme0 = SDL_GetPerformanceCounter();
+#endif
           if (now - themeCheckedAt >= 100 || button != Button::None || touched) {
             themeCheckedAt = now;
             audio.setLevels(ui.effectsVolume, ui.musicVolume);
@@ -1217,11 +1486,17 @@ int runNativeLauncher(bool returning) {
               themeAsked = themeWanted;
             }
             audio.nearby(ui.themeNearby());
-            if (now - themeListedAt >= 2000) {
-              themeListedAt = now;
+            if (!moving && (themePreparedGen != ui.model.generation || themePreparedView != ui.home.view ||
+                            themePreparedCount != ui.model.list.size())) {
+              themePreparedGen = ui.model.generation;
+              themePreparedView = ui.home.view;
+              themePreparedCount = ui.model.list.size();
               audio.prepare(ui.themeSources());
             }
           }
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+          tTheme1 = SDL_GetPerformanceCounter();
+#endif
           // Refresh the top bar clock once a minute.
           if (ui.homeActive() && now / 15000 != (now - uint32_t(dt * 1000)) / 15000) {
             auto before = ui.clockText;
@@ -1245,6 +1520,46 @@ int runNativeLauncher(bool returning) {
               double total = (shown - actionStart) / f;
 #ifdef HARDRPG_LAUNCHER_BENCH
               bench.frame(total, button != Button::None, view.pendingLoads);
+              if (bench.stressMode) {
+                FrameRecord rec;
+                rec.deltaMs = (benchPrevWasMoving && benchPrevSwap) ? (shown - benchPrevSwap) / f : 0.0;
+                rec.totalMs = total;
+                rec.preLoopMs = (actionStart - loopTop) / f;
+                rec.inputMs = (drawStart - actionStart) / f;
+                rec.drawMs = (built - drawStart) / f;
+                rec.presentMs = (shown - built) / f;
+                rec.uploadMs = presenter.lastProfile.uploadMs;
+                rec.glDrawMs = presenter.lastProfile.glDrawMs;
+                rec.swapMs = presenter.lastProfile.swapMs;
+                rec.texNew = presenter.lastProfile.texNew;
+                rec.texSub = presenter.lastProfile.texSub;
+                rec.texRealloc = presenter.lastProfile.texRealloc;
+                rec.quads = presenter.lastProfile.quads;
+                rec.uploadBytes = presenter.lastProfile.uploadBytes;
+                rec.button = int(button);
+                rec.target = ui.home.target;
+                rec.layersRebuilt = view.drawProfile.layersRebuilt;
+                rec.glyphsRendered = view.drawProfile.glyphsRendered;
+                rec.rebuiltNames = view.drawProfile.rebuiltNames;
+                if (auto *cur = ui.homeEntry()) {
+                  std::string gn = cur->name.substr(0, 28);
+                  while (!gn.empty() && (static_cast<unsigned char>(gn.back()) & 0xC0) == 0x80)
+                    gn.pop_back();
+                  if (!gn.empty() && (static_cast<unsigned char>(gn.back()) & 0x80))
+                    gn.pop_back();
+                  rec.gameName = std::move(gn);
+                }
+                if (rec.preLoopMs > 5.0) {
+                  char pb[96];
+                  std::snprintf(pb, sizeof pb, "scan=%.1f bench=%.1f auto=%.1f theme=%.1f",
+                                (tScan1 - tScan0) / f, (tBench1 - tScan1) / f, (tAuto1 - tBench1) / f, (tTheme1 - tTheme0) / f);
+                  rec.preDetail = pb;
+                }
+                rec.dp = view.drawProfile;
+                bench.recordStress(rec);
+              }
+              benchPrevSwap = shown;
+              benchPrevWasMoving = moving || (button != Button::None) || touched;
 #endif
               if (total > 50 && slowLogged < 30) {
                 ++slowLogged;
@@ -1280,10 +1595,27 @@ int runNativeLauncher(bool returning) {
           } else {
             present(false);
             frameStamp = SDL_GetPerformanceCounter();
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+            if (bench.stressMode) {
+              double preMs = double(frameStamp - loopTop) * 1000.0 / SDL_GetPerformanceFrequency();
+              if (preMs > 8.0) {
+                FrameRecord rec;
+                rec.preLoopMs = preMs;
+                rec.target = ui.home.target;
+                rec.rebuiltNames = "IDLE_PRELOOP";
+                bench.recordStress(rec);
+              }
+            }
+            benchPrevWasMoving = false;
+#endif
           }
-          // Vsync paces animation; idle frames still sleep a little.
-          if (!moving)
+          // Vsync paces animation; re-check after ui.action/view.draw so a button
+          // press starting an animation from idle never sleeps 12 ms before frame 2.
+          const bool stillMoving = moving || ui.animating() || view.animating();
+          if (!stillMoving) {
+            view.warmGlyphs(4);
             SDL_Delay(12);
+          }
         }
 #ifdef __vita__
         finishScan(true);

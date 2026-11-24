@@ -8,7 +8,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
+#include <set>
 #include <ctime>
 #include <curl/curl.h>
 #include <dirent.h>
@@ -469,7 +471,7 @@ std::string plainTitle(const std::string &name) { return plain(name); }
 
 struct ArtFetch::State {
   std::vector<Job> jobs;
-  std::string root, gridKey, rawgKey, igdbId, igdbSecret, igdbToken;
+  std::string root, dataRoot, triedPath, gridKey, rawgKey, igdbId, igdbSecret, igdbToken;
   bool igdbFailed = false;
   bool strict = false;
   std::atomic<bool> cancel{false}, done{false};
@@ -1379,7 +1381,38 @@ struct ArtFetch::State {
   }
 
   void run() {
-    {
+    auto readKeyFile = [](const std::string &path) {
+      std::string k;
+      if (FILE *f = std::fopen(path.c_str(), "rb")) {
+        char buf[128] = {};
+        std::fread(buf, 1, sizeof buf - 1, f);
+        std::fclose(f);
+        for (char *c = buf; *c; ++c)
+          if (std::isalnum(static_cast<unsigned char>(*c)))
+            k += *c;
+      }
+      return k;
+    };
+    gridKey = readKeyFile(dataRoot + "steamgriddb-key.txt");
+    rawgKey = readKeyFile(dataRoot + "rawg-key.txt");
+    igdbId = readKeyFile(dataRoot + "igdb-client-id.txt");
+    igdbSecret = readKeyFile(dataRoot + "igdb-client-secret.txt");
+    std::set<std::string> tried;
+    if (!triedPath.empty()) {
+      std::ifstream in(triedPath);
+      for (std::string line; std::getline(in, line);)
+        if (!line.empty())
+          tried.insert(line);
+      std::vector<Job> filtered;
+      filtered.reserve(jobs.size());
+      for (auto &j : jobs)
+        if (!tried.count(j.key))
+          filtered.push_back(std::move(j));
+      jobs = std::move(filtered);
+      std::lock_guard<std::mutex> hold(lock);
+      progress.total = int(jobs.size());
+    }
+    if (!jobs.empty() && !cancel) {
       NetSession session;
       if (!session.online())
         note("Not connected to the internet.");
@@ -1405,6 +1438,23 @@ struct ArtFetch::State {
         }
       }
     }
+    if (!triedPath.empty() && !cancel && !jobs.empty()) {
+      bool ok = false;
+      {
+        std::lock_guard<std::mutex> hold(lock);
+        ok = progress.note.empty();
+      }
+      if (ok) {
+        for (auto &j : jobs)
+          tried.insert(j.key);
+        std::string text;
+        for (auto &k : tried)
+          text += k + "\n";
+        auto slash = triedPath.find_last_of('/');
+        if (slash != std::string::npos)
+          write(triedPath.substr(0, slash + 1), triedPath.substr(slash + 1), text);
+      }
+    }
     std::lock_guard<std::mutex> hold(lock);
     progress.finished = true;
     done = true;
@@ -1426,35 +1476,18 @@ struct ArtFetch::State {
 #endif
 };
 
-namespace {
-// A key file holds one line; anything but letters and digits is dropped.
-std::string readKey(const std::string &path) {
-  std::string key;
-  if (FILE *f = std::fopen(path.c_str(), "rb")) {
-    char buf[128] = {};
-    std::fread(buf, 1, sizeof buf - 1, f);
-    std::fclose(f);
-    for (char *c = buf; *c; ++c)
-      if (std::isalnum(static_cast<unsigned char>(*c)))
-        key += *c;
-  }
-  return key;
-}
-} // namespace
-
 ArtFetch::~ArtFetch() { cancel(); }
-void ArtFetch::start(std::vector<Job> jobs, const std::string &artRoot, const std::string &dataRoot, bool strict) {
+void ArtFetch::start(std::vector<Job> jobs, const std::string &artRoot, const std::string &dataRoot, bool strict,
+                     const std::string &triedPath) {
   if (running())
     return;
   state = std::make_shared<State>();
   state->jobs = std::move(jobs);
   state->root = artRoot;
+  state->dataRoot = dataRoot;
+  state->triedPath = triedPath;
   state->strict = strict;
   state->progress.total = int(state->jobs.size());
-  state->gridKey = readKey(dataRoot + "steamgriddb-key.txt");
-  state->rawgKey = readKey(dataRoot + "rawg-key.txt");
-  state->igdbId = readKey(dataRoot + "igdb-client-id.txt");
-  state->igdbSecret = readKey(dataRoot + "igdb-client-secret.txt");
 #ifdef __vita__
   auto holder = new std::shared_ptr<State>(state);
   // Below the screen and the picture loader, on the core the screen does

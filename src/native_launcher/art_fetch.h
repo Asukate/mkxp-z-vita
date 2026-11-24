@@ -72,7 +72,8 @@ public:
   // strict: a whole-library run. Only exact name matches are taken, sources
   // are blended without asking, and only missing pictures are filled in.
   // dataRoot ends in '/' and holds the key files.
-  void start(std::vector<Job> jobs, const std::string &artRoot, const std::string &dataRoot, bool strict);
+  void start(std::vector<Job> jobs, const std::string &artRoot, const std::string &dataRoot, bool strict,
+             const std::string &triedPath = "");
   bool running() const;
   // Copies the progress and hands over the updated keys.
   Progress poll();

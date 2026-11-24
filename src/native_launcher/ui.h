@@ -147,11 +147,38 @@ public:
   std::vector<size_t> homeList() const;
   // The entry shown in the middle of the carousel, or null on the Add card.
   const Entry *homeEntry() const;
-  const GameAchievements &detailsAchievements(const Entry &) const;
+  const GameAchievements &detailsAchievements(const Entry &, bool allowSync = true) const;
   void openDetailsAchievements(const Entry &);
-  // Read the catalog and progress once while this game is shown.
+  // Achievement summaries loaded asynchronously by ArtLoader (keyed by entryKey).
+  mutable std::map<std::string, GameAchievements> cachedAchievements;
   mutable std::string detailsAchievementKey;
   mutable GameAchievements detailsAchievementData;
+  mutable uint64_t homeCacheRev = 0;
+  struct HomeListStamp {
+    unsigned gen = ~0u;
+    size_t listSize = 0;
+    const Entry *listData = nullptr;
+    uint64_t rev = ~0ull;
+    int engineFilter = 0, sort = 0, direction = 0;
+    unsigned hiddenEngines = 0;
+    bool favOnly = false, unplayedOnly = false;
+    size_t actSize = 0, favSize = 0;
+    std::string query;
+    bool operator==(const HomeListStamp &o) const {
+      return gen == o.gen && listSize == o.listSize && listData == o.listData && rev == o.rev &&
+             engineFilter == o.engineFilter && sort == o.sort && direction == o.direction &&
+             hiddenEngines == o.hiddenEngines && favOnly == o.favOnly && unplayedOnly == o.unplayedOnly &&
+             actSize == o.actSize && favSize == o.favSize && query == o.query;
+    }
+  };
+  mutable HomeListStamp cachedHomeStamp;
+  mutable std::vector<size_t> cachedHomeList;
+  mutable unsigned cachedTabsGen = ~0u;
+  mutable size_t cachedTabsListSize = 0;
+  mutable const Entry *cachedTabsListData = nullptr;
+  mutable unsigned cachedTabsHidden = ~0u;
+  mutable uint64_t cachedTabsRev = ~0ull;
+  mutable std::vector<int> cachedTabs;
   std::string entryKey(const Entry &) const;
   // Engine tabs present in the library: 0 is All, then format numbers.
   std::vector<int> engineTabs() const;

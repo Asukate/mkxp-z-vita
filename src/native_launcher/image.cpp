@@ -10,13 +10,16 @@ namespace hardrpg {
 namespace {
 constexpr int maxSide = 4096; // launcher art is small; refuse anything larger
 void premultiply(Image &img) {
+  bool allOpaque = !img.empty();
   for (size_t i = 0; i < img.rgba.size(); i += 4) {
     unsigned a = img.rgba[i + 3];
     if (a == 255)
       continue;
+    allOpaque = false;
     for (int c = 0; c < 3; ++c)
       img.rgba[i + c] = (img.rgba[i + c] * a + 127) / 255;
   }
+  img.opaque = allOpaque;
 }
 bool readFile(const std::string &path, std::vector<uint8_t> &out) {
   FILE *f = std::fopen(path.c_str(), "rb");
@@ -68,6 +71,7 @@ Image decodeJpeg(const std::vector<uint8_t> &bytes) {
     if (tjDecompress2(tj, data, bytes.size(), out.rgba.data(), w, 0, h, TJPF_RGBA, TJFLAG_FASTDCT) == 0) {
       out.width = w;
       out.height = h;
+      out.opaque = true;
     } else
       out.rgba.clear();
   }
@@ -174,6 +178,7 @@ Image Image::resized(int w, int h) const {
     return out;
   out.width = w;
   out.height = h;
+  out.opaque = opaque;
   out.rgba.resize(size_t(w) * h * 4);
   if (width >= 2 * w || height >= 2 * h) {
     // Box filter: average every source pixel that lands in each target pixel.
@@ -270,10 +275,38 @@ Image Image::cover(int w, int h) const {
   Image scaled = resized(sw, sh), out;
   out.width = w;
   out.height = h;
+  out.opaque = opaque;
   out.rgba.resize(size_t(w) * h * 4);
   int ox = (sw - w) / 2, oy = (sh - h) / 2;
   for (int y = 0; y < h; ++y)
     std::memcpy(&out.rgba[size_t(y) * w * 4], &scaled.rgba[(size_t(y + oy) * sw + ox) * 4], size_t(w) * 4);
   return out;
+}
+void Image::toDitheredRgb565(bool dropRgba) {
+  if (empty() || !opaque || rgba.size() < size_t(width) * height * 4)
+    return;
+  // 4x4 Bayer ordered dither thresholds (0..15) prevent banding in dark gradients.
+  static const uint8_t bayer[4][4] = {
+      {0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}};
+  rgb565.resize(size_t(width) * height);
+  const uint8_t *src = rgba.data();
+  uint16_t *dst = rgb565.data();
+  for (int y = 0; y < height; ++y) {
+    const uint8_t *row = bayer[y & 3];
+    for (int x = 0; x < width; ++x, src += 4) {
+      const int d = int(row[x & 3]);
+      // Scale dither to 1 LSB of target channel (R/B: step 8, G: step 4).
+      int r = src[0] + ((d * 8) >> 4) - 4;
+      int g = src[1] + ((d * 4) >> 4) - 2;
+      int b = src[2] + ((d * 8) >> 4) - 4;
+      r = r < 0 ? 0 : r > 255 ? 255 : r;
+      g = g < 0 ? 0 : g > 255 ? 255 : g;
+      b = b < 0 ? 0 : b > 255 ? 255 : b;
+      *dst++ = uint16_t(((r & 0xf8) << 8) | ((g & 0xfc) << 3) | (b >> 3));
+    }
+  }
+  if (dropRgba)
+    std::vector<uint8_t>().swap(rgba);
+  touch();
 }
 } // namespace hardrpg

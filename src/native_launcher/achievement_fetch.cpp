@@ -9,7 +9,11 @@
 #include <cstdio>
 #include <curl/curl.h>
 #include <sys/stat.h>
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#else
 #include <thread>
+#endif
 
 namespace hardrpg {
 namespace {
@@ -180,28 +184,86 @@ struct AchievementFetch::State {
   }
 
   void run() {
-    // Brings the network up itself: the artwork lookup before it takes its
-    // own down when it finishes.
-    NetSession session;
-    curl = session.online() ? curl_easy_init() : nullptr;
-    for (size_t i = 0; i < jobs.size() && !cancel; ++i) {
-      bool changed = curl && run(jobs[i]);
-      std::lock_guard<std::mutex> hold(lock);
-      ++progress.done;
-      if (changed) {
-        ++progress.found;
-        progress.updated.push_back(jobs[i].game);
+    // Filter automatic candidates on the worker thread so the UI thread never
+    // runs per-game stat() or JSON reads.
+    auto checkSteamFiles = [](const std::string &dir) {
+      struct stat st{};
+      for (auto name : {"steam_api.dll", "steam_api64.dll", "steam_stats.dll", "UtilsSteam.dll", "steamshim"})
+        if (stat((dir + "/" + name).c_str(), &st) == 0)
+          return true;
+      return false;
+    };
+    auto readArtSteamApp = [](const std::string &artRoot, const std::vector<std::string> &folders) -> long {
+      for (auto &folder : folders) {
+        if (folder.empty())
+          continue;
+        try {
+          auto info = json5pp::parse(readFile(artRoot + folder + "/info.json", 64 * 1024));
+          auto it = info.as_object().find("steamAppId");
+          if (it != info.as_object().end() && it->second.is_string() && !it->second.as_string().empty())
+            return std::atol(it->second.as_string().c_str());
+        } catch (const std::exception &) {
+        }
       }
+      return 0;
+    };
+    std::vector<Job> todo;
+    todo.reserve(jobs.size());
+    for (auto &j : jobs) {
+      if (cancel)
+        break;
+      if (j.autoCheck) {
+        const std::string gdir = root + j.game;
+        const bool used = directory(gdir);
+        const bool isSteam = j.isGame && !j.archive && checkSteamFiles(j.gamePath);
+        if (!used && !isSteam)
+          continue;
+        if (steamCatalogComplete(gdir))
+          continue;
+        if (j.appid <= 0)
+          j.appid = readArtSteamApp(j.artRoot, j.artFolders);
+      }
+      todo.push_back(std::move(j));
     }
-    if (curl)
-      curl_easy_cleanup(curl);
-    curl = nullptr;
+    {
+      std::lock_guard<std::mutex> hold(lock);
+      progress.total = int(todo.size());
+    }
+    if (!todo.empty() && !cancel) {
+      // Brings the network up itself: the artwork lookup before it takes its
+      // own down when it finishes.
+      NetSession session;
+      curl = session.online() ? curl_easy_init() : nullptr;
+      for (size_t i = 0; i < todo.size() && !cancel; ++i) {
+        bool changed = curl && run(todo[i]);
+        std::lock_guard<std::mutex> hold(lock);
+        ++progress.done;
+        if (changed) {
+          ++progress.found;
+          progress.updated.push_back(todo[i].game);
+        }
+      }
+      if (curl)
+        curl_easy_cleanup(curl);
+      curl = nullptr;
+    }
     {
       std::lock_guard<std::mutex> hold(lock);
       progress.finished = true;
     }
     done = true;
   }
+#ifdef __vita__
+  static int entry(SceSize, void *argument) {
+    auto holder = *static_cast<std::shared_ptr<State> **>(argument);
+    auto self = *holder;
+    delete holder;
+    self->run();
+    self.reset();
+    sceKernelExitDeleteThread(0);
+    return 0;
+  }
+#endif
 };
 
 AchievementFetch::~AchievementFetch() { cancel(); }
@@ -213,9 +275,22 @@ void AchievementFetch::start(std::vector<Job> jobs, const std::string &root, con
   state->root = root;
   state->language = language;
   state->progress.total = int(state->jobs.size());
+#ifdef __vita__
+  auto holder = new std::shared_ptr<State>(state);
+  auto thread = sceKernelCreateThread("hardrpg_ach_fetch", State::entry, 0x10000100 + 30, 256 * 1024, 0,
+                                      SCE_KERNEL_CPU_MASK_USER_1, nullptr);
+  if (thread < 0 || sceKernelStartThread(thread, sizeof(holder), &holder) < 0) {
+    if (thread >= 0)
+      sceKernelDeleteThread(thread);
+    delete holder;
+    state->progress.finished = true;
+    state->done = true;
+  }
+#else
   auto owned = state;
   // The thread keeps the state alive when this object goes first.
   std::thread([owned] { owned->run(); }).detach();
+#endif
 }
 
 bool AchievementFetch::running() const { return state && !state->done; }

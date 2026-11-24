@@ -1,9 +1,12 @@
 #pragma once
+#include "achievements.h"
 #include "image.h"
 #include <atomic>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -33,13 +36,20 @@ public:
     std::string cache;   // ending in '/'
     std::string title;   // names the generated cover when there is no art
     bool blurAdult = true; // blur the pictures of games marked adult
+    bool achOnly = false;  // load only achievements (high priority when details opens)
+    std::string achRoot;   // achievements/ folder to cache directory listing
+    std::string achGameJson; // optional <gameDir>/hardrpg-achievements.json path
+    std::function<GameAchievements()> achLoader;
   };
   struct Result {
     std::string key;
-    bool hero = false, cancelled = false, shots = false;
+    bool hero = false, cancelled = false, shots = false, achOnly = false;
     int shot = 0;
     Image cover, logo, background;
     std::vector<Image> pictures; // screenshots, when asked for
+    bool hasShots = false;       // shot1 exists on disk (avoids rebuilding detailsLayer)
+    bool achLoaded = false;
+    GameAchievements achievements;
     // No cover art: draw one and give it to store() under this path.
     std::string generatedPath;
     std::string info; // the game's info.json, if it has one
@@ -70,24 +80,29 @@ private:
     double distance = 0;
     uint64_t frame = 0;
   };
-  std::mutex lock;
-  std::map<std::string, Pending> queue;
-  std::deque<Result> done;
-  // Decoding, or decoded and not yet taken: asking again changes nothing.
-  std::set<std::string> active;
-  int working = 0;
-  uint64_t frame = 0;
-  std::atomic<bool> stop{false};
-  // Folder names under the art root, listed once so missing art costs no file opens.
-  std::set<std::string> folders;
-  bool foldersRead = false, foldersOk = false;
-  std::atomic<bool> rescanWanted{false};
-  std::string cacheMade; // the cache folder already created
-  std::deque<std::pair<std::string, Image>> saves;
-  void run();
-  Result load(const Request &);
+  struct State {
+    std::mutex lock;
+    std::map<std::string, Pending> queue;
+    std::deque<Result> done;
+    // Decoding, or decoded and not yet taken: asking again changes nothing.
+    std::set<std::string> active;
+    int working = 0;
+    uint64_t frame = 0;
+    std::atomic<bool> stop{false};
+    // Folder names under the art root and achievements root, listed once so
+    // missing art or achievements cost no file opens.
+    std::set<std::string> folders, achFolders;
+    bool foldersRead = false, foldersOk = false;
+    bool achFoldersRead = false, achFoldersOk = false;
+    std::string achRoot;
+    std::atomic<bool> rescanWanted{false};
+    std::string cacheMade; // the cache folder already created
+    std::deque<std::pair<std::string, Image>> saves;
+    void run();
+    Result load(const Request &);
+  };
+  std::shared_ptr<State> state;
 #ifdef __vita__
-  SceUID thread = -1;
   static int entry(SceSize, void *);
 #else
   std::thread thread;

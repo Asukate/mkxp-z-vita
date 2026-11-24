@@ -28,6 +28,13 @@ public:
     std::string name; // the game's name, searched for when appid is 0
     long appid = 0;
     bool force = false; // look up again even when the game has a record
+    // Background filter for automatic library scans (avoids main-thread stat I/O).
+    bool autoCheck = false;
+    bool isGame = false;
+    bool archive = false;
+    std::string gamePath;
+    std::string artRoot;
+    std::vector<std::string> artFolders;
   };
   struct Progress {
     int done = 0, total = 0, found = 0;

@@ -4,13 +4,18 @@
 #include "image.h"
 #include "ui.h"
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <list>
 #include <ft2build.h>
 #include <map>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 #include FT_FREETYPE_H
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#endif
 
 namespace hardrpg {
 class GameKeyboard;
@@ -43,6 +48,20 @@ public:
     int clipLeft = 0, clipRight = width;  // and columns
   };
   std::vector<Quad> scene;
+  // Single-pass GPU home background (hero crossfade + analytic scrims + ruby
+  // edge tints) drawn opaque without blending to cut SGX543 full-screen overdraw.
+  struct HomeBackground {
+    bool active = false;
+    const Image *hero0 = nullptr; // heroFading
+    const Image *hero1 = nullptr; // heroShown
+    float fade = 1.0f;
+    float glowAlpha = 0.0f;
+    float scrimV = 0.0f;
+    float scrimH = 0.0f;
+    float gridDim = 0.0f;
+    bool tint = true;
+  };
+  HomeBackground homeBg;
   // The in-game performance overlay: a narrow rounded column with a headline
   // (the frame rate), then each row as a small caption (skipped when name is
   // empty) over its value, one line per '\n'. tone: 0 plain, 1 good, 2
@@ -70,8 +89,25 @@ public:
   bool coversToMake = false; // generated covers still to draw, one a frame
   // Ends a running crossfade at once (snapshots and tests).
   void settle() { fading = false; }
+  // Preloads the CJK fallback font into memory on a background core so the
+  // first Japanese or Chinese title never stalls a launcher frame.
+  void preloadCjk();
+  // Incrementally warms printable ASCII glyphs for the launcher's UI sizes
+  // during splash/idle time so opening Details or Filters has zero cold-glyph spikes.
+  // Returns true while more glyphs remain to warm.
+  bool warmGlyphs(int budget);
   // Whether the picture loader is running (the list view stops it).
   bool artLoaderActive() const { return bool(loader); }
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  struct DrawProfile {
+    double receiveArt = 0, homeList = 0, hero = 0, cards = 0, caption = 0;
+    double details = 0, detailsAch = 0, toolbar = 0, panels = 0, hints = 0;
+    double genCover = 0, trimArt = 0;
+    int layersRebuilt = 0, glyphsRendered = 0;
+    std::string rebuiltNames;
+  };
+  mutable DrawProfile drawProfile;
+#endif
 
 private:
   using Color = std::array<int, 3>;
@@ -87,7 +123,15 @@ private:
   std::string cjkData;
   FT_Face cjk = nullptr;
   bool cjkTried = false;
+  std::string cjkPreloadData;
+  std::atomic<bool> cjkPreloadDone{false};
+#ifdef __vita__
+  SceUID cjkPreloadThread = -1;
+#endif
   FT_Face cjkFace();
+  int faceSize[3] = {0, 0, 0};
+  std::unordered_map<int, int> ascenderCache;
+  int ascenderFor(int size, bool alt);
   std::string assets;
   // Everything draws into this surface: the frame, or a cover being built.
   uint8_t *surface = nullptr;
@@ -96,6 +140,8 @@ private:
     Image cover, hero, logo, label, labelSelected;
     // Loaded means looked for: the image stays empty when there is no art.
     bool coverLoaded = false, heroLoaded = false, shotsLoaded = false;
+    bool hasShots = false; // known from cover/info scan so detailsLayer builds once
+    bool labelReady = false, labelSelectedReady = false;
     std::vector<Image> shots; // screenshot thumbnails, for the details panel
     Image viewed;             // one screenshot, large, for the viewer
     int viewedShot = 0;       // which one (1-4), 0 none
@@ -114,13 +160,17 @@ private:
     Image image;
     std::string key;
   };
-  Layer topLayer, toolbarLayer, captionLayer, detailsLayer, progressLayer, buttonsLayer, viewerLayer, hintsLayer, panelLayer, messageLayer, addLayer, frameLayer;
+  Layer topLayer, toolbarLayer, captionLayer, detailsLayer, progressLayer, buttonsLayer, viewerLayer, hintsLayer, counterLayer, panelLayer, messageLayer, addLayer, frameLayer;
+  struct CaptionEntry {
+    Image image;
+    uint64_t used = 0;
+  };
+  std::map<std::string, CaptionEntry> captionCache;
   Image scrimV, scrimH, tint, band, glow;
   // The tint's two visible ends (top 70 px, bottom 56 px): drawn as strips,
   // the GPU does not shade the clear middle of the screen.
   Image tintTop, tintBottom;
   // Backgrounds with no transparent pixels need nothing drawn under them.
-  std::map<uint64_t, bool> opaqueHeroes; // by Image::id
   bool opaque(const Image *img);
   Image vitaBack; // the console's outline, for the rear pad page
   // The shoulder buttons of the console drawing (vita-640), cut out of it in
@@ -215,15 +265,19 @@ private:
     int left, top, advance, width, height;
     std::vector<uint8_t> mask;
   };
-  std::map<std::pair<int, FT_UInt>, Glyph> glyphCache;
+  std::unordered_map<uint64_t, Glyph> glyphCache;
   size_t glyphBytes = 0;
   // A character's glyph: from the body (0) or display (1) font, else the CJK
   // font (2), else a question mark.
   struct GlyphRef {
-    int font;
-    FT_UInt index;
+    int font = -1;
+    FT_UInt index = 0;
   };
+  GlyphRef asciiRef[2][128];
+  std::unordered_map<uint64_t, GlyphRef> charRefCache;
   GlyphRef glyphFor(uint32_t c, bool alt);
   const Glyph &glyph(int size, GlyphRef ref);
+  size_t warmIconCursor = 0;
+  size_t warmCursor = 0;
 };
 } // namespace hardrpg

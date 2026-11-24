@@ -35,6 +35,13 @@ View::View(const std::string &font)
   }
 }
 View::~View() {
+#ifdef __vita__
+  if (cjkPreloadThread >= 0) {
+    sceKernelWaitThreadEnd(cjkPreloadThread, nullptr, nullptr);
+    sceKernelDeleteThread(cjkPreloadThread);
+    cjkPreloadThread = -1;
+  }
+#endif
   if (cjk)
     FT_Done_Face(cjk);
   if (display)
@@ -44,52 +51,143 @@ View::~View() {
   if (library)
     FT_Done_FreeType(library);
 }
+void View::preloadCjk() {
+#ifdef __vita__
+  if (overlay || cjkTried || cjkPreloadThread >= 0)
+    return;
+  View *self = this;
+  // Core 1 is free during launcher startup while GL/shaders initialize on Core 0
+  // and LibraryScan/ArtLoader run on Core 2, so the 4.5 MB font finishes well
+  // before the first library frame shows.
+  cjkPreloadThread = sceKernelCreateThread(
+      "hardrpg_cjk_preload",
+      [](SceSize, void *arg) -> int {
+        View *v = *static_cast<View **>(arg);
+        for (auto path : {v->assets + "font-cjk.ttf", std::string("assets/wqymicrohei.ttf")}) {
+          try {
+            auto data = readFile(path, 16u * 1024 * 1024);
+            if (!data.empty()) {
+              v->cjkPreloadData = std::move(data);
+              break;
+            }
+          } catch (const std::exception &) {
+          }
+        }
+        v->cjkPreloadDone.store(true, std::memory_order_release);
+        return sceKernelExitThread(0);
+      },
+      0x10000100 - 1, 128 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_1, nullptr);
+  if (cjkPreloadThread >= 0 && sceKernelStartThread(cjkPreloadThread, sizeof self, &self) < 0) {
+    sceKernelDeleteThread(cjkPreloadThread);
+    cjkPreloadThread = -1;
+  }
+#endif
+}
 FT_Face View::cjkFace() {
   if (!cjkTried) {
     cjkTried = true;
+    auto openMemory = [&](std::string &&data) {
+      if (data.empty())
+        return false;
+      cjkData = std::move(data);
+      if (!FT_New_Memory_Face(library, reinterpret_cast<const FT_Byte *>(cjkData.data()),
+                              cjkData.size(), 0, &cjk))
+        return true;
+      cjk = nullptr;
+      cjkData.clear();
+      return false;
+    };
+#ifdef __vita__
+    if (!overlay && cjkPreloadThread >= 0) {
+      sceKernelWaitThreadEnd(cjkPreloadThread, nullptr, nullptr);
+      sceKernelDeleteThread(cjkPreloadThread);
+      cjkPreloadThread = -1;
+      if (cjkPreloadDone.load(std::memory_order_acquire) && openMemory(std::move(cjkPreloadData)))
+        return cjk;
+      cjkPreloadData.clear();
+    }
+#endif
     for (auto path : {assets + "font-cjk.ttf", std::string("assets/wqymicrohei.ttf")}) {
       if (cjk)
         break;
-      // Read from the file as glyphs are needed: over a running game the
-      // heap may have no 4.5 MB block left, and then Japanese and Chinese
-      // text (switch names, game names) drew as "?".
-      if (!FT_New_Face(library, path.c_str(), 0, &cjk))
-        break;
-      cjk = nullptr;
-      try {
-        cjkData = readFile(path, 16u * 1024 * 1024);
-      } catch (const std::exception &) {
-        cjkData.clear();
-      }
-      if (cjkData.empty() ||
-          FT_New_Memory_Face(library, reinterpret_cast<const FT_Byte *>(cjkData.data()),
-                             cjkData.size(), 0, &cjk)) {
+      // Over a running game the heap may have no 4.5 MB block left, so read
+      // from the file as glyphs are needed. In the standalone launcher keep
+      // the font in memory so Japanese and Chinese titles never stall on disk.
+      if (overlay) {
+        if (!FT_New_Face(library, path.c_str(), 0, &cjk))
+          break;
         cjk = nullptr;
-        cjkData.clear();
+      }
+      try {
+        if (openMemory(readFile(path, 16u * 1024 * 1024)))
+          break;
+      } catch (const std::exception &) {
+      }
+      if (!overlay) {
+        if (!FT_New_Face(library, path.c_str(), 0, &cjk))
+          break;
+        cjk = nullptr;
       }
     }
   }
   return cjk;
 }
-View::GlyphRef View::glyphFor(uint32_t c, bool alt) {
+int View::ascenderFor(int size, bool alt) {
   int font = alt && display ? 1 : 0;
+  int k = size * 4 + font;
+  auto found = ascenderCache.find(k);
+  if (found != ascenderCache.end())
+    return found->second;
   FT_Face f = font ? display : face;
+  if (faceSize[font] != size) {
+    FT_Set_Pixel_Sizes(f, 0, size);
+    faceSize[font] = size;
+  }
+  int asc = int(f->size->metrics.ascender >> 6);
+  ascenderCache[k] = asc;
+  return asc;
+}
+View::GlyphRef View::glyphFor(uint32_t c, bool alt) {
+  int slot = alt && display ? 1 : 0;
+  if (c < 128) {
+    GlyphRef &cached = asciiRef[slot][c];
+    if (cached.font >= 0)
+      return cached;
+    FT_Face f = slot ? display : face;
+    FT_UInt index = FT_Get_Char_Index(f, c);
+    cached = {slot, index ? index : FT_Get_Char_Index(f, '?')};
+    return cached;
+  }
+  uint64_t ck = (uint64_t(slot) << 32) | c;
+  auto found = charRefCache.find(ck);
+  if (found != charRefCache.end())
+    return found->second;
+  FT_Face f = slot ? display : face;
+  GlyphRef ref;
   if (FT_UInt index = FT_Get_Char_Index(f, c))
-    return {font, index};
-  if (c >= 0x80)
-    if (FT_Face fallback = cjkFace())
-      if (FT_UInt index = FT_Get_Char_Index(fallback, c))
-        return {2, index};
-  return {font, FT_Get_Char_Index(f, '?')};
+    ref = {slot, index};
+  else if (FT_Face fallback = cjkFace()) {
+    if (FT_UInt index = FT_Get_Char_Index(fallback, c))
+      ref = {2, index};
+    else
+      ref = {slot, FT_Get_Char_Index(f, '?')};
+  } else
+    ref = {slot, FT_Get_Char_Index(f, '?')};
+  if (charRefCache.size() > 8192)
+    charRefCache.clear();
+  return charRefCache.emplace(ck, ref).first->second;
 }
 const View::Glyph &View::glyph(int size, GlyphRef ref) {
-  auto key = std::make_pair(size * 4 + ref.font, ref.index);
+  uint64_t key = (uint64_t(size * 4 + ref.font) << 32) | uint64_t(ref.index);
   auto found = glyphCache.find(key);
   if (found != glyphCache.end())
     return found->second;
   FT_Face f = ref.font == 2 ? cjk : ref.font == 1 ? display : face;
   FT_UInt index = ref.index;
-  FT_Set_Pixel_Sizes(f, 0, size);
+  if (faceSize[ref.font] != size) {
+    FT_Set_Pixel_Sizes(f, 0, size);
+    faceSize[ref.font] = size;
+  }
   if (FT_Load_Glyph(f, index, FT_LOAD_RENDER))
     throw std::runtime_error("Cannot render launcher glyph");
   auto &b = f->glyph->bitmap;
@@ -105,9 +203,61 @@ const View::Glyph &View::glyph(int size, GlyphRef ref) {
                     (b.pitch < 0 ? g.height - 1 - r : r) * std::abs(b.pitch),
                 g.width, g.mask.data() + r * g.width);
   glyphBytes += g.mask.size();
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  ++drawProfile.glyphsRendered;
+#endif
   return glyphCache.emplace(key, std::move(g)).first->second;
 }
+bool View::warmGlyphs(int budget) {
+  // Preload small UI icons first so opening Filters or switching to Grid/List
+  // never hits app0: disk on Core 0.
+  static const char *const preloadIcons[] = {
+      "view-grid-31", "view-list-31", "view-carousel-31",
+      "sort-recent-24", "sort-name-24", "sort-time-24",
+      "star-24", "star-24:ruby", "plus-31", "search-31", "filter-31",
+      "emblem-40", "wordmark-25", "info-35", "gear-35",
+      "btn-cross-26", "btn-circle-26", "btn-square-26", "btn-triangle-26",
+      "btn-cross@30", "btn-triangle@30"};
+  constexpr size_t iconCount = sizeof(preloadIcons) / sizeof(preloadIcons[0]);
+  if (warmIconCursor < iconCount) {
+    int iconBudget = std::max(1, budget / 4);
+    int loaded = 0;
+    while (warmIconCursor < iconCount && loaded < iconBudget) {
+      const char *name = preloadIcons[warmIconCursor++];
+      if (icons.find(name) == icons.end()) {
+        icon(name);
+        ++loaded;
+      }
+    }
+    return true;
+  }
+  // Standard launcher UI font sizes (size, alt/display), prioritized by home/filter/grid usage.
+  static const int spec[][2] = {
+      {15, 0}, {13, 0}, {13, 1}, {12, 0}, {11, 0}, {18, 1}, {23, 1},
+      {26, 1}, {30, 1}, {19, 0}, {20, 0}, {14, 0}, {16, 0}, {17, 0}, {40, 1}};
+  constexpr size_t specCount = sizeof(spec) / sizeof(spec[0]);
+  constexpr size_t charCount = 95; // ASCII 32..126
+  const size_t total = specCount * charCount;
+  if (warmCursor >= total)
+    return false;
+  int done = 0;
+  while (warmCursor < total && done < budget) {
+    const size_t si = warmCursor / charCount;
+    const uint32_t ch = uint32_t(32 + (warmCursor % charCount));
+    ++warmCursor;
+    const int sz = spec[si][0];
+    const bool alt = spec[si][1] != 0;
+    const auto ref = glyphFor(ch, alt);
+    const uint64_t key = (uint64_t(sz * 4 + ref.font) << 32) | uint64_t(ref.index);
+    if (glyphCache.find(key) == glyphCache.end()) {
+      glyph(sz, ref);
+      ++done;
+    }
+  }
+  return warmCursor < total;
+}
 void View::draw(const UI &u) {
+  homeBg = HomeBackground{};
   surface = pixels.data();
   surfaceW = width;
   surfaceH = height;

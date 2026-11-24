@@ -78,12 +78,22 @@ const char *engineName(int version) {
   static const char *names[] = {"Collection", "XP", "VX", "VX Ace", "2000/2003", "MV", "MZ", "Dante 98"};
   return tr(version >= 0 && version <= formatLast ? names[version] : "Game");
 }
+// Exact division by 255 for 0 <= x <= 65535 without ARM software idiv.
+inline int div255(int x) { return (x + 1 + (x >> 8)) >> 8; }
 inline void over(uint8_t *d, int r, int g, int b, int a) {
+  if (d[3] == 0) {
+    d[0] = uint8_t(r);
+    d[1] = uint8_t(g);
+    d[2] = uint8_t(b);
+    d[3] = uint8_t(a);
+    return;
+  }
+  const int inv = 255 - a;
   // Premultiplied source over a premultiplied destination (opaque or not).
-  d[0] = r + (d[0] * (255 - a) + 127) / 255;
-  d[1] = g + (d[1] * (255 - a) + 127) / 255;
-  d[2] = b + (d[2] * (255 - a) + 127) / 255;
-  d[3] = a + (d[3] * (255 - a) + 127) / 255;
+  d[0] = uint8_t(r + div255(d[0] * inv + 127));
+  d[1] = uint8_t(g + div255(d[1] * inv + 127));
+  d[2] = uint8_t(b + div255(d[2] * inv + 127));
+  d[3] = uint8_t(a + div255(d[3] * inv + 127));
 }
 // A one-pixel-wide (or tall) gradient image, stretched by the quad.
 Image strip(int w, int h, const std::function<std::array<int, 4>(double)> &at) {
@@ -189,13 +199,16 @@ View::Art &View::artFor(const UI &u, const Entry &e, double distance, bool needH
   auto id = u.entryKey(e);
   Art &a = art[id];
   a.used = frameNumber;
-  int fw = int(cardW * focusScale), fh = int(cardH * focusScale);
+  int fw = (int(cardW * focusScale) + 7) & ~7, fh = int(cardH * focusScale);
   if (a.generate) {
     // A generated cover: dark card, large initials, a ruby rule and the name.
     if (loadBudget <= 0) {
       pendingLoads = coversToMake = true;
       return a;
     }
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    auto genStart = std::chrono::steady_clock::now();
+#endif
     --loadBudget;
     a.generate = false;
     a.cover = Image::blank(fw, fh);
@@ -211,8 +224,12 @@ View::Art &View::artFor(const UI &u, const Entry &e, double distance, bool needH
     surface = saved;
     surfaceW = sw;
     surfaceH = sh;
+    a.cover.opaque = true;
     a.cover.touch();
     loader->store(a.generatedPath, a.cover);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    drawProfile.genCover += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - genStart).count();
+#endif
   }
   bool wantCover = !a.coverLoaded, wantHero = needHero && !a.heroLoaded;
   if (!wantCover && !wantHero)
@@ -227,9 +244,23 @@ View::Art &View::artFor(const UI &u, const Entry &e, double distance, bool needH
   if (wantCover) {
     r.width = fw;
     r.height = fh;
+    if (e.kind != Kind::Folder && !u.cachedAchievements.count(id)) {
+      r.achRoot = u.model.paths.at("achievements");
+      if (e.kind == Kind::Game && !e.node.archive)
+        r.achGameJson = e.node.path() + "/hardrpg-achievements.json";
+      Paths pathsCopy = u.model.paths;
+      Entry entryCopy = e;
+      r.achLoader = [pathsCopy, entryCopy]() -> GameAchievements {
+        Entry game;
+        if (configurableGame(entryCopy, game))
+          return gameAchievements(pathsCopy, game);
+        return {};
+      };
+    }
     loader->want(r, distance);
   }
   if (wantHero) {
+    r.achLoader = nullptr;
     r.hero = true;
     r.width = width;
     r.height = height;
@@ -242,6 +273,10 @@ View::Art &View::artFor(const UI &u, const Entry &e, double distance, bool needH
 void View::receiveArt(const UI &u) {
   ArtLoader::Result r;
   while (loader->take(r)) {
+    if (r.achLoaded && !r.cancelled)
+      u.cachedAchievements[r.key] = std::move(r.achievements);
+    if (r.achOnly)
+      continue;
     auto found = art.find(r.key);
     if (found == art.end() || r.cancelled)
       continue;
@@ -256,10 +291,12 @@ void View::receiveArt(const UI &u) {
     if (r.shots) {
       a.shotsLoaded = true;
       a.shots = std::move(r.pictures);
+      a.hasShots = !a.shots.empty();
       continue;
     }
     if (!r.hero) {
       a.coverLoaded = true;
+      a.hasShots = r.hasShots;
       a.generate = r.cover.empty();
       a.generatedPath = r.generatedPath;
       a.info = std::move(r.info);
@@ -310,23 +347,67 @@ void View::trimArt() {
 
 void View::rect(int x, int y, int w, int h, Color c, int alpha, int radius) {
   int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(surfaceW, x + w), y1 = std::min(surfaceH, y + h);
-  for (int row = y0; row < y1; ++row) {
-    uint8_t *d = &surface[(size_t(row) * surfaceW + x0) * 4];
-    for (int col = x0; col < x1; ++col, d += 4) {
-      int a = alpha;
-      if (radius) {
-        // Anti-aliased rounded corners.
-        int cx = col < x + radius ? x + radius : col >= x + w - radius ? x + w - radius - 1 : col;
-        int cy = row < y + radius ? y + radius : row >= y + h - radius ? y + h - radius - 1 : row;
-        if (cx != col && cy != row) {
-          double cover = std::max(0.0, std::min(1.0, radius + 0.5 - std::hypot(col - cx, row - cy)));
-          a = int(a * cover);
-        }
+  if (x0 >= x1 || y0 >= y1 || alpha <= 0)
+    return;
+  const int pr = div255(c[0] * alpha), pg = div255(c[1] * alpha), pb = div255(c[2] * alpha);
+  const uint32_t opaquePx = uint32_t(c[0]) | (uint32_t(c[1]) << 8) | (uint32_t(c[2]) << 16) | 0xff000000u;
+  const uint32_t alphaPx = uint32_t(pr) | (uint32_t(pg) << 8) | (uint32_t(pb) << 16) | (uint32_t(alpha) << 24);
+  auto fillSpan = [&](uint8_t *d, int count) {
+    if (alpha >= 255) {
+      uint32_t *p = reinterpret_cast<uint32_t *>(d);
+      for (int i = 0; i < count; ++i)
+        p[i] = opaquePx;
+    } else {
+      for (int i = 0; i < count; ++i, d += 4) {
+        if (d[3] == 0)
+          *reinterpret_cast<uint32_t *>(d) = alphaPx;
+        else
+          over(d, pr, pg, pb, alpha);
       }
+    }
+  };
+  if (radius <= 0) {
+    const int span = x1 - x0;
+    for (int row = y0; row < y1; ++row)
+      fillSpan(&surface[(size_t(row) * surfaceW + x0) * 4], span);
+    return;
+  }
+  const int lx = x + radius, rx = x + w - radius;
+  const int ty = y + radius, by = y + h - radius;
+  const int midX0 = std::max(x0, lx), midX1 = std::min(x1, rx);
+  for (int row = y0; row < y1; ++row) {
+    uint8_t *rowPtr = &surface[size_t(row) * surfaceW * 4];
+    if (row >= ty && row < by) {
+      fillSpan(rowPtr + size_t(x0) * 4, x1 - x0);
+      continue;
+    }
+    const int cy = row < ty ? ty : by - 1;
+    const double dy = double(row - cy);
+    const double dy2 = dy * dy;
+    // Left corner
+    const int leftEnd = std::min(x1, lx);
+    for (int col = x0; col < leftEnd; ++col) {
+      double dx = double(col - lx);
+      double cover = std::max(0.0, std::min(1.0, radius + 0.5 - std::sqrt(dx * dx + dy2)));
+      int a = int(alpha * cover);
       if (a >= 255)
-        d[0] = c[0], d[1] = c[1], d[2] = c[2], d[3] = 255;
+        *reinterpret_cast<uint32_t *>(rowPtr + size_t(col) * 4) = opaquePx;
       else if (a > 0)
-        over(d, c[0] * a / 255, c[1] * a / 255, c[2] * a / 255, a);
+        over(rowPtr + size_t(col) * 4, div255(c[0] * a), div255(c[1] * a), div255(c[2] * a), a);
+    }
+    // Middle span (no corner math)
+    if (midX0 < midX1)
+      fillSpan(rowPtr + size_t(midX0) * 4, midX1 - midX0);
+    // Right corner
+    const int rightStart = std::max(x0, rx);
+    for (int col = rightStart; col < x1; ++col) {
+      double dx = double(col - (rx - 1));
+      double cover = std::max(0.0, std::min(1.0, radius + 0.5 - std::sqrt(dx * dx + dy2)));
+      int a = int(alpha * cover);
+      if (a >= 255)
+        *reinterpret_cast<uint32_t *>(rowPtr + size_t(col) * 4) = opaquePx;
+      else if (a > 0)
+        over(rowPtr + size_t(col) * 4, div255(c[0] * a), div255(c[1] * a), div255(c[2] * a), a);
     }
   }
 }
@@ -456,14 +537,11 @@ void View::drawToken(const void *token, int x, int y, int size, int alpha) {
 }
 
 int View::measure(const std::string &s, int size, bool alt) {
-  FT_Face f = alt && display ? display : face;
-  FT_Set_Pixel_Sizes(f, 0, size);
   int pen = 0;
   for (size_t i = 0; i < s.size();) {
     size_t len;
     if (auto *t = buttonToken(s, i, len)) {
       pen += tokenWidth(t, size);
-      FT_Set_Pixel_Sizes(f, 0, size);
       i += len;
       continue;
     }
@@ -482,27 +560,31 @@ void View::label(int x, int y, const std::string &s, int size, Color color, int 
   std::string str = s;
   int w = measure(str, size, alt);
   if (maxWidth > 0 && w > maxWidth) {
-    // Trim on character boundaries and add an ellipsis.
-    while (!str.empty() && measure(str + "...", size, alt) > maxWidth) {
-      // A button token goes whole.
-      auto open = str.rfind('<');
-      size_t len;
-      if (str.back() == '>' && open != std::string::npos && buttonToken(str, open, len) && open + len == str.size()) {
-        str.erase(open);
-        continue;
+    // Trim on character/token boundaries in O(N) and add an ellipsis.
+    const int ellW = measure("...", size, alt);
+    const int budget = maxWidth - ellW;
+    int acc = 0;
+    size_t cut = 0;
+    for (size_t i = 0; i < str.size();) {
+      size_t next = i, len;
+      int adv = 0;
+      if (auto *t = buttonToken(str, i, len)) {
+        adv = tokenWidth(t, size);
+        next = i + len;
+      } else {
+        adv = glyph(size, glyphFor(decode(str, next), alt)).advance;
       }
-      str.pop_back();
-      while (!str.empty() && (static_cast<unsigned char>(str.back()) & 0xc0) == 0x80)
-        str.pop_back();
-      if (!str.empty() && static_cast<unsigned char>(str.back()) >= 0xc0)
-        str.pop_back();
+      if (acc + adv > budget)
+        break;
+      acc += adv;
+      cut = next;
+      i = next;
     }
+    str.resize(cut);
     str += "...";
-    w = measure(str, size, alt);
+    w = acc + ellW;
   }
-  FT_Face f = alt && display ? display : face;
-  FT_Set_Pixel_Sizes(f, 0, size);
-  int asc = f->size->metrics.ascender >> 6;
+  int asc = ascenderFor(size, alt);
   int pen = align < 0 ? x : align == 0 ? x - w / 2 : x - w;
   int baseline = y + asc;
   for (size_t i = 0; i < str.size();) {
@@ -510,22 +592,21 @@ void View::label(int x, int y, const std::string &s, int size, Color color, int 
     if (auto *t = buttonToken(str, i, len)) {
       drawToken(t, pen, y, size, alpha);
       pen += tokenWidth(t, size);
-      FT_Set_Pixel_Sizes(f, 0, size);
       i += len;
       continue;
     }
     const auto &g = glyph(size, glyphFor(decode(str, i), alt));
     int gx = pen + g.left, gy = baseline - g.top;
-    for (int row = 0; row < g.height; ++row) {
-      int py = gy + row;
-      if (py < 0 || py >= surfaceH)
-        continue;
-      for (int col = 0; col < g.width; ++col) {
-        int px = gx + col;
-        int a = g.mask[row * g.width + col] * alpha / 255;
-        if (!a || px < 0 || px >= surfaceW)
+    const int r0 = std::max(0, -gy), r1 = std::min(g.height, surfaceH - gy);
+    const int c0 = std::max(0, -gx), c1 = std::min(g.width, surfaceW - gx);
+    for (int row = r0; row < r1; ++row) {
+      const uint8_t *m = &g.mask[size_t(row) * g.width + c0];
+      uint8_t *dst = &surface[(size_t(gy + row) * surfaceW + gx + c0) * 4];
+      for (int col = c0; col < c1; ++col, ++m, dst += 4) {
+        int a = alpha == 255 ? *m : div255(*m * alpha);
+        if (!a)
           continue;
-        over(&surface[(size_t(py) * surfaceW + px) * 4], color[0] * a / 255, color[1] * a / 255, color[2] * a / 255, a);
+        over(dst, div255(color[0] * a), div255(color[1] * a), div255(color[2] * a), a);
       }
     }
     pen += g.advance;
@@ -536,11 +617,22 @@ void View::label(int x, int y, const std::string &s, int size, Color color, int 
 bool View::beginLayer(Layer &layer, const std::string &key, int w, int h) {
   if (layer.key == key && layer.image.width == w && layer.image.height == h)
     return false;
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  ++drawProfile.layersRebuilt;
+  const char *lname = &layer == &topLayer ? "top" : &layer == &toolbarLayer ? "tool" : &layer == &captionLayer ? "cap"
+                    : &layer == &detailsLayer ? "det" : &layer == &progressLayer ? "prog" : &layer == &buttonsLayer ? "btn"
+                    : &layer == &viewerLayer ? "view" : &layer == &hintsLayer ? "hint" : &layer == &panelLayer ? "pan"
+                    : &layer == &messageLayer ? "msg" : &layer == &addLayer ? "add" : &layer == &frameLayer ? "frm" : "oth";
+  if (!drawProfile.rebuiltNames.empty())
+    drawProfile.rebuiltNames += ',';
+  drawProfile.rebuiltNames += lname;
+#endif
   layer.key = key;
   if (layer.image.width != w || layer.image.height != h)
     layer.image = Image::blank(w, h);
   else
-    std::fill(layer.image.rgba.begin(), layer.image.rgba.end(), 0);
+    std::memset(layer.image.rgba.data(), 0, layer.image.rgba.size());
+  layer.image.linear = false;
   layer.image.touch();
   surface = layer.image.rgba.data();
   surfaceW = w;
@@ -563,6 +655,14 @@ void View::dropArt() {
 }
 
 void View::buildHome(const UI &u) {
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  drawProfile = DrawProfile{};
+  auto profMark = [] { return std::chrono::steady_clock::now(); };
+  auto profMs = [](std::chrono::steady_clock::time_point a) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+  };
+  auto t0 = profMark();
+#endif
   scene.clear();
   ++frameNumber;
   marqueeMoving = false;
@@ -577,6 +677,9 @@ void View::buildHome(const UI &u) {
     loader->beginFrame();
     receiveArt(u);
   }
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  drawProfile.receiveArt = profMs(t0);
+#endif
   // The blur preference changed: load every picture again.
   if (!simple && blurShown != u.blurAdult) {
     blurShown = u.blurAdult;
@@ -601,7 +704,13 @@ void View::buildHome(const UI &u) {
     u.artUpdated.clear();
   loadBudget = 1;
   pendingLoads = coversToMake = false;
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  auto tList = profMark();
+#endif
   auto list = u.homeList();
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  drawProfile.homeList = profMs(tList);
+#endif
   int count = int(list.size());
   int target = std::min(u.home.target, count);
   const Entry *current = target < count ? &u.model.list[list[target]] : nullptr;
@@ -627,11 +736,16 @@ void View::buildHome(const UI &u) {
 
   ensureStrips();
 
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  auto tHero = profMark();
+#endif
   // Background: the focused game's art, swapped only once the carousel settles.
-  // The plain colour under it is added below, once it is known whether the
-  // art covers the whole screen.
+  // On the GPU path, the entire background stack (ink, hero crossfade, glow,
+  // vertical/horizontal scrims, grid dim, and top/bottom ruby tints) renders in
+  // one opaque full-screen pass with GL_BLEND off.
   size_t inkAt = scene.size();
-  solid(ink, 0, 0, width, height, 1);
+  if (!gpu)
+    solid(ink, 0, 0, width, height, 1);
   bool showHero = u.home.view == Home::Carousel || (u.home.grid() && u.home.details);
   std::string wantHero = !showHero || !current ? "" : u.entryKey(*current);
   if (!simple && settled && wantHero != heroKey) {
@@ -658,27 +772,51 @@ void View::buildHome(const UI &u) {
     heroFading = nullptr;
     fade = 1;
   }
-  // Under an opaque background shown in full the plain colour is never seen.
-  if (!heroFading && heroShown && fade >= 1 && opaque(heroShown))
-    scene[inkAt].alpha = 0;
-  if (heroFading)
-    quad(heroFading, 0, 0, width, height, 1);
-  else if (!heroShown || fade < 1)
-    quad(&glow, 0, 0, width, height * 0.75, 1 - (heroShown ? fade : 0));
-  if (heroShown)
-    quad(heroShown, 0, 0, width, height, fade);
-  if (u.home.grid()) {
-    solid(ink, 0, 0, width, height, 0.82 * (1 - details));
-    if (details > 0.004)
-      quad(&scrimH, 0, 0, width, height, details);
-  } else if (simple) {
-    // Nothing: the plain colour and the glow are the whole background.
+  if (gpu) {
+    homeBg.active = true;
+    homeBg.hero0 = heroFading;
+    homeBg.hero1 = heroShown;
+    homeBg.fade = float(fade);
+    homeBg.glowAlpha = (!heroFading && (!heroShown || fade < 1)) ? float(1 - (heroShown ? fade : 0)) : 0.0f;
+    if (u.home.grid()) {
+      homeBg.gridDim = float(0.82 * (1 - details));
+      homeBg.scrimH = details > 0.004 ? float(details) : 0.0f;
+      homeBg.scrimV = 0.0f;
+    } else if (simple) {
+      homeBg.scrimV = homeBg.scrimH = homeBg.gridDim = 0.0f;
+    } else {
+      homeBg.scrimV = float(1 - details);
+      homeBg.scrimH = float(details);
+      homeBg.gridDim = 0.0f;
+    }
+    homeBg.tint = true;
   } else {
-    quad(&scrimV, 0, 0, width, height, 1 - details);
-    quad(&scrimH, 0, 0, width, height, details);
+    // Under an opaque background shown in full the plain colour is never seen.
+    if (!heroFading && heroShown && fade >= 1 && opaque(heroShown))
+      scene[inkAt].alpha = 0;
+    if (heroFading)
+      quad(heroFading, 0, 0, width, height, 1);
+    else if (!heroShown || fade < 1)
+      quad(&glow, 0, 0, width, height * 0.75, 1 - (heroShown ? fade : 0));
+    if (heroShown)
+      quad(heroShown, 0, 0, width, height, fade);
+    if (u.home.grid()) {
+      solid(ink, 0, 0, width, height, 0.82 * (1 - details));
+      if (details > 0.004)
+        quad(&scrimH, 0, 0, width, height, details);
+    } else if (simple) {
+      // Nothing: the plain colour and the glow are the whole background.
+    } else {
+      quad(&scrimV, 0, 0, width, height, 1 - details);
+      quad(&scrimH, 0, 0, width, height, details);
+    }
+    quad(&tintTop, 0, 0, width, 70, 1);
+    quad(&tintBottom, 0, height - 56, width, 56, 1);
   }
-  quad(&tintTop, 0, 0, width, 70, 1);
-  quad(&tintBottom, 0, height - 56, width, 56, 1);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  drawProfile.hero = profMs(tHero);
+  auto tCards = profMark();
+#endif
 
   if (simple) {
     buildList(u, list, target);
@@ -693,12 +831,15 @@ void View::buildHome(const UI &u) {
       auto r = card(i, u.home.position, details, side);
       if (r.x > width || r.x + r.w < 0)
         continue;
+      if (u.home.panel == Home::Filter && r.x >= panelX && r.y >= panelY && r.y + r.h <= hintsY)
+        continue;
       // In details the cards right of the focused one fade away under the panel.
       double alpha = details > 0 && i > u.home.position + 0.5 ? 1 - details : 1;
       if (alpha <= 0.004)
         continue;
       if (i == count) {
         if (beginLayer(addLayer, std::string("add|") + languageCode(language()), 216, 120)) {
+          addLayer.image.linear = true;
           rect(81, 0, 54, 54, white, 26, 27);
           blit(icon("plus-31"), 93, 12);
           label(108, 70, tr("Add games"), 17, {207, 207, 211}, 255, false, 0, 210);
@@ -717,6 +858,10 @@ void View::buildHome(const UI &u) {
         quad(&a.cover, r.x, r.y, r.w, r.h, alpha, 0.78 + 0.22 * r.nearness, 8);
     }
     // The ruby mark under the focused card, and the caption.
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    drawProfile.cards = profMs(tCards);
+    auto tCap = profMark();
+#endif
     if (details < 1) {
       auto r = card(target, u.home.position, details, side);
       double fadeOut = 1 - details;
@@ -731,12 +876,16 @@ void View::buildHome(const UI &u) {
                                              : playtime(a == u.activity.end() ? 0 : a->second.seconds);
       }
       int maxW = side > 0.5 ? 440 : 860;
-      // The layer is only as wide as its text: less to draw and upload.
+      // Cache recent captions (up to 24) so scrolling back and forth costs zero
+      // CPU rasterization and zero GPU texture uploads.
       std::string key = title + "|" + sub + "|" + std::to_string(fav) + "|" + std::to_string(maxW);
-      if (captionLayer.key != key) {
+      auto &ce = captionCache[key];
+      ce.used = frameNumber;
+      if (ce.image.empty()) {
         int tw = std::min(maxW, measure(title, 30, true)) + (fav ? 26 : 0);
-        int lw = std::max(tw, measure(sub, 15)) + 4;
-        beginLayer(captionLayer, key, lw, 62);
+        int lw = (std::max(tw, measure(sub, 15)) + 11) & ~7;
+        Layer tmp;
+        beginLayer(tmp, key, lw, 62);
         int tx = (lw - tw) / 2;
         if (fav)
           blitScaled(icon("star-24:ruby"), tx, 5, 21, 21);
@@ -744,10 +893,23 @@ void View::buildHome(const UI &u) {
         label(tx + (fav ? 26 : 0), 0, title, 30, white, 255, true, -1, maxW);
         label(lw / 2, 37, sub, 15, muted, 255, false, 0);
         endLayer();
+        ce.image = std::move(tmp.image);
+        if (captionCache.size() > 24) {
+          auto oldest = captionCache.begin();
+          for (auto it = captionCache.begin(); it != captionCache.end(); ++it)
+            if (it->first != key && it->second.used < oldest->second.used)
+              oldest = it;
+          if (oldest->first != key)
+            captionCache.erase(oldest);
+        }
       }
       double cx = 480 + (sideShelfX - 480) * side;
-      layerQuad(captionLayer, cx - captionLayer.image.width / 2.0, captionY, fadeOut);
+      if (!ce.image.empty() && fadeOut > 0.004)
+        quad(&ce.image, std::floor(cx - ce.image.width / 2.0 + 0.5), captionY, ce.image.width, ce.image.height, fadeOut);
     }
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    drawProfile.caption = profMs(tCap);
+#endif
   } else {
     // Grid: five columns; unselected cards sit back, the selected card rises
     // above its neighbours with deep 3D shadows and a luminous highlight rim.
@@ -793,6 +955,7 @@ void View::buildHome(const UI &u) {
       }
       if (i == count) {
         if (beginLayer(addLayer, std::string("add|") + languageCode(language()), 216, 120)) {
+          addLayer.image.linear = true;
           rect(81, 0, 54, 54, white, 26, 27);
           blit(icon("plus-31"), 93, 12);
           label(108, 70, tr("Add games"), 17, {207, 207, 211}, 255, false, 0, 210);
@@ -810,28 +973,32 @@ void View::buildHome(const UI &u) {
           quad(&a.cover, gx, gy, w, h, cardAlpha, sel ? 1.0 : 0.72, 8);
         if (sel && lift * (1.0 - details) > 0.01)
           solid(white, gx + 6, gy + 1, w - 12, 2, 0.34 * lift * (1.0 - details), 1);
-        // Each name is a small cached label: selected (white, ruby rule) or not.
+        // Each name is a small cached label, built lazily for the variant shown
+        // (selected or unselected), cutting newly-scrolled grid row work in half.
         if (gridAlpha > 0.01) {
           bool fav = u.favourites.count(u.entryKey(e));
           std::string key = e.name + "|" + std::to_string(fav);
           if (a.labelKey != key) {
             a.labelKey = key;
-            for (int s = 0; s < 2; ++s) {
-              Layer l;
-              beginLayer(l, key, cardW, gridLabel + 6);
-              if (fav)
-                blitScaled(icon("star-24:ruby"), 0, 3, 13, 13);
-              label(fav ? 16 : 0, 2, e.name, 13, s ? white : muted, 255, s != 0, -1, cardW - (fav ? 16 : 0));
-              if (s)
-                rect(0, gridLabel + 2, 34, 2, ruby, 255);
-              endLayer();
-              (s ? a.labelSelected : a.label) = std::move(l.image);
-            }
+            a.labelReady = a.labelSelectedReady = false;
+          }
+          bool &ready = sel ? a.labelSelectedReady : a.labelReady;
+          if (!ready) {
+            ready = true;
+            Layer l;
+            beginLayer(l, key, (cardW + 7) & ~7, gridLabel + 6);
+            if (fav)
+              blitScaled(icon("star-24:ruby"), 0, 3, 13, 13);
+            label(fav ? 16 : 0, 2, e.name, 13, sel ? white : muted, 255, sel, -1, cardW - (fav ? 16 : 0));
+            endLayer();
+            (sel ? a.labelSelected : a.label) = std::move(l.image);
           }
           const Image &lbl = sel ? a.labelSelected : a.label;
           double ly = sel ? gy + h + 5 : double(y + cardH + 4);
-          double lx = sel ? gx + (w - lbl.width) / 2.0 : double(x);
+          double lx = sel ? gx + (w - cardW) / 2.0 : double(x);
           quad(&lbl, lx, ly, lbl.width, lbl.height, gridAlpha);
+          if (sel)
+            solid(ruby, lx, ly + gridLabel + 2, 34, 2, gridAlpha);
         }
       }
       if (!(sel && details > 0.01))
@@ -856,6 +1023,11 @@ void View::buildHome(const UI &u) {
   }
 
   // Details panel, sliding in from the right over the darkened art.
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  if (simple || u.home.grid())
+    drawProfile.cards = profMs(tCards);
+  auto tDet = profMark();
+#endif
   if (details > 0.01 && current) {
     auto &a = artFor(u, *current, 0);
     // Screenshots, four across along the bottom of the panel.
@@ -874,12 +1046,37 @@ void View::buildHome(const UI &u) {
     auto act = u.activity.find(u.entryKey(*current));
     Activity stat = act == u.activity.end() ? Activity{} : act->second;
     bool fav = u.favourites.count(u.entryKey(*current));
-    const auto &progress = u.detailsAchievements(*current);
-    const int progressTop = progressY(!a.shots.empty());
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    auto tAch = profMark();
+#endif
+    const auto &progress = u.detailsAchievements(*current, !loader);
+    if (loader && !u.cachedAchievements.count(u.entryKey(*current))) {
+      ArtLoader::Request r;
+      r.key = u.entryKey(*current);
+      r.achOnly = true;
+      r.achRoot = u.model.paths.at("achievements");
+      if (current->kind == Kind::Game && !current->node.archive)
+        r.achGameJson = current->node.path() + "/hardrpg-achievements.json";
+      Paths pathsCopy = u.model.paths;
+      Entry entryCopy = *current;
+      r.achLoader = [pathsCopy, entryCopy]() -> GameAchievements {
+        Entry game;
+        if (configurableGame(entryCopy, game))
+          return gameAchievements(pathsCopy, game);
+        return {};
+      };
+      loader->want(r, -2);
+    }
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+    drawProfile.detailsAch = profMs(tAch);
+#endif
+    const bool hasShots = !a.shots.empty() || a.hasShots;
+    const int progressTop = progressY(hasShots);
+    const int detH = std::max(1, (progress.available ? progressTop - 6 : !hasShots ? detailsBottom : shotY - 12) - detailsY);
     std::string key = u.entryKey(*current) + "|" + std::to_string(fav) + "|" + std::to_string(stat.seconds) + "|" +
                       std::to_string(stat.last) + "|" + std::to_string(a.logo.id) + "|" + a.info + "|" +
-                      std::to_string(a.shots.size()) + "|" + std::to_string(progress.available) + "|" + languageCode(language());
-    if (beginLayer(detailsLayer, key, width - detailsX - 16, detailsBottom - detailsY)) {
+                      std::to_string(int(hasShots)) + "|" + std::to_string(progress.available) + "|" + languageCode(language());
+    if (beginLayer(detailsLayer, key, width - detailsX - 16, detH)) {
       int w = width - detailsX - 40;
       // Facts downloaded with the artwork, blended from several sources.
       std::string released, developer, publisher, genres, description, sources;
@@ -942,7 +1139,7 @@ void View::buildHome(const UI &u) {
       }
       y += 58;
       // The folder line sits above the screenshots, or at the bottom.
-      int by = (progress.available ? progressTop - 6 : a.shots.empty() ? detailsBottom : shotY - 12) - detailsY;
+      int by = (progress.available ? progressTop - 6 : !hasShots ? detailsBottom : shotY - 12) - detailsY;
       if (!description.empty()) {
         auto lines = wrap(description, 15, w);
         int room = std::max(0, (by - 28 - y) / 20);
@@ -957,7 +1154,7 @@ void View::buildHome(const UI &u) {
             255, false, -1, w);
       endLayer();
     }
-    layerQuad(detailsLayer, detailsX + (1 - details) * 24, detailsY, details);
+    layerQuad(detailsLayer, std::floor(detailsX + (1 - details) * 24 + 0.5), detailsY, details);
     if (progress.available) {
       const auto earned = std::to_string(progress.earned);
       const auto total = std::to_string(progress.total);
@@ -997,7 +1194,7 @@ void View::buildHome(const UI &u) {
       label(ox + 50, (buttonH - 22) / 2, tr("Options"), 20, white, 255, false, -1, optionsW - 56);
       endLayer();
     }
-    layerQuad(buttonsLayer, playX, playY + (1 - details) * 16, details);
+    layerQuad(buttonsLayer, playX, std::floor(playY + (1 - details) * 16 + 0.5), details);
     // The screenshots; the focused one is ringed. Each opens full screen.
     u.shotsShown = int(std::min<size_t>(4, a.shots.size()));
     for (int i = 0; i < u.shotsShown; ++i) {
@@ -1014,6 +1211,10 @@ void View::buildHome(const UI &u) {
     }
   } else
     u.shotsShown = 0;
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  drawProfile.details = profMs(tDet);
+  auto tTool = profMark();
+#endif
 
   // Top bar: brand on the left; About, clock, battery and settings on the right.
   topBar(u, u.home.zone == Home::Top ? u.home.topFocus : -1);
@@ -1023,18 +1224,24 @@ void View::buildHome(const UI &u) {
   if (details < 0.99) {
     auto tabs = u.engineTabs();
     bool filtered = u.home.hiddenEngines || u.home.favouritesOnly || u.home.unplayedOnly || u.home.sort != Home::Recent || u.home.direction != 1;
-    std::string key = std::string(languageCode(language())) + "|" + std::to_string(u.home.view) + "|" + std::to_string(u.engineFilter) + "|" + std::to_string(int(u.home.zone)) + "|" +
-                      std::to_string(u.home.toolbarFocus) + "|" + std::to_string(filtered) + "|" + std::to_string(u.home.panel);
+    auto bar = [&](int item) { return u.home.zone == Home::Toolbar && u.home.toolbarFocus == item; };
+    const double barAlpha = 1 - details;
+    // Draw toolbar focus pills and active-filter dot as GPU quads so moving
+    // focus or toggling filters never rebuilds/re-uploads the 960x50 toolbar.
+    if (bar(0))
+      solid(white, viewX, barY, barIcon, barH, (40.0 / 255.0) * barAlpha, 25);
+    solid(white, addX, barY, addW, barH, ((bar(1) ? 56.0 : 28.0) / 255.0) * barAlpha, 25);
+    if (bar(2))
+      solid(white, searchX, barY, barIcon, barH, (40.0 / 255.0) * barAlpha, 25);
+    if (bar(3) || u.home.panel == Home::Filter)
+      solid(white, filterX, barY, barIcon, barH, (40.0 / 255.0) * barAlpha, 25);
+    std::string key = std::string(languageCode(language())) + "|" + std::to_string(u.home.view) + "|" + std::to_string(u.engineFilter);
     for (int t : tabs)
       key += "," + std::to_string(t);
     if (beginLayer(toolbarLayer, key, width, barH)) {
-      auto bar = [&](int item) { return u.home.zone == Home::Toolbar && u.home.toolbarFocus == item; };
-      if (bar(0))
-        rect(viewX, 0, barIcon, barH, white, 40, 25);
       // The view the button switches to: carousel, grid, list, round again.
       static const char *const nextIcon[] = {"view-grid-31", "view-list-31", "view-carousel-31"};
       blit(icon(nextIcon[u.home.view]), viewX + 10, 10);
-      rect(addX, 0, addW, barH, white, bar(1) ? 56 : 28, 25);
       blit(icon("plus-31"), addX + 13, 10);
       // The button holds "Add games"; a language too long for it says "Add".
       std::string addText = tr("Add games");
@@ -1083,21 +1290,17 @@ void View::buildHome(const UI &u) {
       if (last < tabs.size())
         label(x + 30, 12, "\xe2\x80\xba", 19, muted);
       label(x + 13, 16, "R", 13, faint);
-      if (bar(2))
-        rect(searchX, 0, barIcon, barH, white, 40, 25);
       blit(icon("search-31"), searchX + 10, 10);
-      if (bar(3) || u.home.panel == Home::Filter)
-        rect(filterX, 0, barIcon, barH, white, 40, 25);
       blit(icon("filter-31"), filterX + 10, 10);
-      if (filtered)
-        rect(filterX + 35, 8, 9, 9, rubyHi, 255, 4);
       endLayer();
     } else {
       // Keep touch in step with the drawn tabs.
       if (u.tabHit.empty())
         toolbarLayer.key.clear();
     }
-    layerQuad(toolbarLayer, 0, barY, 1 - details);
+    layerQuad(toolbarLayer, 0, barY, barAlpha);
+    if (filtered)
+      solid(rubyHi, filterX + 35, barY + 8, 9, 9, barAlpha, 4);
   }
 
   if (u.showFrameTime) {
@@ -1108,7 +1311,14 @@ void View::buildHome(const UI &u) {
     }
     layerQuad(frameLayer, 270, 20);
   }
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  drawProfile.toolbar = profMs(tTool);
+  auto tPan = profMark();
+#endif
   homePanels(u, list);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  drawProfile.panels = profMs(tPan);
+#endif
   // A screenshot full screen over everything but the hints.
   if (u.home.viewing >= 0 && current) {
     auto &a = artFor(u, *current, 0);
@@ -1142,7 +1352,13 @@ void View::buildHome(const UI &u) {
     }
   }
   quad(&band, 0, hintsY - 4, width, height - (hintsY - 4), 1);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  auto tHints = profMark();
+#endif
   homeHints(u, list);
+#if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
+  drawProfile.hints = profMs(tHints);
+#endif
 
   if (!u.message.empty()) {
     if (beginLayer(messageLayer, u.message, width, 40)) {
@@ -1367,16 +1583,24 @@ void View::homePanels(const UI &u, const std::vector<size_t> &list) {
     if (!e)
       return;
     bool fav = u.favourites.count(u.entryKey(*e));
-    std::string key = "options|" + u.entryKey(*e) + "|" + std::to_string(fav) + "|" + std::to_string(u.home.panelFocus) + "|" + languageCode(language());
-    if (beginLayer(panelLayer, key, menuW, 30 + 5 * menuRowH + 8)) {
-      rect(0, 0, menuW, 30 + 5 * menuRowH + 8, {22, 22, 24}, 248, 12);
+    const int mh = 30 + 5 * menuRowH + 8;
+    // Background and cursor highlight are GPU quads so Up/Down never redraws the layer.
+    Quad bg;
+    bg.x = float(menuX), bg.y = float(menuY), bg.w = float(menuW), bg.h = float(mh);
+    bg.color = {22, 22, 24}, bg.alpha = 248.0f / 255.0f, bg.radius = 12;
+    scene.push_back(bg);
+    Quad hi;
+    hi.x = float(menuX + 6), hi.y = float(menuY + 30 + u.home.panelFocus * menuRowH);
+    hi.w = float(menuW - 12), hi.h = float(menuRowH - 4);
+    hi.color = white, hi.alpha = 30.0f / 255.0f, hi.radius = 8;
+    scene.push_back(hi);
+    std::string key = "options|" + u.entryKey(*e) + "|" + std::to_string(fav) + "|" + languageCode(language());
+    if (beginLayer(panelLayer, key, (menuW + 7) & ~7, mh)) {
       label(14, 9, e->name, 12, faint, 255, false, -1, menuW - 28);
       const char *rows[] = {fav ? "Remove from favourites" : "Add to favourites", "Change artwork and info", "Game info for all games",
                             "Game settings", "Rename"};
       for (int i = 0; i < 5; ++i) {
         int y = 30 + i * menuRowH;
-        if (u.home.panelFocus == i)
-          rect(6, y, menuW - 12, menuRowH - 4, white, 30, 8);
         if (i == 0)
           blitScaled(icon(fav ? "star-24:ruby" : "star-24"), 18, y + 12, 17, 17);
         label(44, y + 11, tr(rows[i]), 16, {228, 228, 230}, 255, false, -1, menuW - 56);
@@ -1391,44 +1615,43 @@ void View::homePanels(const UI &u, const std::vector<size_t> &list) {
   // Filter: a half-width panel under its icon, running down to the hints.
   int favs = 0, unplayed = 0, perEngine[formatLast + 1] = {};
   for (auto &e : u.model.list) {
-    favs += u.favourites.count(u.entryKey(e)) ? 1 : 0;
-    auto a = u.activity.find(u.entryKey(e));
+    auto k = u.entryKey(e);
+    favs += u.favourites.count(k) ? 1 : 0;
+    auto a = u.activity.find(k);
     unplayed += a == u.activity.end() || !a->second.seconds;
     if (e.version >= 0 && e.version <= formatLast)
       ++perEngine[e.version];
   }
+  // Cursor focus is drawn as a GPU quad under the text layer so navigating
+  // filter tiles never rebuilds or re-uploads the 470x382 panel.
   std::string key = "filter|" + std::to_string(list.size()) + "|" + std::to_string(u.home.hiddenEngines) + "|" + std::to_string(u.home.favouritesOnly) + "|" +
                     std::to_string(u.home.unplayedOnly) + "|" + std::to_string(u.home.sort) + "|" + std::to_string(u.home.direction) + "|" +
-                    std::to_string(u.home.panelFocus) + "|" + std::to_string(favs) + "|" + std::to_string(unplayed) + "|" + languageCode(language());
+                    std::to_string(favs) + "|" + std::to_string(unplayed) + "|" + languageCode(language());
   int ph = hintsY - panelY;
-  if (beginLayer(panelLayer, key, panelW, ph)) {
-    rect(0, 0, panelW, ph, {14, 14, 16}, 248, 0);
+  if (beginLayer(panelLayer, key, (panelW + 7) & ~7, ph)) {
     int x = 18, y = 12, inner = panelW - 36;
     label(x, y, tr("Filter"), 26, white, 255, true);
     label(x, y + 30, trf("Showing {} of {} games", {std::to_string(list.size()), std::to_string(u.model.list.size())}), 13, muted);
     const int reset = u.filterRows() - 1;
-    auto focusRing = [&](int row, int rx, int ry, int rw, int rh) {
+    auto focusBox = [&](int row, int rx, int ry, int rw, int rh) {
       u.filterHit[row][0] = panelX + rx;
       u.filterHit[row][1] = panelY + ry;
       u.filterHit[row][2] = rw;
       u.filterHit[row][3] = rh;
-      // Where the cursor is: the faint ruby tint every list uses (drawn
-      // under the text).
-      if (u.home.panelFocus == row)
-        rect(rx, ry, rw, rh, ruby, 77, 8);
     };
     bool any = u.home.hiddenEngines || u.home.favouritesOnly || u.home.unplayedOnly || u.home.sort != Home::Recent || u.home.direction != 1;
     rect(x + inner - 84, y + 2, 84, 42, white, 26, 8);
-    focusRing(reset, x + inner - 84, y + 2, 84, 42);
+    focusBox(reset, x + inner - 84, y + 2, 84, 42);
     label(x + inner - 42, y + 13, tr("Reset"), 15, any ? white : faint, 255, false, 0, 80);
     auto section = [&](int sy, const char *english) {
       const char *name = tr(english);
       label(x, sy, name, 12, faint);
-      rect(x + measure(name, 12) + 8, sy + 8, inner - measure(name, 12) - 8, 1, white, 20);
+      int nw = measure(name, 12);
+      rect(x + nw + 8, sy + 8, inner - nw - 8, 1, white, 20);
     };
     auto tile = [&](int row, int tx, int ty, int tw, bool on, bool off, const std::string &title, const std::string &sub, const char *iconName) {
       rect(tx, ty, tw, 46, white, 15, 9);
-      focusRing(row, tx, ty, tw, 46);
+      focusBox(row, tx, ty, tw, 46);
       // Chosen: a ruby dot in the corner (a sort shows its direction instead).
       if (on && !iconName)
         rect(tx + tw - 13, ty + 6, 7, 7, ruby, 255, 4);
@@ -1479,6 +1702,19 @@ void View::homePanels(const UI &u, const std::vector<size_t> &list) {
   Quad shade;
   shade.x = panelX - 3, shade.y = panelY, shade.w = 3, shade.h = float(ph), shade.alpha = 0.47f;
   scene.push_back(shade);
+  Quad bg;
+  bg.x = float(panelX), bg.y = float(panelY), bg.w = float(panelW), bg.h = float(ph);
+  bg.color = {14, 14, 16}, bg.alpha = 1.0f;
+  scene.push_back(bg);
+  if (u.home.panelFocus >= 0 && u.home.panelFocus < u.filterRows()) {
+    const auto &r = u.filterHit[u.home.panelFocus];
+    if (r[2] > 0 && r[3] > 0) {
+      Quad hi;
+      hi.x = float(r[0]), hi.y = float(r[1]), hi.w = float(r[2]), hi.h = float(r[3]);
+      hi.color = ruby, hi.alpha = 77.0f / 255.0f, hi.radius = 8;
+      scene.push_back(hi);
+    }
+  }
   layerQuad(panelLayer, panelX, panelY);
 }
 
@@ -1502,7 +1738,7 @@ void View::homeHints(const UI &u, const std::vector<size_t> &list) {
     return;
   } else if (u.home.details) {
     const bool hasProgress = u.home.target < int(list.size()) &&
-                             u.detailsAchievements(u.model.list[list[u.home.target]]).available;
+                             u.detailsAchievements(u.model.list[list[u.home.target]], !loader).available;
     if (u.home.shotFocus >= 0) {
       left = {{"btn-cross-26", tr("View"), Button::Cross}, {"btn-circle-26", tr("Back"), Button::Circle}};
       right = {{nullptr, tr(hasProgress ? "Up: achievements" : "Up: game details"), Button::None}};
@@ -1525,16 +1761,7 @@ void View::homeHints(const UI &u, const std::vector<size_t> &list) {
 
 // Strip gradients shared by every screen, built once and stretched by quads.
 bool View::opaque(const Image *img) {
-  auto found = opaqueHeroes.find(img->id);
-  if (found != opaqueHeroes.end())
-    return found->second;
-  bool solidAll = !img->empty();
-  for (size_t i = 3; solidAll && i < img->rgba.size(); i += 4 * 7)
-    solidAll = img->rgba[i] == 255;
-  if (opaqueHeroes.size() > 32)
-    opaqueHeroes.clear();
-  opaqueHeroes[img->id] = solidAll;
-  return solidAll;
+  return img && !img->empty() && img->opaque;
 }
 
 void View::ensureStrips() {
@@ -1612,10 +1839,13 @@ void View::topBar(const UI &u, int focus) {
 
 // The hint bar along the bottom: button glyphs with what they do (each one
 // tappable), extra notes on the right and a position counter in the middle.
+// The counter lives in its own tiny layer so scrolling Left/Right never
+// redraws or re-uploads the full 960x42 hint bar.
 void View::hintBar(const UI &u, const std::vector<Hint> &left, const std::vector<Hint> &right, const std::string &counter) {
-  std::string key = counter;
+  std::string key;
   for (auto &h : left)
     key += "|" + h.text;
+  key += "||";
   for (auto &h : right)
     key += "|" + h.text;
   if (beginLayer(hintsLayer, key, width, height - hintsY)) {
@@ -1644,18 +1874,32 @@ void View::hintBar(const UI &u, const std::vector<Hint> &left, const std::vector
       }
       rx -= 18;
     }
-    if (!counter.empty()) {
-      std::string pos = counter.substr(0, counter.find('|')), total = " / " + counter.substr(counter.find('|') + 1);
-      int w = measure(pos, 15) + measure(total, 15);
-      label(480 - w / 2, 12, pos, 15, {232, 232, 234});
-      label(480 - w / 2 + measure(pos, 15), 12, total, 15, faint);
-    }
     endLayer();
   }
   Quad q;
   q.image = &hintsLayer.image;
   q.x = 0, q.y = float(hintsY), q.w = float(width), q.h = float(height - hintsY);
   scene.push_back(q);
+  if (!counter.empty()) {
+    auto sep = counter.find('|');
+    std::string pos = counter.substr(0, sep), total = " / " + counter.substr(sep + 1);
+    if (counterLayer.key != counter) {
+      int pw = measure(pos, 15), tw = measure(total, 15);
+      int cw = ((pw + tw + 15) & ~7);
+      beginLayer(counterLayer, counter, std::max(32, cw), 26);
+      int sx = (counterLayer.image.width - (pw + tw)) / 2;
+      label(sx, 2, pos, 15, {232, 232, 234});
+      label(sx + pw, 2, total, 15, faint);
+      endLayer();
+    }
+    Quad cq;
+    cq.image = &counterLayer.image;
+    cq.x = float(480 - counterLayer.image.width / 2);
+    cq.y = float(hintsY + 10);
+    cq.w = float(counterLayer.image.width);
+    cq.h = float(counterLayer.image.height);
+    scene.push_back(cq);
+  }
 }
 
 

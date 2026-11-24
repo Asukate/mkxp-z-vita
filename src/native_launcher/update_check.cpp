@@ -102,7 +102,7 @@ void UpdateCheck::start() {
 #ifdef __vita__
   auto holder = new std::shared_ptr<State>(state);
   auto thread = sceKernelCreateThread("hardrpg_release_check", State::worker,
-                                      0x10000100, 128 * 1024, 0, 0, nullptr);
+                                      0x10000100 + 30, 128 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_1, nullptr);
   if (thread < 0 || sceKernelStartThread(thread, sizeof(holder), &holder) < 0) {
     if (thread >= 0)
       sceKernelDeleteThread(thread);

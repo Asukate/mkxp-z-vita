@@ -49,21 +49,28 @@ std::string upper(std::string s) {
 
 std::vector<std::string> View::wrap(const std::string &text, int size, int maxWidth, bool alt) {
   std::vector<std::string> lines;
+  const int spaceW = measure(" ", size, alt);
   size_t start = 0;
   while (start <= text.size()) {
     auto end = text.find('\n', start);
     auto para = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
     std::string line, word;
+    int lineW = 0;
     bool space = false, wordSpace = false;
     // Adds a word, or one CJK character, to the line; sticky stays on it even
     // when it overflows (closing punctuation never starts a line).
     auto place = [&](const std::string &piece, bool spaced, bool sticky) {
-      std::string joined = line.empty() ? piece : line + (spaced ? " " : "") + piece;
-      if (line.empty() || sticky || measure(joined, size, alt) <= maxWidth)
-        line = joined;
-      else {
-        lines.push_back(line);
+      int pw = measure(piece, size, alt);
+      int addW = (line.empty() ? 0 : (spaced ? spaceW : 0)) + pw;
+      if (line.empty() || sticky || lineW + addW <= maxWidth) {
+        if (!line.empty() && spaced)
+          line += ' ';
+        line += piece;
+        lineW += addW;
+      } else {
+        lines.push_back(std::move(line));
         line = piece;
+        lineW = pw;
       }
     };
     auto flush = [&] {
