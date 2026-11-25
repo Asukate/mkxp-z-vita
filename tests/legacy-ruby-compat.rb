@@ -468,6 +468,9 @@ latin = "# caf\xE9\nv = foo (a).b\n".dup.force_encoding(Encoding::UTF_8)
 check('spaced call on invalid UTF-8', "# caf\xE9\nv = foo(a).b\n".b, HardRPGSpacedCall.rewrite(latin)&.b)
 check('errinfo on invalid UTF-8', nil, HardRPGLegacyErrinfo.rewrite("# caf\xE9 $!\n".dup.force_encoding(Encoding::UTF_8)))
 
+# Ruby 1.8 / 1.9 top-level TRUE, FALSE and NIL constants.
+raise 'TRUE/FALSE/NIL constants missing' unless TRUE == true && FALSE == false && NIL.nil?
+
 # A section that fails for another reason gets no rewrite.
 check('unrelated error', nil, HardRPGLegacySyntax.repair("x = (\n", "{0001}:1: syntax error, unexpected end-of-input"))
 puts 'legacy Ruby compatibility checks passed'

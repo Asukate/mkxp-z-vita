@@ -2,6 +2,13 @@
 # shipped Ruby 1.9; HardRPG runs every game on Ruby 3.1. This file restores
 # what shipped games use that Ruby has since removed.
 
+# Ruby 1.8 and 1.9 (RGSS1/2/3) defined TRUE, FALSE and NIL as top-level
+# constants; Ruby 3.0 removed them. Older font and config scripts still write
+# `Font.default_bold = TRUE`.
+Object.const_set(:TRUE, true) unless Object.const_defined?(:TRUE, false)
+Object.const_set(:FALSE, false) unless Object.const_defined?(:FALSE, false)
+Object.const_set(:NIL, nil) unless Object.const_defined?(:NIL, false)
+
 # Hash#index was removed in Ruby 3.0 (it is Hash#key). PALETTA's pathfinding
 # script raised NoMethodError when an event's move route searched a path.
 class Hash
