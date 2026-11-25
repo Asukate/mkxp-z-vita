@@ -134,9 +134,12 @@ VALUE profStart(int argc, VALUE *argv, VALUE) {
     if (argc > 0 && !NIL_P(argv[0]))
         g_intervalUs = std::max(200, NUM2INT(argv[0]));
     if (!g_threadUp.exchange(true)) {
-        SDL_Thread *t = SDL_CreateThreadWithStackSize(samplerThread, "hrpg-prof", 32 * 1024, nullptr);
-        if (t)
-            SDL_DetachThread(t);
+        /* Keep the process-lifetime handle alive instead of calling
+         * SDL_DetachThread (vita-sdl2-shim frees SDL_Thread immediately,
+         * racing thread_wrapper before it reads t->func / t->data). */
+        static SDL_Thread *s_samplerThread = nullptr;
+        s_samplerThread = SDL_CreateThreadWithStackSize(samplerThread, "hrpg-prof", 32 * 1024, nullptr);
+        (void)s_samplerThread;
     }
     if (!g_running.exchange(true))
         g_startTicks = SDL_GetTicks();

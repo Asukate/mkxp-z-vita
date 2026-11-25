@@ -1835,10 +1835,11 @@ static void crashRescueGlobals(const Config &conf) {
         w.wake = SDL_CreateCond();
         w.idle = SDL_CreateCond();
         /* Vita threads get a small default stack; file paths go through
-         * newlib's path resolver, which needs more. */
+         * newlib's path resolver, which needs more. Keep w.thread alive for
+         * the process instead of calling SDL_DetachThread: vita-sdl2-shim's
+         * SDL_DetachThread frees SDL_Thread immediately, racing thread_wrapper
+         * before it reads t->func / t->data. */
         w.thread = SDL_CreateThreadWithStackSize(rescueWriterMain, "crash rescue", 256 * 1024, nullptr);
-        if (w.thread)
-            SDL_DetachThread(w.thread);
     }
     VALUE native = rb_define_module("HardRPGRescueNative");
     _rb_define_module_function(native, "enabled?", rescueNativeEnabled);
