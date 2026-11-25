@@ -67,6 +67,50 @@ rect = [0, 0, 0, 0].pack('l4')
 Win32API.new('user32', 'GetClientRect', %w(l p), 'i').call(fg, rect)
 check('client rect', [0, 0, Graphics.width, Graphics.height], rect.unpack('l4'))
 
+# Pseudo-fullscreen desktop work area query (GetDesktopWindow + SystemParametersInfo).
+check('desktop window', HardRPGWindow::HWND, Win32API.new('user32', 'GetDesktopWindow', 'v', 'l').call)
+work = [0, 0, 0, 0].pack('l4')
+check('SPI_GETWORKAREA ok', 1, Win32API.new('user32', 'SystemParametersInfo', 'iipi', 'i').call(0x30, 0, work, 0))
+check('SPI_GETWORKAREA rect', [0, 0, 960, 544], work.unpack('l4'))
+check('SPI other action', 0, Win32API.new('user32', 'SystemParametersInfo', 'iipi', 'i').call(0x2F, 0, work, 0))
+
+# Langscore fast CSV parser (CRLF, quoted multiline, escaped quotes, EOF without newline, fallback).
+eval(<<~'RUBY', TOPLEVEL_BINDING, 'Section121')
+  module Langscore
+    DEFAULT_LANGUAGE = 'ja'
+    ENABLE_TRANSLATION_FOR_DEFLANG = true
+    def self.translate(text, h)
+      (h && h[text] && h[text][$langscore_current_language]) || text
+    end
+    def self.translate_for_map(text)
+      translate(text, $ls_current_map[1])
+    end
+  end
+  class LSCSV
+    def self.parse_col(header, rows)
+      [[:fallback, header.size, rows]]
+    end
+  end
+  class Window_Base
+    def ls_base_convert_escape_characters(text); text; end
+    def convert_escape_characters(text); raise 'should be replaced'; end
+  end
+RUBY
+HardRPGCompat.run
+csv = "ja,en,zh\r\n\"line1\r\n\"\"quoted\"\"\",hello,world\r\na,b\r\nlast1,last2,last3"
+check('Langscore CSV parse', [
+  %w[ja en zh],
+  ["line1\r\n\"quoted\"", 'hello', 'world'],
+  ['a', 'b', ''],
+  %w[last1 last2 last3]
+], LSCSV.parse_col(%w[ja en zh], csv))
+check('Langscore CSV malformed fallback', [[:fallback, 2, 'bad"quote,x']], LSCSV.parse_col(%w[a b], 'bad"quote,x'))
+$langscore_current_language = 'en'
+$ls_current_map = { 1 => { 'こんにちは' => { 'en' => 'Hello' } } }
+$ls_troop_tr = {}
+$ls_common_event = {}
+check('Langscore sequential text translate', "Hello\n", Window_Base.new.convert_escape_characters("こんにちは\n"))
+
 # H-Mode7 maps fall back to top-down.
 module HM7; end
 class Game_System; attr_accessor :hm7; end

@@ -184,6 +184,18 @@ HardRPGWin32.define('user32', 'GetSystemMetrics') do |index|
   else 0
   end
 end
+HardRPGWin32.define('user32', 'GetDesktopWindow') { |*| HardRPGWindow::HWND }
+# Pseudo-fullscreen scripts query the desktop work area at startup via
+# SystemParametersInfo(SPI_GETWORKAREA) and raise NoMethodError on nil.width
+# if it returns 0.
+HardRPGWin32.define('user32', 'SystemParametersInfo', 'SystemParametersInfoA', 'SystemParametersInfoW') do |action, _param, buf, _winini|
+  if action.to_i == 0x30 # SPI_GETWORKAREA
+    w, h = HardRPGWindow.size
+    HardRPGWindow.write(buf, [0, 0, [960, w].max, [544, h].max].pack('l4'))
+  else
+    0
+  end
+end
 
 # Winsock (ws2_32/wsock32): games' online features (Pokemon Insurgence's
 # trades and battles) open raw sockets. A zero from every call looks like
@@ -388,4 +400,138 @@ HardRPGCompat.add('Ruby 1.8 String backports') do
     restored = true
   end
   restored
+end
+
+# Langscore CoreScript parses multi-megabyte translation CSVs character by
+# character with `col += c` inside concurrent Thread.new bursts (4 at boot,
+# 8 on language switch, 3 per message box). On the Vita that O(N^2) string
+# churn exhausts and fragments the C heap during startup before any scene
+# loads. Replace LSCSV.parse_col with a linear regex scan and run the
+# database/text lookups sequentially so memory stays bounded.
+module HardRPGLangscore
+  CSV_TOKEN = /\G(?:"((?:[^"]|"")*)"|([^,"\r\n]*))(\r?\n|,|\z)/
+
+  def self.parse_col(header, rows)
+    return nil if rows.nil? || header.nil?
+    ncols = header.size
+    result = []
+    cols = []
+    pos = 0
+    rows.scan(CSV_TOKEN) do |q, u, sep|
+      pos += Regexp.last_match[0].bytesize
+      break if sep.empty? && q.nil? && u.empty? && cols.empty?
+      if q
+        val = q.include?('""') ? q.gsub('""', '"') : q
+        val.chomp!
+      else
+        val = u
+        val.chomp!
+      end
+      if sep == ','
+        cols << val
+      elsif sep.end_with?("\n")
+        cols << val
+        cols.fill('', cols.size, ncols - cols.size) if cols.size < ncols
+        result << cols
+        cols = []
+      else
+        cols << val unless val.empty? && q.nil?
+        unless cols.empty?
+          cols.fill('', cols.size, ncols - cols.size) if cols.size < ncols
+          result << cols
+        end
+        break
+      end
+    end
+    return nil if pos < rows.bytesize
+    result
+  end
+end
+
+HardRPGCompat.add('Langscore CSV and sequential load') do
+  next false unless Object.const_defined?(:LSCSV) && Object.const_defined?(:Langscore) &&
+                    LSCSV.respond_to?(:parse_col)
+  next false if LSCSV.respond_to?(:hardrpg_orig_parse_col)
+
+  class << LSCSV
+    alias hardrpg_orig_parse_col parse_col
+    def parse_col(header, rows)
+      return nil if rows.nil? || header.nil?
+      parsed = HardRPGLangscore.parse_col(header, rows)
+      parsed.nil? ? hardrpg_orig_parse_col(header, rows) : parsed
+    end
+
+    if method_defined?(:from_content) && !method_defined?(:hardrpg_orig_from_content)
+      alias hardrpg_orig_from_content from_content
+      def from_content(content, file_name = '', support_language = [])
+        res = hardrpg_orig_from_content(content, file_name, support_language)
+        GC.start if content.is_a?(String) && content.bytesize >= 524_288
+        res
+      end
+    end
+  end
+
+  if Object.const_defined?(:DataManager) && DataManager.respond_to?(:ls_base_load_normal_database)
+    class << DataManager
+      def load_normal_database
+        ls_base_load_normal_database
+        if Langscore.const_defined?(:ENABLE_PATCH_MODE) && Langscore::ENABLE_PATCH_MODE &&
+           Langscore.respond_to?(:translate_list_reset)
+          Langscore.translate_list_reset
+        end
+        $ls_graphics_tr  ||= LSCSV.to_hash('Graphics')
+        $ls_scripts_tr   ||= LSCSV.to_hash('Scripts')
+        $ls_troop_tr     ||= LSCSV.to_hash('Troops')
+        $ls_common_event ||= LSCSV.to_hash('CommonEvents')
+        GC.start
+        Langscore.changeLanguage($langscore_current_language, true) if Langscore.respond_to?(:changeLanguage)
+      end
+    end
+  end
+
+  if Langscore.respond_to?(:changeLanguage) && Langscore.respond_to?(:Translate_Script_Text) &&
+     Object.const_defined?(:DataManager) && DataManager.respond_to?(:ls_base_load_normal_database)
+    class << Langscore
+      def changeLanguage(lang, force_update = false)
+        return if force_update == false && $langscore_current_language == lang
+        $langscore_current_language = lang
+        Langscore.Translate_Script_Text
+        Langscore.send(:updateFont, lang) if Langscore.respond_to?(:updateFont, true)
+        DataManager.ls_base_load_normal_database
+        %i[updateSkills updateClasses updateStates updateEnemies
+           updateItems updateArmors updateWeapons updateSystem updateActor].each do |m|
+          Langscore.send(m) if Langscore.respond_to?(m, true)
+        end
+        $ls_graphic_cache ||= {}
+        $ls_graphic_cache.clear
+        GC.start
+      end
+    end
+  end
+
+  if Object.const_defined?(:Window_Base) && Window_Base.method_defined?(:ls_base_convert_escape_characters)
+    class Window_Base
+      def convert_escape_characters(text)
+        if Langscore.const_defined?(:DEFAULT_LANGUAGE) &&
+           Langscore.const_defined?(:ENABLE_TRANSLATION_FOR_DEFLANG) &&
+           $langscore_current_language == Langscore::DEFAULT_LANGUAGE &&
+           Langscore::ENABLE_TRANSLATION_FOR_DEFLANG == false
+          return ls_base_convert_escape_characters(text)
+        end
+        return ls_base_convert_escape_characters(text) if text.empty?
+        key = text.chomp("\n")
+        if $ls_current_map && Langscore.respond_to?(:translate_for_map)
+          r0 = Langscore.translate_for_map(key)
+          return ls_base_convert_escape_characters(r0 + "\n") if r0 != key
+        end
+        r1 = Langscore.translate(key, $ls_troop_tr)
+        return ls_base_convert_escape_characters(r1 + "\n") if r1 != key
+        r2 = Langscore.translate(key, $ls_common_event)
+        return ls_base_convert_escape_characters(r2 + "\n") if r2 != key
+        ls_base_convert_escape_characters(text)
+      end
+    end
+  end
+
+  true
 end
