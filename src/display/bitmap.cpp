@@ -133,6 +133,16 @@ static IntRect normalizedRect(const IntRect &rect)
     return norm;
 }
 
+/* Normalize and intersect rect with [0, width) x [0, height). */
+static IntRect cpuClip(const IntRect &rect, int width, int height)
+{
+    const IntRect r = normalizedRect(rect);
+    const int x0 = std::max(r.x, 0), y0 = std::max(r.y, 0);
+    const int x1 = std::min<int64_t>((int64_t)r.x + r.w, width);
+    const int y1 = std::min<int64_t>((int64_t)r.y + r.h, height);
+    return IntRect(x0, y0, std::max(x1 - x0, 0), std::max(y1 - y0, 0));
+}
+
 
 // libnsgif loading callbacks, taken pretty much straight from their tests
 
@@ -594,10 +604,14 @@ struct BitmapPrivate
     void fillRect(const IntRect &rect,
                   const Vec4 &color)
     {
+        const IntRect clipped = cpuClip(rect, gl.width, gl.height);
+        if (clipped.w <= 0 || clipped.h <= 0)
+            return;
+
         bindFBO();
         
         glState.scissorTest.pushSet(true);
-        glState.scissorBox.pushSet(normalizedRect(rect));
+        glState.scissorBox.pushSet(clipped);
         glState.clearColor.pushSet(color);
         
         FBO::clear();
@@ -917,15 +931,6 @@ void BitmapPrivate::releaseCpuPixels()
     cpuBitmapList.erase(cpuIter);
     SDL_FreeSurface(cpu);
     cpu = 0;
-}
-
-static IntRect cpuClip(const IntRect &rect, int width, int height)
-{
-    IntRect r = normalizedRect(rect);
-    const int x0 = std::max(r.x, 0), y0 = std::max(r.y, 0);
-    const int x1 = std::min<int64_t>((int64_t)r.x + r.w, width);
-    const int y1 = std::min<int64_t>((int64_t)r.y + r.h, height);
-    return IntRect(x0, y0, std::max(x1 - x0, 0), std::max(y1 - y0, 0));
 }
 
 /* rect must already lie inside the bitmap. */
@@ -3783,18 +3788,22 @@ void Bitmap::fillRect(const IntRect &rect, const Vec4 &color)
         return;
     }
 
+    const IntRect clip = cpuClip(rect, p->gl.width, p->gl.height);
+    if (clip.w <= 0 || clip.h <= 0)
+        return;
+
     /* Clear untouched pixels before painting this partial rectangle. */
     { FrameProfile::Scope partial(FrameProfile::ClearPartial); }
     clearBeforePartialWrite(p);
 
-    p->fillRect(rect, color);
+    p->fillRect(clip, color);
     
     if (color.w == 0)
     /* Clear op */
-        p->substractTaintedArea(rect);
+        p->substractTaintedArea(clip);
     else
     /* Fill op */
-        p->addTaintedArea(rect);
+        p->addTaintedArea(clip);
     
     p->onModified();
 }
@@ -3922,11 +3931,15 @@ void Bitmap::clearRect(const IntRect &rect)
         return;
     }
 
+    const IntRect clip = cpuClip(rect, p->gl.width, p->gl.height);
+    if (clip.w <= 0 || clip.h <= 0)
+        return;
+
     /* The partial scissored clear cannot replace a pending full clear. */
     { FrameProfile::Scope partial(FrameProfile::ClearPartial); }
     clearBeforePartialWrite(p);
 
-    p->fillRect(rect, Vec4());
+    p->fillRect(clip, Vec4());
     
     p->onModified();
 }

@@ -28,6 +28,8 @@
 #include "sharedstate.h"
 
 #include <SDL_rect.h>
+#include <algorithm>
+#include <cstdint>
 
 static void applyBool(GLenum state, bool mode) {
   mode ? gl.Enable(state) : gl.Disable(state);
@@ -38,19 +40,33 @@ void GLClearColor::apply(const Vec4 &value) {
 }
 
 void GLScissorBox::apply(const IntRect &value) {
+  int x = value.x, y = value.y, w = value.w, h = value.h;
   // High-res: scale the scissorbox if we're rendering to the PingPong framebuffer.
   if (shState) {
     const double framebufferScalingFactor = shState->config().framebufferScalingFactor;
     if (shState->config().enableHires && shState->graphics().isPingPongFramebufferActive()) {
-      gl.Scissor((int)lround(framebufferScalingFactor * value.x), (int)lround(framebufferScalingFactor * value.y), (int)lround(framebufferScalingFactor * value.w), (int)lround(framebufferScalingFactor * value.h));
-    }
-    else {
-      gl.Scissor(value.x, value.y, value.w, value.h);
+      x = (int)lround(framebufferScalingFactor * value.x);
+      y = (int)lround(framebufferScalingFactor * value.y);
+      w = (int)lround(framebufferScalingFactor * value.w);
+      h = (int)lround(framebufferScalingFactor * value.h);
     }
   }
-  else {
-    gl.Scissor(value.x, value.y, value.w, value.h);
+#ifdef __vita__
+  /* vitaGL clamps negative scissor origins to 0 without shrinking width/height,
+   * shifting off-screen rects onto the left/bottom edge. Clip negative origins
+   * into the non-negative half-plane before forwarding to glScissor. */
+  if (x < 0) {
+    w = (int)std::max<int64_t>(0, (int64_t)w + x);
+    x = 0;
   }
+  if (y < 0) {
+    h = (int)std::max<int64_t>(0, (int64_t)h + y);
+    y = 0;
+  }
+  if (w < 0) w = 0;
+  if (h < 0) h = 0;
+#endif
+  gl.Scissor(x, y, w, h);
 }
 
 void GLScissorBox::setIntersect(const IntRect &value) {

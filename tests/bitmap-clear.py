@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PREAMBLE = r'''
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <iostream>
@@ -61,7 +62,6 @@ struct BitmapPrivate {
   FBO::clear();glState.clearColor.pop();glState.scissorBox.pop();glState.scissorTest.pop();
  }
 };
-static IntRect cpuClip(const IntRect &r,int,int){return r;}
 static void cpuFill(BitmapPrivate::Pixels *,const IntRect &,unsigned){}
 static unsigned cpuPack(const Vec4 &){return 0;}
 static void cpuMarkDirty(BitmapPrivate *,const IntRect &){}
@@ -97,7 +97,24 @@ int main() try {
  // Only an actual full overwrite may discard a pending clear.
  reset();b.clear();clearFullOverwrite(&p);clearRead(&p);gl.Finish();
  expect(clearCount==0&&!p.pendingClear,"full overwrite needlessly materialized clear");
- std::cout<<"PASS: production clear/fillRect/clearRect sequencing, queued GPU ordering, scissor/FBO restoration, coalescing and full overwrite\n";
+ // Off-screen and negative-width rects must clip to FBO bounds and skip empty clears
+ // (vitaGL clamps negative glScissor origins to 0 without shrinking width/height).
+ reset();b.clear();
+ b.fillRect(IntRect(0,-2,-5,10),Vec4(7));     // completely left of [0, 8)
+ b.fillRect(IntRect(0,0,8,-3),Vec4(7));       // completely above [0, 4)
+ b.fillRect(IntRect(0,6,8,-2),Vec4(7));       // completely below [0, 4)
+ b.fillRect(IntRect(10,-2,-2,10),Vec4(7));    // completely right of [0, 8)
+ clearRead(&p);gl.Finish();
+ expect(clearCount==1,"off-screen negative-width fillRect must not issue GPU clears");
+ expect(std::all_of(pixels[1].begin(),pixels[1].end(),[](int a){return a==0;}),"off-screen fillRect modified pixels");
+ // Partially overlapping negative-origin rect clips to in-bounds intersection.
+ reset();b.clear();
+ b.fillRect(IntRect(-3,-1,5,3),Vec4(5));      // intersects [0,2) x [0,2)
+ expect(glState.scissorBox.value.x==0&&glState.scissorBox.value.y==0,"scissor state restored");
+ clearRead(&p);gl.Finish();
+ for(int y=0;y<4;++y)for(int x=0;x<8;++x)
+  expect(pixels[1][y*8+x]==(x<2&&y<2?5:0),"partial negative-origin fillRect clipped wrong");
+ std::cout<<"PASS: production clear/fillRect/clearRect sequencing, queued GPU ordering, scissor/FBO restoration, coalescing, full overwrite and bounds clipping\n";
 } catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
 '''
 
@@ -109,7 +126,9 @@ def function(source, signature):
 
 def main():
     source = (ROOT / "src/display/bitmap.cpp").read_text()
-    signatures = ["static void materializeClear(BitmapPrivate *p)\n{",
+    signatures = ["static IntRect normalizedRect(const IntRect &rect)\n{",
+                  "static IntRect cpuClip(const IntRect &rect, int width, int height)\n{",
+                  "static void materializeClear(BitmapPrivate *p)\n{",
                   "static void clearArm(BitmapPrivate *p)\n{",
                   "static void clearRead(BitmapPrivate *p)\n{",
                   "static void clearBeforePartialWrite(BitmapPrivate *p)\n{",
