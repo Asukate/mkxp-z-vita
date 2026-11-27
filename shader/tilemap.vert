@@ -32,7 +32,12 @@ uniform lowp int atFrames[nAutotiles];
 void main()
 {
     vec2 tex = texCoord;
-    lowp int atIndex = int(tex.y / autotileH);
+    /*
+     * Floor explicitly before converting to int: Vita's Cg backend rounds
+     * float-to-int casts to nearest, which maps the lower half of each 128 px
+     * autotile band (tex.y % 128 >= 64) into the next autotile slot.
+     */
+    lowp int atIndex = int(floor(tex.y / autotileH));
 
     /*
      * Normal tiles live below the autotile area and can therefore derive
