@@ -626,7 +626,7 @@ static ID id_update_symbol_reaction, id_update_symbol_movement, id_zero, id_trun
     id_th_update, id_Keys, id_AKEY, id_zale_update, iv_r_events, iv_region_sprites, iv_dmo_screen_z,
     iv_state, iv_any_key_pressed, iv_pressed, iv_triggers, iv_released, iv_timer, iv_pose_speed,
     iv_playing_pose, iv_pose_loop, iv_pose_sufix, id_change_pose, id_map_group_id, id_empty_p,
-    id_light_set, iv_page, iv_chs_configuration, iv_fiber, iv_triggered, iv_repeated, id_include, iv_sx, iv_sy,
+    id_light_set, iv_chs_configuration, iv_fiber, iv_triggered, iv_repeated, id_include, iv_sx, iv_sy,
     iv_last_tone, iv_deleted, id_tone, id_chs_need_update, id_get_chs_sex_pose, id_chs_type, id_forced_x,
     id_forced_y, id_sex_cell_y_adjust, id_cell_y_adjust, gv_chs_data;
 static VALUE g_toneClass = Qnil;
