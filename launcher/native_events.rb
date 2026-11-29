@@ -499,6 +499,7 @@ module HardRPGNative
     "Game_CharacterBase#screen_y:1255859295:2715569781:206" => "lona",
     "Game_CharacterBase#screen_y_common:323832725:2766346733:70" => "lona",
     "Game_CharacterBase#screen_y_sample:2629794460:1624052523:57" => "lona",
+    "Game_Date#calculateDate:1233930202:3332621470:573" => "lona",
     # Victor Engine Character Control (poses; LISA: The Joyful)
     "Game_CharacterBase#update_animation:1015179229:4226047143:272" => "vic",
     "Game_CharacterBase#update_anime_count:1699064850:2066622519:108" => "vic",
@@ -614,7 +615,7 @@ module HardRPGNative
     "Sprite_Base#update/mog_dmg" => :mog_damage_popup_sprite_update,
   }.freeze
 
-  CLASSES = %w[Game_CharacterBase Game_Character Game_Event Game_Player Game_Map Game_Variables Game_Switches Game_Vehicle
+  CLASSES = %w[Game_CharacterBase Game_Character Game_Event Game_Player Game_Map Game_Variables Game_Switches Game_Vehicle Game_Date
                Sprite_Base Sprite_Character Spriteset_Map Sprite StarAuraEffect Add_Light_Sprite Add_Game_Event_Light
                Input.self Switch.self Game_Interpreter].freeze
   ATTRS = { 'Game_CharacterBase' => %i[tile_id character_name character_index pattern direction opacity blend_type
@@ -635,7 +636,7 @@ module HardRPGNative
   # next start skips reading its scripts again (BLACK SOULS II: about 2 s of every start on the Vita).
   # Only the methods of CLASSES are kept; what they mean (swapped or kept) is still decided each start.
   module SectionCache
-    VERSION = 5 # change it whenever Norm's output or CLASSES changes
+    VERSION = 6 # change it whenever Norm's output or CLASSES changes
     MAX = 4000  # sections; the ones this start used are kept first
 
     class << self

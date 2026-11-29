@@ -196,7 +196,7 @@ enum SlotId {
     /* LonaRPG: CHS events, its keyboard Input.update; Game_Interpreter#running?; RPG page attributes */
     S_GE_cpc, S_GE_use_chs, S_GE_sex_mode, S_GE_character_index_lona, S_IN_update_lona, S_GI_running,
     S_PAGE_graphic, S_GRAPHIC_character_name, S_STR_include, S_SC_need_update, S_SC_update_tone, S_GE_deleted,
-    S_GCB_screen_y_common, S_GCB_screen_y_sample, S_TONE_eq,
+    S_GCB_screen_y_common, S_GCB_screen_y_sample, S_TONE_eq, S_GD_calculate_date,
     /* Victor Engine Character Control: its attributes, resting_pose (checked) and wrapper aliases */
     S_GCB_pose_sufix, S_GCB_idle_stance, S_GCB_resting_pose, S_H_GCB_uac_vic, S_H_GCB_uap_vic,
     S_H_GCB_us_vic, S_H_SC_gc_vic,
@@ -628,7 +628,9 @@ static ID id_update_symbol_reaction, id_update_symbol_movement, id_zero, id_trun
     iv_playing_pose, iv_pose_loop, iv_pose_sufix, id_change_pose, id_map_group_id, id_empty_p,
     id_light_set, iv_chs_configuration, iv_fiber, iv_triggered, iv_repeated, id_include, iv_sx, iv_sy,
     iv_last_tone, iv_deleted, id_tone, id_chs_need_update, id_get_chs_sex_pose, id_chs_type, id_forced_x,
-    id_forced_y, id_sex_cell_y_adjust, id_cell_y_adjust, gv_chs_data;
+    id_forced_y, id_sex_cell_y_adjust, id_cell_y_adjust, gv_chs_data, iv_date, iv_year, iv_month, iv_day,
+    iv_timeShift, id_getTime, id_DATE_START, id_DAY_START, id_MONTH_START, id_YEAR_START, id_DAY_LENGTH,
+    id_MONTH_LENGTH, id_YEAR_LENGTH;
 static VALUE g_toneClass = Qnil;
 static VALUE g_str_sex_pos = Qnil, g_str_char = Qnil;
 static ID gv_game_map, gv_data_animations, gv_game_variables, gv_game_system, gv_game_temp,
@@ -2081,6 +2083,55 @@ static VALUE sc_update_tone_lona(VALUE self, int, const VALUE *, bool) {
     }
     return callOrig(self, S_SC_update_tone, 0, nullptr);
 }
+/* LonaRPG Game_Date#calculateDate(debug=false) (123_Game_Date.rb). Its three loops take one
+ * DAY_LENGTH, MONTH_LENGTH, YEAR_LENGTH off per pass, and every Game_Date#date read runs it
+ * (thousands a frame in the pause menu). Same loops as divisions, on Integers:
+ *   dateShift=@date-DATE_START; day=DAY_START; year=YEAR_START; month=MONTH_START
+ *   while dateShift>=DAY_LENGTH: day+=1; dateShift-=DAY_LENGTH
+ *   while day>MONTH_LENGTH: month+=1; day-=MONTH_LENGTH
+ *   while month>YEAR_LENGTH: year+=1; month-=YEAR_LENGTH
+ *   dateShift=getTime(dateShift); @year,@month,@day,@timeShift = year,month,day,dateShift
+ * Anything else (debug print, non-Integer values, lengths below 1) runs the game's own body. */
+static bool gdConst(VALUE klass, ID id, long long &out) {
+    VALUE v = rb_const_get(klass, id);
+    if (!FIXNUM_P(v))
+        return false;
+    out = FIX2LONG(v);
+    return true;
+}
+static VALUE gd_calculate_date_lona(VALUE self, int argc, const VALUE *argv, bool) {
+    VALUE date = rb_ivar_get(self, iv_date);
+    VALUE klass = rb_obj_class(self);
+    long long ds0, d0, m0, y0, dl, ml, yl;
+    if ((argc > 0 && RTEST(argv[0])) || !FIXNUM_P(date) || !gdConst(klass, id_DATE_START, ds0) ||
+        !gdConst(klass, id_DAY_START, d0) || !gdConst(klass, id_MONTH_START, m0) ||
+        !gdConst(klass, id_YEAR_START, y0) || !gdConst(klass, id_DAY_LENGTH, dl) ||
+        !gdConst(klass, id_MONTH_LENGTH, ml) || !gdConst(klass, id_YEAR_LENGTH, yl) || dl < 1 || ml < 1 ||
+        yl < 1)
+        return callOrig(self, S_GD_calculate_date, argc, argv);
+    long long shift = (long long)FIX2LONG(date) - ds0, day = d0, month = m0, year = y0;
+    if (shift >= dl) {
+        long long k = shift / dl;
+        day += k;
+        shift -= k * dl;
+    }
+    if (day > ml) {
+        long long k = (day - 1) / ml;
+        month += k;
+        day -= k * ml;
+    }
+    if (month > yl) {
+        long long k = (month - 1) / yl;
+        year += k;
+        month -= k * yl;
+    }
+    VALUE t = rb_funcall(self, id_getTime, 1, LL2NUM(shift));
+    rb_ivar_set(self, iv_year, LL2NUM(year));
+    rb_ivar_set(self, iv_month, LL2NUM(month));
+    rb_ivar_set(self, iv_day, LL2NUM(day));
+    rb_ivar_set(self, iv_timeShift, t);
+    return t;
+}
 /* LonaRPG Game_Event#deleted?:  @deleted */
 static VALUE ge_deleted_lona(VALUE self, int, const VALUE *, bool) { return rb_ivar_get(self, iv_deleted); }
 /* LonaRPG Game_CharacterBase#screen_x:  $game_map.adjust_x(@real_x) * 32 + 16 + forced_x */
@@ -3481,6 +3532,7 @@ static const NativeDef g_natives[] = {
     ND(S_GCB_screen_y, "lona", gcb_screen_y_lona, -1),
     ND(S_GCB_screen_y_common, "lona", gcb_screen_y_common_lona, -1),
     ND(S_GCB_screen_y_sample, "lona", gcb_screen_y_sample_lona, -1),
+    ND(S_GD_calculate_date, "lona", gd_calculate_date_lona, -1),
     ND(S_SB_update, "", sb_update, S_SPR_update),
     ND(S_SB_animation, "", sb_animation, -1),
     ND(S_SB_update_animation, "", sb_update_animation, -1),
@@ -3949,6 +4001,9 @@ void nativeEventsInit(int rgssVersion) {
     I(id_zale_update, "zale_keyman_input_update_CIO223cjcivoa"); I(iv_r_events, "@r_events");
     I(iv_region_sprites, "@region_sprites"); I(iv_dmo_screen_z, "@dmo_screen_z"); I(iv_state, "@state"); I(iv_page, "@page"); I(iv_chs_configuration, "@chs_configuration");
     I(iv_fiber, "@fiber"); I(iv_triggered, "@triggered"); I(iv_repeated, "@repeated"); I(id_include, "include?");
+    I(iv_date, "@date"); I(iv_year, "@year"); I(iv_month, "@month"); I(iv_day, "@day"); I(iv_timeShift, "@timeShift");
+    I(id_getTime, "getTime"); I(id_DATE_START, "DATE_START"); I(id_DAY_START, "DAY_START"); I(id_MONTH_START, "MONTH_START");
+    I(id_YEAR_START, "YEAR_START"); I(id_DAY_LENGTH, "DAY_LENGTH"); I(id_MONTH_LENGTH, "MONTH_LENGTH"); I(id_YEAR_LENGTH, "YEAR_LENGTH");
     I(iv_sx, "@sx"); I(iv_sy, "@sy"); I(iv_last_tone, "@last_tone"); I(iv_deleted, "@deleted");
     I(id_tone, "tone"); I(id_chs_need_update, "chs_need_update"); I(id_get_chs_sex_pose, "get_chs_sex_pose");
     I(id_chs_type, "chs_type"); I(id_forced_x, "forced_x"); I(id_forced_y, "forced_y");
@@ -4130,6 +4185,7 @@ void nativeEventsInit(int rgssVersion) {
     slotDef(S_GE_deleted, "Game_Event", "deleted?");
     slotDef(S_GCB_screen_y_common, "Game_CharacterBase", "screen_y_common");
     slotDef(S_GCB_screen_y_sample, "Game_CharacterBase", "screen_y_sample");
+    slotDef(S_GD_calculate_date, "Game_Date", "calculateDate");
     slotDef(S_TONE_eq, "Tone", "==");
     slotDef(S_FFI_call, "MiniFFI", "call");
     slotDef(S_DL_aref, "DL::CPtr", "[]");

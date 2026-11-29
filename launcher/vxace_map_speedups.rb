@@ -3021,6 +3021,79 @@ module HardRPGKhasShadows
   end
 end
 
+# LonaRPG's palette mod (ModScripts/2_LonaBitmapChanger.rb) checks each filter's condition text with
+# eval every time it names or builds a character, portrait or HUD image, and Ruby compiles the text
+# again each time: 49 short conditions ("if $game_actors.length>0 then ... end"), hundreds of evals
+# for one portrait, seconds in the pause menu and on its return to the map on the Vita. Here each
+# text becomes a method of BitmapChangerSwapSettings, compiled once, so it runs with the same self and
+# constants. A text that could depend on where it runs is still eval'ed in place. Only when
+# check_condition is exactly the mod's text (read from the file it was loaded from).
+module HardRPGLonaConditions
+  KEY = 'BitmapChangerSwapSettings#check_condition'
+  DIGEST = '632078187:2775655876:102'
+  IN_PLACE = /(?<![.@$:\w])(?:binding|local_variables|__method__|__LINE__|__FILE__|__dir__|caller|return|
+               yield|super|block_given\?|eval|instance_variable_get|instance_variable_set)(?![\w?!])/x
+  LIMIT = 2048
+
+  @status = nil
+  @names = {}
+  class << self
+    attr_reader :status
+
+    # The compiled method's name for text, or nil to eval it in place.
+    def method_for(text)
+      name = @names[text]
+      return (name == :in_place ? nil : name) unless name.nil?
+      return nil unless text.is_a?(String) && @names.size < LIMIT
+      key = text.frozen? ? text : text.dup.freeze
+      if text.match?(IN_PLACE)
+        @names[key] = :in_place
+        return nil
+      end
+      name = :"__hardrpg_condition_#{@names.size}"
+      begin
+        BitmapChangerSwapSettings.class_eval("def #{name}\n#{text}\nend", '(LonaRPG filter condition)', 0)
+      rescue SyntaxError
+        # eval in place raises it, as the mod did
+        @names[key] = :in_place
+        return nil
+      end
+      BitmapChangerSwapSettings.send(:private, name)
+      @names[key] = name
+    end
+
+    def install
+      return if @status
+      @status = 'off'
+      return unless defined?(BitmapChangerSwapSettings) && defined?(HardRPGNative::Norm)
+      um = (BitmapChangerSwapSettings.instance_method(:check_condition) rescue nil)
+      return @status = 'off (no method)' unless um && um.owner.equal?(BitmapChangerSwapSettings)
+      file, line = um.source_location
+      return @status = 'off (not the mod)' unless file.to_s.end_with?('2_LonaBitmapChanger.rb')
+      src = (File.binread(file) rescue nil)
+      return @status = 'off (no source)' unless src
+      text, at = HardRPGNative::Norm.methods(src)[KEY]
+      return @status = 'off (other text)' unless text && at == line && HardRPGKnownMethods.digest(text) == DIGEST
+      BitmapChangerSwapSettings.prepend(Swap)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+
+  module Swap
+    def check_condition
+      text = condition
+      return true if text.nil?
+      name = HardRPGLonaConditions.method_for(text)
+      return super unless name
+      __send__(name)
+    rescue StandardError
+      false
+    end
+  end
+end
+
 # rgss_main runs once every script section is defined, and loads the database first.
 # define_method, as in crash_rescue.rb: the engine runs postload scripts from inside rgss_main, and
 # a `def` inside `module Kernel` would give them Kernel as their namespace.
@@ -3053,6 +3126,7 @@ class << Graphics
       HardRPGSpriteScripts.install
       HardRPGSteadySprites.install
       HardRPGNoteEval.install
+      HardRPGLonaConditions.install
       HardRPGBattlePrefetch.install
       HardRPGEnemyGauge.install
       HardRPGStatusRedraw.install
