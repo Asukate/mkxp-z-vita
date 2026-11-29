@@ -40,6 +40,7 @@ ruby tests/jet-pathfinder-plain.rb 2>&1 | tee "$WS/logs/jet-pathfinder-plain.log
 ruby tests/picture-blank.rb 2>&1 | tee "$WS/logs/picture-blank.log"
 ruby tests/galv-park.rb 2>&1 | tee "$WS/logs/galv-park.log"
 ruby tests/lona-conditions.rb 2>&1 | tee "$WS/logs/lona-conditions.log"
+ruby tests/lona-equips.rb 2>&1 | tee "$WS/logs/lona-equips.log"
 ruby tests/khas-light-batch.rb 2>&1 | tee "$WS/logs/khas-light-batch.log"
 ruby tests/native-events-cache.rb 2>&1 | tee "$WS/logs/native-events-cache.log"
 ruby tests/safe-save.rb 2>&1 | tee "$WS/logs/safe-save.log"

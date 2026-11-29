@@ -3094,6 +3094,84 @@ module HardRPGLonaConditions
   end
 end
 
+# LonaRPG: Game_Actor#equips runs for every trait and stat lookup (thousands of times a second on a
+# busy map). With the game's own text for the anti-crash wrapper (119_ACE_Equip), the method it
+# aliases (25_Game_Actor) and Game_BaseItem#object with its is_* checks, the engine does the same
+# work in C (HardRPGNative.lona_equips_install in binding/native-events.cpp).
+module HardRPGLonaEquips
+  WRAPPER = ['119_ACE_Equip.rb', 'Game_Actor#equips', '771488600:2121864799:57']
+  ANTI_CRASH = ['119_ACE_Equip.rb', 'Game_Actor#anti_crash_equips', '713792068:2392794931:110']
+  BASE = ['25_Game_Actor.rb', 'Game_Actor#equips', '2218401129:3140162095:48']
+  ALIAS = :game_actor_equips_aee
+  RUBY = :__hardrpg_equips_ruby
+  OBJECT = "def object\nreturn $data_skills[@item_id] if is_skill?\nreturn $data_items[@item_id] if is_item?\n" \
+           "return $data_weapons[@item_id] if is_weapon?\nreturn $data_armors[@item_id] if is_armor?\nreturn nil"
+  KINDS = { is_skill?: 'Skill', is_item?: 'Item', is_weapon?: 'Weapon', is_armor?: 'Armor' }
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def source(um)
+      file, = um.source_location
+      return nil unless file
+      @sources ||= {}
+      @sources[file] ||= (File.binread(file).force_encoding('UTF-8') rescue false)
+      @sources[file] || nil
+    end
+
+    # um is the method with this text at its line in a file named like `file`.
+    def text_ok?(um, (file, key, digest))
+      return false unless um && um.source_location && um.source_location[0].to_s.end_with?(file)
+      src = source(um) or return false
+      text, at = HardRPGNative::Norm.methods(src)[key]
+      text && at == um.source_location[1] && HardRPGKnownMethods.digest(text) == digest
+    end
+
+    # The stock Game_BaseItem#object and its one-line is_* checks.
+    def stock_object?
+      um = (Game_BaseItem.instance_method(:object) rescue nil)
+      return false unless um && um.owner.equal?(Game_BaseItem) && um.source_location
+      lines = source(um).to_s.lines
+      first = um.source_location[1] - 1
+      body = []
+      lines[first..].to_a.each do |l|
+        n = HardRPGNative::Norm.norm_line(l.chomp)
+        break if n == 'end'
+        body << n unless n.empty?
+      end
+      return false unless body.join("\n") == OBJECT
+      KINDS.all? do |m, cname|
+        im = (Game_BaseItem.instance_method(m) rescue nil)
+        next false unless im && im.owner.equal?(Game_BaseItem) && im.source_location &&
+                          im.source_location[0] == um.source_location[0]
+        line = lines[im.source_location[1] - 1].to_s
+        line.gsub(/\s+/, ' ').strip == "def #{m}; @class == RPG::#{cname}; end"
+      end
+    end
+
+    def install
+      return if @status
+      @status = 'off'
+      return unless defined?(Game_Actor) && defined?(Game_BaseItem) && defined?(HardRPGNative::Norm) &&
+                    HardRPGNative.respond_to?(:lona_equips_install)
+      wrapper = (Game_Actor.instance_method(:equips) rescue nil)
+      return @status = 'off (other equips)' unless wrapper && wrapper.owner.equal?(Game_Actor) && text_ok?(wrapper, WRAPPER)
+      anti = (Game_Actor.instance_method(:anti_crash_equips) rescue nil)
+      return @status = 'off (other anti_crash_equips)' unless anti && anti.owner.equal?(Game_Actor) && text_ok?(anti, ANTI_CRASH)
+      base = (Game_Actor.instance_method(ALIAS) rescue nil)
+      return @status = 'off (other base equips)' unless base && base.owner.equal?(Game_Actor) && text_ok?(base, BASE)
+      kinds = stock_object? ? [RPG::Skill, RPG::Item, RPG::Weapon, RPG::Armor] : nil
+      Game_Actor.send(:alias_method, RUBY, :equips)
+      Game_Actor.send(:private, RUBY)
+      HardRPGNative.lona_equips_install(Game_Actor, Game_BaseItem, kinds, RUBY)
+      @status = kinds ? 'on' : 'on (object in Ruby)'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+end
+
 # rgss_main runs once every script section is defined, and loads the database first.
 # define_method, as in crash_rescue.rb: the engine runs postload scripts from inside rgss_main, and
 # a `def` inside `module Kernel` would give them Kernel as their namespace.
@@ -3127,6 +3205,7 @@ class << Graphics
       HardRPGSteadySprites.install
       HardRPGNoteEval.install
       HardRPGLonaConditions.install
+      HardRPGLonaEquips.install
       HardRPGBattlePrefetch.install
       HardRPGEnemyGauge.install
       HardRPGStatusRedraw.install

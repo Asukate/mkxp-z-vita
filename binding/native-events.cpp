@@ -4403,6 +4403,77 @@ static VALUE nev_cbench(VALUE, VALUE spr, VALUE chr, VALUE nv) {
     return h;
 }
 
+/* LonaRPG Game_Actor#equips. The game's text, checked by HardRPGLonaEquips in
+ * vxace_map_speedups.rb before this is installed:
+ *   (119_ACE_Equip) def equips; anti_crash_equips; return game_actor_equips_aee; end
+ *   def anti_crash_equips; for i in 0...@equips.size; next unless @equips[i].nil?
+ *     @equips[i] = Game_BaseItem.new; end; end
+ *   (25_Game_Actor, aliased game_actor_equips_aee) def equips; @equips.collect {|item| item.object }; end
+ * With fastObject (the stock Game_BaseItem#object and is_skill?/is_item?/is_weapon?/is_armor?,
+ * also checked) a Game_BaseItem's object is read here; anything else calls its object method. */
+static VALUE g_le_baseItem = Qnil, g_le_kinds[4] = {Qnil, Qnil, Qnil, Qnil};
+static ID g_le_gv[4], g_le_iv_equips, g_le_iv_class, g_le_iv_item_id, g_le_id_object, g_le_id_ruby;
+static bool g_le_fastObject = false;
+static unsigned long g_le_calls = 0, g_le_slow = 0;
+
+static VALUE leObject(VALUE item) {
+    if (g_le_fastObject && rb_obj_class(item) == g_le_baseItem) {
+        VALUE cls = rb_ivar_get(item, g_le_iv_class);
+        for (int k = 0; k < 4; ++k) {
+            if (cls != g_le_kinds[k])
+                continue;
+            VALUE data = rb_gvar_get(g_le_gv[k]);
+            VALUE id = rb_ivar_get(item, g_le_iv_item_id);
+            if (RB_TYPE_P(data, T_ARRAY) && FIXNUM_P(id))
+                return rb_ary_entry(data, FIX2LONG(id));
+            return rb_funcall(data, id_aref, 1, id);
+        }
+        /* The stock object returns nil for anything else (@class nil, or another class). */
+        return Qnil;
+    }
+    ++g_le_slow;
+    return rb_funcall(item, g_le_id_object, 0);
+}
+
+static VALUE lona_equips(VALUE self) {
+    VALUE e = rb_ivar_get(self, g_le_iv_equips);
+    if (!RB_TYPE_P(e, T_ARRAY))
+        return rb_funcall(self, g_le_id_ruby, 0);
+    ++g_le_calls;
+    const long n = RARRAY_LEN(e);
+    for (long i = 0; i < n; ++i)
+        if (NIL_P(rb_ary_entry(e, i)))
+            rb_ary_store(e, i, rb_class_new_instance(0, nullptr, g_le_baseItem));
+    VALUE out = rb_ary_new_capa(RARRAY_LEN(e));
+    for (long i = 0; i < RARRAY_LEN(e); ++i)
+        rb_ary_push(out, leObject(rb_ary_entry(e, i)));
+    return out;
+}
+
+/* HardRPGNative.lona_equips_install(Game_Actor, Game_BaseItem, [RPG::Skill, RPG::Item, RPG::Weapon,
+ * RPG::Armor] or nil, ruby_alias): the Ruby equips stays callable as ruby_alias. */
+static VALUE nev_lona_equips_install(VALUE, VALUE actor, VALUE baseItem, VALUE kinds, VALUE rubyAlias) {
+    Check_Type(actor, T_CLASS);
+    Check_Type(baseItem, T_CLASS);
+    g_le_baseItem = baseItem;
+    g_le_fastObject = false;
+    if (RB_TYPE_P(kinds, T_ARRAY) && RARRAY_LEN(kinds) == 4) {
+        for (int k = 0; k < 4; ++k)
+            g_le_kinds[k] = rb_ary_entry(kinds, k);
+        g_le_fastObject = true;
+    }
+    g_le_id_ruby = rb_to_id(rubyAlias);
+    rb_define_method(actor, "equips", RUBY_METHOD_FUNC(lona_equips), 0);
+    return Qtrue;
+}
+static VALUE nev_lona_equips_stats(VALUE) {
+    VALUE h = rb_hash_new();
+    rb_hash_aset(h, ID2SYM(rb_intern("calls")), ULONG2NUM(g_le_calls));
+    rb_hash_aset(h, ID2SYM(rb_intern("slow")), ULONG2NUM(g_le_slow));
+    rb_hash_aset(h, ID2SYM(rb_intern("fast_object")), g_le_fastObject ? Qtrue : Qfalse);
+    return h;
+}
+
 static VALUE initRuby(VALUE) {
     /* The module and `bump` exist before the change hooks are installed: the hooks call bump. */
     g_module = rb_define_module("HardRPGNative");
@@ -4431,6 +4502,19 @@ static VALUE initRuby(VALUE) {
     rb_define_singleton_method(g_module, "checks", RUBY_METHOD_FUNC(nev_checks), 0);
     rb_define_singleton_method(g_module, "norm_line", RUBY_METHOD_FUNC(nev_norm_line), 1);
     rb_define_singleton_method(g_module, "cbench", RUBY_METHOD_FUNC(nev_cbench), 3);
+    rb_gc_register_address(&g_le_baseItem);
+    for (int k = 0; k < 4; ++k)
+        rb_gc_register_address(&g_le_kinds[k]);
+    g_le_gv[0] = rb_intern("$data_skills");
+    g_le_gv[1] = rb_intern("$data_items");
+    g_le_gv[2] = rb_intern("$data_weapons");
+    g_le_gv[3] = rb_intern("$data_armors");
+    g_le_iv_equips = rb_intern("@equips");
+    g_le_iv_class = rb_intern("@class");
+    g_le_iv_item_id = rb_intern("@item_id");
+    g_le_id_object = rb_intern("object");
+    rb_define_singleton_method(g_module, "lona_equips_install", RUBY_METHOD_FUNC(nev_lona_equips_install), 4);
+    rb_define_singleton_method(g_module, "lona_equips_stats", RUBY_METHOD_FUNC(nev_lona_equips_stats), 0);
 
     /* Engine methods the native code calls. */
     VALUE sprite = rb_path2class("Sprite");
