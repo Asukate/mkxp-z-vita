@@ -3532,7 +3532,7 @@ static const NativeDef g_natives[] = {
     ND(S_GCB_screen_y, "lona", gcb_screen_y_lona, -1),
     ND(S_GCB_screen_y_common, "lona", gcb_screen_y_common_lona, -1),
     ND(S_GCB_screen_y_sample, "lona", gcb_screen_y_sample_lona, -1),
-    ND(S_GD_calculate_date, "lona", gd_calculate_date_lona, -1),
+    NDA(S_GD_calculate_date, "lona", gd_calculate_date_lona, -1, 0, 1),
     ND(S_SB_update, "", sb_update, S_SPR_update),
     ND(S_SB_animation, "", sb_animation, -1),
     ND(S_SB_update_animation, "", sb_update_animation, -1),
