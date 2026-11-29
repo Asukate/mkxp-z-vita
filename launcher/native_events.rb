@@ -840,13 +840,16 @@ module HardRPGNative
   end
 end
 HardRPGNative::EvalScripts.start
-class << Graphics
-  alias_method :hardrpg_eval_scripts_update, :update
-  def update(*args)
-    if HardRPGNative::EvalScripts.active? && defined?(SceneManager) && defined?(Scene_Map) &&
-       (SceneManager.scene.is_a?(Scene_Map) rescue false)
-      HardRPGNative::EvalScripts.stop
+# Host tests load this file without the engine's Graphics module.
+if defined?(Graphics)
+  class << Graphics
+    alias_method :hardrpg_eval_scripts_update, :update
+    def update(*args)
+      if HardRPGNative::EvalScripts.active? && defined?(SceneManager) && defined?(Scene_Map) &&
+         (SceneManager.scene.is_a?(Scene_Map) rescue false)
+        HardRPGNative::EvalScripts.stop
+      end
+      hardrpg_eval_scripts_update(*args)
     end
-    hardrpg_eval_scripts_update(*args)
   end
 end
