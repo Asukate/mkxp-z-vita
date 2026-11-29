@@ -200,6 +200,13 @@ static void clearFullOverwrite(BitmapPrivate *p);
 static bool cpuSync(BitmapPrivate *p);
 static void bindDrawFallback();
 static void cpuPromote(BitmapPrivate *p);
+/* Parked file images (see "Parked file images"): every bitmap is listed so
+ * memory pressure can find images not drawn lately; ensureResident brings a
+ * parked one back before anything reads its texture. */
+static std::list<BitmapPrivate *> allBitmapList;
+static void ensureResident(BitmapPrivate *p);
+static size_t parkedBytes = 0;
+static unsigned parkedCount = 0;
 
 /* Dithered 16-bit file images (Vita).
  *
@@ -439,6 +446,17 @@ struct BitmapPrivate
     std::vector<uint32_t> rowSpans;
     uint32_t spansVersion = ~0u, spansSeenVersion = ~0u;
     const void *spansPixels = 0, *spansSeenPixels = 0;
+    /* Parked: a dithered 16-bit file image whose texture was given back
+     * under memory pressure; gl keeps its size and format, gl.tex is 0 until
+     * ensureResident loads it from the file again. useFrame is the frame of
+     * the last use (cpuFrame). */
+    bool parked = false;
+    unsigned useFrame = 0;
+    /* Ever sampled for drawing (sprites, planes, windows): such images are
+     * parked only after a much longer idle time, since bringing one back
+     * shows as a hitch when it comes on screen. */
+    bool everShown = false;
+    std::list<BitmapPrivate *>::iterator allIter;
     
     BitmapPrivate(Bitmap *self)
     : self(self),
@@ -469,10 +487,17 @@ struct BitmapPrivate
         
         font = &shState->defaultFont();
         pixman_region32_init(&tainted);
+        allIter = allBitmapList.insert(allBitmapList.end(), this);
     }
     
     ~BitmapPrivate()
     {
+        allBitmapList.erase(allIter);
+        if (parked)
+        {
+            parkedBytes -= size_t(gl.width) * gl.height * 2;
+            --parkedCount;
+        }
         prepareCon.disconnect();
         if (windowTex != TEX::ID(0))
             TEX::del(windowTex);
@@ -487,6 +512,7 @@ struct BitmapPrivate
 
     /* Callers render into or blit from the result: GPU storage is required. */
     TEXFBO &getGLTypes() {
+        ensureResident(this);
         cpuPromote(this);
         return (animation.enabled) ? animation.currentFrame() : gl;
     }
@@ -563,6 +589,8 @@ struct BitmapPrivate
             return;
         }
         /* Sampling this bitmap as a texture observes its pixels. */
+        ensureResident(this);
+        everShown = true;
         clearRead(this);
         if (imageCrop.active() && !allowImageCrop)
             cpuPromote(this);
@@ -1164,6 +1192,7 @@ static bool bandsCurrent(BitmapPrivate *p)
 static void cpuPromote(BitmapPrivate *p)
 {
 #ifdef __vita__
+    ensureResident(p);
     if (p->gl.fmt16)
         tex16Promote(p, "draw");
     if (bandsCurrent(p))
@@ -1964,6 +1993,8 @@ static bool tex16FillExact(BitmapPrivate *p, uint8_t *dst, size_t dstPitch, bool
     }
     if (!*exact)
     {
+        if (p->parked || p->gl.tex == TEX::ID(0))
+            return false;
         gl.Finish();
         const uint8_t *texels = static_cast<const uint8_t *>(vglGetTexDataPointerByID(p->gl.tex.gl));
         if (!texels)
@@ -2001,6 +2032,7 @@ static void tex16Promote(BitmapPrivate *p, const char *why, bool discardContents
 #ifdef __vita__
     if (!p->gl.fmt16)
         return;
+    ensureResident(p);
     const int w = p->gl.width, h = p->gl.height;
     const FBO::ID bound = FBO::boundFramebufferID;
     TEXFBO full;
@@ -2065,6 +2097,177 @@ static void tex16Promote(BitmapPrivate *p, const char *why, bool discardContents
 #endif
 }
 
+/* Parked file images.
+ *
+ * Games keep many loaded images they no longer draw: LonaRPG holds every
+ * character part sheet it ever composed a sprite from (@chs_materials, ~80
+ * MB of 16-bit textures at the title), and only blits from them when a
+ * character changes clothes. With graphics memory that full, the next scene
+ * has nowhere to go.
+ *
+ * A dithered 16-bit image is a copy of its file (Tex16), so when graphics
+ * memory runs low the ones not used for a while give their texture back and
+ * keep only their size, format and file identity. The first use after that
+ * (a sprite drawing it, a blit from it, anything that reads its texture: see
+ * ensureResident) reads the file again. Images used this frame are never
+ * parked, and the GPU may still read a parked texture from the frame before:
+ * vitaGL frees texture storage only after the frames that use it.
+ *
+ * Off with ux0:/data/hardrpg/park_off.flag (read once per launch). */
+namespace Park
+{
+#ifdef __vita__
+/* Below this much free graphics memory (both pools) images are parked... */
+constexpr size_t lowFree = 24u << 20;
+/* ...until this much is free. */
+constexpr size_t targetFree = 40u << 20;
+/* Not used for this many frames: 5 s for images only ever blitted from
+ * (part sheets, tilesets), 60 s for images that were on screen. */
+constexpr unsigned idleFrames = 300;
+constexpr unsigned idleShownFrames = 3600;
+static int enabled = -1;
+#endif
+struct Stats
+{
+    unsigned parked = 0, restored = 0, failed = 0;
+    uint64_t parkedBytes = 0, restoredBytes = 0;
+    double restoreMs = 0, maxRestoreMs = 0;
+};
+static Stats stats;
+static unsigned logged = 0;
+
+#ifdef __vita__
+static bool on()
+{
+    if (enabled < 0)
+    {
+        SceIoStat st;
+        enabled = sceIoGetstat("ux0:/data/hardrpg/park_off.flag", &st) >= 0 ? 0 : 1;
+    }
+    return enabled == 1;
+}
+
+static bool parkable(const BitmapPrivate *p)
+{
+    return !p->parked && p->gl.fmt16 && p->gl.tex != TEX::ID(0) && p->gl.fbo == FBO::ID(0) &&
+           !p->cpu && p->bands.empty() && !p->animation.enabled && !p->selfHires &&
+           !p->selfLores && !p->megaSurface && !p->pendingClear && !p->fileKey.empty() &&
+           p->fileSize >= 0 && p->contentVersion == p->fileVersion;
+}
+
+static size_t park(BitmapPrivate *p)
+{
+    const size_t bytes = size_t(p->gl.width) * p->gl.height * 2;
+    p->dropReadback();
+    TEXFBO old = p->gl;
+    shState->texPool().releaseUncached(old);
+    p->gl.tex = TEX::ID(0);
+    p->gl.fbo = FBO::ID(0);
+    p->parked = true;
+    p->spansVersion = ~0u;
+    p->spansPixels = 0;
+    ++stats.parked;
+    stats.parkedBytes += bytes;
+    ++parkedCount;
+    parkedBytes += bytes;
+    return bytes;
+}
+
+/* Parks the least recently used images idle for at least minIdle frames
+ * until freeNow + what was parked reaches want. Returns the bytes parked. */
+static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned minIdleShown)
+{
+    if (!on() || freeNow >= want)
+        return 0;
+    std::vector<BitmapPrivate *> candidates;
+    for (BitmapPrivate *p : allBitmapList)
+        if (cpuFrame - p->useFrame >= (p->everShown ? minIdleShown : minIdle) && parkable(p))
+            candidates.push_back(p);
+    /* Never-shown images first, then the least recently used. */
+    std::sort(candidates.begin(), candidates.end(),
+              [](const BitmapPrivate *a, const BitmapPrivate *b)
+              {
+                  if (a->everShown != b->everShown)
+                      return !a->everShown;
+                  return a->useFrame < b->useFrame;
+              });
+    size_t parked = 0;
+    unsigned n = 0;
+    for (BitmapPrivate *p : candidates)
+    {
+        if (freeNow + parked >= want)
+            break;
+        parked += park(p);
+        ++n;
+    }
+    if (n && logged < 64)
+    {
+        ++logged;
+        fprintf(stderr, "[park] %u images, %u KiB (free was %u KiB, idle >= %u frames); %u parked now\n",
+                n, unsigned(parked >> 10), unsigned(freeNow >> 10), minIdle, parkedCount);
+    }
+    return parked;
+}
+#endif
+} // namespace Park
+
+/* Called before anything reads the texture of p: notes the use, and loads a
+ * parked image from its file again. */
+static void ensureResident(BitmapPrivate *p)
+{
+    p->useFrame = cpuFrame;
+#ifdef __vita__
+    if (!p->parked)
+        return;
+    const Uint64 t0 = SDL_GetPerformanceCounter();
+    const int w = p->gl.width, h = p->gl.height;
+    const uint8_t fmt = p->gl.fmt16;
+    std::vector<uint8_t> pixels;
+    try { pixels.resize(size_t(w) * h * 4); }
+    catch (const std::bad_alloc &)
+    {
+        throw Exception(Exception::MKXPError, "Out of memory restoring a %dx%d image", w, h);
+    }
+    bool exact = false;
+    if (!tex16FillExact(p, pixels.data(), size_t(w) * 4, &exact) || !exact)
+    {
+        /* The file no longer reads the same: nothing to restore from. */
+        std::fill(pixels.begin(), pixels.end(), 0);
+        ++Park::stats.failed;
+        fprintf(stderr, "[park] %dx%d %.120s: file changed, restored blank\n", w, h, p->fileKey.c_str());
+    }
+    tex16::pack(pixels.data(), pixels.data(), w, h, 0, fmt);
+    /* Throws with the image still parked when memory is out. */
+    TEXFBO tex = shState->texPool().requestImage16(w, h, pixels.data(), fmt);
+    tex.selfHires = p->gl.selfHires;
+    p->gl = tex;
+    p->parked = false;
+    parkedBytes -= size_t(w) * h * 2;
+    --parkedCount;
+    const double ms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+    ++Park::stats.restored;
+    Park::stats.restoredBytes += size_t(w) * h * 2;
+    Park::stats.restoreMs += ms;
+    Park::stats.maxRestoreMs = std::max(Park::stats.maxRestoreMs, ms);
+    if (Park::logged < 64)
+    {
+        ++Park::logged;
+        fprintf(stderr, "[park] restored %dx%d in %.1f ms %.120s\n", w, h, ms, p->fileKey.c_str());
+    }
+#endif
+}
+
+size_t vitaParkStats(char *out, size_t capacity)
+{
+    const Park::Stats &t = Park::stats;
+    const int n = snprintf(out, capacity,
+        "parked_now=%u parked_now_bytes=%u parked=%u parked_bytes=%llu restored=%u restored_bytes=%llu "
+        "failed=%u restore_ms=%.1f max_restore_ms=%.1f",
+        parkedCount, unsigned(parkedBytes), t.parked, (unsigned long long)t.parkedBytes, t.restored,
+        (unsigned long long)t.restoredBytes, t.failed, t.restoreMs, t.maxRestoreMs);
+    return n > 0 ? std::min(size_t(n), capacity - 1) : 0;
+}
+
 /* Statistics line for System.vita_tex16_stats and memory probes. */
 size_t vitaTex16Stats(char *out, size_t capacity)
 {
@@ -2076,6 +2279,11 @@ size_t vitaTex16Stats(char *out, size_t capacity)
         (unsigned long long)t.bytes32[1], (unsigned long long)t.bytes32[2], (unsigned long long)t.bytes32[3],
         t.promoted, t.promotedExact, t.blankPromotes, t.lossy, t.exactReads,
         (unsigned long long)t.promotedBytes, t.packMs, t.decodeMs);
+    if (n > 0 && size_t(n) + 2 < capacity)
+    {
+        out[n] = ' ';
+        return size_t(n) + 1 + vitaParkStats(out + n + 1, capacity - size_t(n) - 1);
+    }
     return n > 0 ? std::min(size_t(n), capacity - 1) : 0;
 }
 
@@ -2268,6 +2476,11 @@ void texMakeRoom(size_t bytes)
 #ifdef __vita__
     if (!reusedImages.empty())
         Bitmap::trimReusedImages(bytes + reuseMemFloor);
+    /* Then images not used this frame or the last (see "Parked file
+     * images"); the pool figure lags frees, so count what was parked. */
+    const size_t freeNow = vitaGraphicsFreeBytes();
+    if (freeNow < bytes + (8u << 20))
+        Park::parkIdle(freeNow, bytes + (16u << 20), 2, 2);
 #else
     (void)bytes;
 #endif
@@ -2680,6 +2893,7 @@ Bitmap::Bitmap(const Bitmap &other, int frame)
     other.guardDisposed();
     other.ensureNonMega();
     if (frame > -2) other.ensureAnimated();
+    ensureResident(other.p);
     
     if (other.hasHires()) {
         Debug() << "BUG: High-res Bitmap from animation not implemented";
@@ -3313,6 +3527,7 @@ static void bltFilter(enum Bitmap::BitmapBltMode mode, uint32_t &dst_pixel, uint
 void Bitmap::drawExternalTexture(unsigned int glTexture, int texWidth, int texHeight)
 {
     guardDisposed();
+    ensureResident(p);
     GUARD_MEGA;
     GUARD_ANIMATED;
 
@@ -3353,6 +3568,7 @@ void Bitmap::stretchBlt(IntRect destRect,
 {
     FrameProfile::Scope profile(FrameProfile::BlitPrepare);
     guardDisposed();
+    ensureResident(p);
 
     // Don't need this, right? This function is fine with megasurfaces it seems
     //GUARD_MEGA;
@@ -3372,6 +3588,7 @@ void Bitmap::stretchBlt(IntRect destRect,
 
     if (source.isDisposed())
         return;
+    ensureResident(source.p);
 
     if (hasHires()) {
         int destX, destY, destWidth, destHeight;
@@ -3849,6 +4066,7 @@ void Bitmap::fillRect(int x, int y,
 void Bitmap::fillRect(const IntRect &rect, const Vec4 &color)
 {
     guardDisposed();
+    ensureResident(p);
     
     GUARD_MEGA;
     GUARD_ANIMATED;
@@ -3909,6 +4127,7 @@ void Bitmap::gradientFillRect(const IntRect &rect,
                               bool vertical)
 {
     guardDisposed();
+    ensureResident(p);
     
     GUARD_MEGA;
     GUARD_ANIMATED;
@@ -3981,6 +4200,7 @@ void Bitmap::clearRect(int x, int y, int width, int height)
 void Bitmap::clearRect(const IntRect &rect)
 {
     guardDisposed();
+    ensureResident(p);
     
     GUARD_MEGA;
     GUARD_ANIMATED;
@@ -4039,6 +4259,7 @@ void Bitmap::clearRect(const IntRect &rect)
 void Bitmap::clearRects(const IntRect *rects, size_t count)
 {
     guardDisposed();
+    ensureResident(p);
     if (count == 0)
         return;
     if (p->cpu || hasHires() || p->selfLores || p->megaSurface || p->animation.enabled ||
@@ -4105,6 +4326,7 @@ bool Bitmap::tryComposeOpaque(const Vec4 &background, const OpaqueLayer *command
         auto *source = layer.source;
         if (!source || source->isDisposed() || layer.width <= 0 || layer.height <= 0)
             return false;
+        ensureResident(source->p);
         if (layer.opacity <= 0)
             continue;
         const IntRect dest(layer.x, layer.y, std::min(source->width(), layer.width),
@@ -4273,6 +4495,7 @@ bool Bitmap::tryComposeOpaque(const Vec4 &background, const OpaqueLayer *command
 void Bitmap::blur()
 {
     guardDisposed();
+    ensureResident(p);
     /* No CPU version of this operation. */
     cpuPromote(p);
     
@@ -4330,6 +4553,7 @@ void Bitmap::blur()
 void Bitmap::radialBlur(int angle, int divisions)
 {
     guardDisposed();
+    ensureResident(p);
     /* No CPU version of this operation. */
     cpuPromote(p);
     
@@ -4437,6 +4661,7 @@ void Bitmap::radialBlur(int angle, int divisions)
 void Bitmap::clear()
 {
     guardDisposed();
+    ensureResident(p);
     
     GUARD_MEGA;
     GUARD_ANIMATED;
@@ -4480,6 +4705,7 @@ static uint32_t &getPixelAt(SDL_Surface *surf, SDL_PixelFormat *form, int x, int
 Color Bitmap::getPixel(int x, int y) const
 {
     guardDisposed();
+    ensureResident(p);
     
     GUARD_MEGA;
     GUARD_ANIMATED;
@@ -4596,6 +4822,7 @@ Color Bitmap::getPixel(int x, int y) const
 void Bitmap::setPixel(int x, int y, const Color &color)
 {
     guardDisposed();
+    ensureResident(p);
     
     GUARD_MEGA;
     GUARD_ANIMATED;
@@ -4663,6 +4890,7 @@ bool Bitmap::getRaw(void *output, int output_size)
     if (output_size != width()*height()*4) return false;
     
     guardDisposed();
+    ensureResident(p);
     if (p->cpu)
     {
         for (int y = 0; y < p->cpu->h; ++y)
@@ -4719,6 +4947,7 @@ bool Bitmap::getRaw(void *output, int output_size)
 void Bitmap::replaceRaw(void *pixel_data, int size)
 {
     guardDisposed();
+    ensureResident(p);
     /* No CPU version of this operation. */
     cpuPromote(p);
     
@@ -4753,6 +4982,7 @@ void Bitmap::replaceRaw(void *pixel_data, int size)
 void Bitmap::saveToFile(const char *filename)
 {
     guardDisposed();
+    ensureResident(p);
     /* No CPU version of this operation. */
     cpuPromote(p);
     
@@ -4818,6 +5048,7 @@ void Bitmap::saveToFile(const char *filename)
 void Bitmap::hueChange(int hue)
 {
     guardDisposed();
+    ensureResident(p);
     /* No CPU version of this operation. */
     cpuPromote(p);
     
@@ -5194,6 +5425,7 @@ void Bitmap::drawText(const IntRect &rect, const char *str, int align)
     FrameProfile::Scope profile(FrameProfile::TextPrep);
     TextTiming timing;
     guardDisposed();
+    ensureResident(p);
 
     vitaDiagLog("TEXTFLOW", "draw_text_begin rect=%d,%d %dx%d align=%d bytes=%lu outline=%d",
                 rect.x, rect.y, rect.w, rect.h, align,
@@ -5696,6 +5928,7 @@ void Bitmap::setInitFont(Font *value)
 
 TEXFBO &Bitmap::getGLTypesForSampling() const
 {
+    ensureResident(p);
     clearRead(p);
     if (p->gl.fmt16 && !p->animation.enabled && !p->imageCrop.active() && !p->selfHires)
         return p->gl;
@@ -5879,6 +6112,7 @@ int Bitmap::currentFrameI() const
 int Bitmap::addFrame(Bitmap &source, int position)
 {
     guardDisposed();
+    ensureResident(p);
     /* No CPU version of this operation. */
     cpuPromote(p);
     source.guardDisposed();
@@ -6089,6 +6323,7 @@ bool Bitmap::getLooping() const
 void Bitmap::kglInvert()
 {
     guardDisposed();
+    ensureResident(p);
     /* No CPU version of this operation. */
     cpuPromote(p);
     GUARD_ANIMATED;
@@ -6140,6 +6375,7 @@ void Bitmap::kglInvert()
 void Bitmap::kglCompressAlpha()
 {
     guardDisposed();
+    ensureResident(p);
     /* No CPU version of this operation. */
     cpuPromote(p);
     GUARD_ANIMATED;
@@ -6193,6 +6429,7 @@ void Bitmap::kglCompressAlpha()
 int Bitmap::kglShadowShaderH(int x1, int x2, int y, bool soft)
 {
     guardDisposed();
+    ensureResident(p);
     /* No CPU version of this operation. */
     cpuPromote(p);
     GUARD_ANIMATED;
@@ -6314,6 +6551,7 @@ int Bitmap::kglShadowShaderH(int x1, int x2, int y, bool soft)
 int Bitmap::kglShadowShaderV(int y1, int y2, int x, bool wall, bool soft)
 {
     guardDisposed();
+    ensureResident(p);
     /* No CPU version of this operation. */
     cpuPromote(p);
     GUARD_ANIMATED;
@@ -6559,6 +6797,9 @@ void Bitmap::taintArea(const IntRect &rect)
  * prefetcher's decoded files (speed only). Uses no graphics memory. */
 void Bitmap::releaseRecreatableMemory()
 {
+#ifdef __vita__
+    Park::parkIdle(0, SIZE_MAX, 2, 2);
+#endif
     textCacheClear();
     dropAllReadbacks();
     releaseReusedImages();
@@ -6605,6 +6846,14 @@ void Bitmap::frameTick()
     ++cpuFrame;
     if (!(cpuFrame & 7))
         trimReusedForKernel();
+#ifdef __vita__
+    if ((cpuFrame & 15) == 8)
+    {
+        const size_t freeNow = vitaGraphicsFreeBytes();
+        if (freeNow < Park::lowFree)
+            Park::parkIdle(freeNow, Park::targetFree, Park::idleFrames, Park::idleShownFrames);
+    }
+#endif
     const bool heapHigh = cpuHeapBytes > 12u * 1024 * 1024;
     const bool totalHigh = cpuBitmapBytes > 24u * 1024 * 1024;
     if (!heapHigh && !totalHigh)

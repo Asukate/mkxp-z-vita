@@ -836,7 +836,7 @@ size_t vitaTex16Stats(char *out, size_t capacity);
 RB_METHOD(mkxpVitaTex16Stats) {
     RB_UNUSED_PARAM;
     rb_check_arity(argc, 0, 0);
-    char text[512];
+    char text[1024];
     const size_t size = vitaTex16Stats(text, sizeof(text));
     return rb_utf8_str_new(text, size);
 }
