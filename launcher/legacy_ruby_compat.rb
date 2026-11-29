@@ -889,6 +889,10 @@ module HardRPGLegacySyntax
       index = number.to_i - 1
       line = lines[index]
       next unless line
+      if trailing_comma_closer?(line, text)
+        changed = true if drop_trailing_comma(lines, index)
+        next
+      end
       fixed = repair_line(line, text)
       next if fixed.nil? || fixed == line
       lines[index] = fixed
@@ -933,6 +937,55 @@ module HardRPGLegacySyntax
     fixed = source.dup
     commas.reverse_each { |index| fixed[index] = ' =>' }
     fixed
+  end
+
+  # Ruby 1.9 accepted a comma after a command's last argument (an empty
+  # block-argument slot): `return "Picture",` followed by `end` returned
+  # "Picture". Ruby 3.1 reads on past the comma and reports the keyword that
+  # closes the block. The Last Sovereign's Battle Bust Config (issue 39).
+  CLOSERS = %w[end else elsif when rescue ensure].freeze
+
+  def self.trailing_comma_closer?(line, text)
+    word = text[/unexpected [`'](\w+)'/, 1]
+    CLOSERS.include?(word) && line =~ /\A\s*#{word}\b/
+  end
+
+  # Removes the comma ending the code line before lines[index]; false when
+  # that line does not end with one outside a string or comment.
+  def self.drop_trailing_comma(lines, index)
+    prev = index - 1
+    prev -= 1 while prev >= 0 && lines[prev] =~ /\A\s*(#.*)?\z/
+    return false if prev < 0
+    line = lines[prev]
+    code = code_end(line)
+    return false unless code && line[code] == ','
+    lines[prev] = line[0...code] + line[(code + 1)..]
+    true
+  end
+
+  # Index of the last code character on a line (before a comment), or nil
+  # when the line ends inside a string.
+  def self.code_end(line)
+    quote = nil
+    last = nil
+    index = 0
+    while index < line.length
+      char = line[index]
+      if quote
+        if char == '\\' then index += 1
+        elsif char == quote then quote = nil
+        end
+        last = index
+      elsif char == '#' then break
+      elsif char == '"' || char == "'"
+        quote = char
+        last = index
+      elsif char !~ /\s/
+        last = index
+      end
+      index += 1
+    end
+    quote ? nil : last
   end
 
   def self.repair_line(line, text)

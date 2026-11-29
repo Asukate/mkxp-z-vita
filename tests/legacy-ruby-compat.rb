@@ -471,6 +471,27 @@ check('errinfo on invalid UTF-8', nil, HardRPGLegacyErrinfo.rewrite("# caf\xE9 $
 # Ruby 1.8 / 1.9 top-level TRUE, FALSE and NIL constants.
 raise 'TRUE/FALSE/NIL constants missing' unless TRUE == true && FALSE == false && NIL.nil?
 
+# Ruby 1.9 trailing comma after a command's last argument (The Last
+# Sovereign {0212}, issue 39): `return "X",` before `end` returned "X".
+busts = repair_and_eval('{0212}', <<~'RUBY')
+  pick = ->(name) {
+    if ["Support Allies", "Support Servants"].include?(name)
+      return "SimonGreenHealHealing", # keep "comments, too",
+
+    end
+    nil
+  }
+  config = {
+    "Sho" => "ShoWand",
+    "Attack" => "VariaStab",
+  }
+  [pick.("Support Allies"), pick.("Attack"), config.size]
+RUBY
+check('trailing comma return', ["SimonGreenHealHealing", nil, 2], busts)
+check('trailing comma in string untouched', nil, HardRPGLegacySyntax.repair(
+  "if x\n  y = 'a,\nend\n", "T:3: syntax error, unexpected `end'"))
+check('code end skips comment', 8, HardRPGLegacySyntax.code_end('return a, # b,'))
+
 # A section that fails for another reason gets no rewrite.
 check('unrelated error', nil, HardRPGLegacySyntax.repair("x = (\n", "{0001}:1: syntax error, unexpected end-of-input"))
 puts 'legacy Ruby compatibility checks passed'
