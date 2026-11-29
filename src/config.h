@@ -85,6 +85,9 @@ struct Config {
     bool vitaKeepAwake;
     /* Vita: keep pad presses that happen between two slow frames (on). */
     bool vitaPadHistory;
+    /* Vita: main memory in MiB left out of the graphics pool (system, thread
+     * stacks, kernel pixel blocks). Lower gives games more graphics memory. */
+    int vitaMainReserveMB;
     /* Vita benchmark packages: the pad comes from System.vita_pad_script. */
     bool vitaPadTest;
     bool enableBlitting;

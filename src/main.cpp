@@ -832,8 +832,9 @@ static SDL_GLContext initGL(SDL_Window *win, Config &conf,
     vglSetRamPoolDeferral(40 * 1024 * 1024);
     /* Reserve 12 MiB of contiguous pages for video and system use. The
      * remaining pages can back graphics when the RAM and VRAM pools fill. */
+    vitaDiagLog("GL", "vgl_main_reserve_mb=%d", conf.vitaMainReserveMB);
     vglInitWithCustomThreshold(0, 960, 544,
-                               76 * 1024 * 1024, 0, 12 * 1024 * 1024,
+                               conf.vitaMainReserveMB * 1024 * 1024, 0, 12 * 1024 * 1024,
                                0x8C6000, 0);
     vitaDiagLog("GL", "vgl_preinit_done");
     vitaDiagLog("BOOTPERF", "vgl_preinit_done");

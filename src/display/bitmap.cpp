@@ -81,6 +81,9 @@ extern unsigned long long vgl_upload_barrier_us;
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#ifdef __vita__
+#include <malloc.h>
+#endif
 
 extern "C" {
 #include "libnsgif/libnsgif.h"
@@ -2140,7 +2143,7 @@ struct Stats
     uint64_t parkedBytes = 0, restoredBytes = 0;
     double restoreMs = 0, maxRestoreMs = 0;
     /* Compressed copies kept, refused (poor ratio or budget), and used. */
-    unsigned copies = 0, copyRefused = 0, copyRestores = 0;
+    unsigned copies = 0, copyRefused = 0, copyRestores = 0, copyRaw = 0;
     uint64_t copyRawBytes = 0, copyPackedBytes = 0;
     double copyMs = 0, maxCopyMs = 0, fileRestoreMs = 0, maxFileRestoreMs = 0;
 };
@@ -2168,8 +2171,52 @@ static bool parkable(const BitmapPrivate *p)
 
 /* At most this much RAM for compressed copies; a copy may be at most
  * 1/copyRatio of the image (part sheets are mostly transparent). */
-constexpr size_t copyBudget = 20u << 20;
+constexpr size_t copyBudget = 24u << 20;
 constexpr size_t copyRatio = 3;
+/* Images that do not compress (tilesets, opaque sheets) are kept as they
+ * are, within the same budget, while the C heap keeps this much free. */
+constexpr size_t rawHeapFloor = 24u << 20;
+
+static size_t heapFree()
+{
+    const struct mallinfo mi = mallinfo();
+    return size_t(mi.fordblks);
+}
+
+/* p->parkCopy as literal runs: the w x h words with a header per 32768. */
+static bool keepRaw(BitmapPrivate *p, const uint16_t *tex, size_t pitch)
+{
+    const int w = p->gl.width, h = p->gl.height;
+    const size_t pixels = size_t(w) * h;
+    const size_t words = pixels + (pixels + 0x7fff) / 0x8000;
+    if (parkCopyBytes + words * 2 > copyBudget || heapFree() < rawHeapFloor + words * 2)
+        return false;
+    std::vector<uint16_t> &out = p->parkCopy;
+    try { out.resize(words); }
+    catch (const std::bad_alloc &) { std::vector<uint16_t>().swap(out); return false; }
+    uint16_t *o = out.data();
+    size_t left = 0; /* words left in the open literal run */
+    for (int y = 0; y < h; ++y)
+    {
+        const uint16_t *row = tex + pitch * y;
+        int x = 0;
+        while (x < w)
+        {
+            if (!left)
+            {
+                const size_t done = size_t(y) * w + x;
+                left = std::min(pixels - done, size_t(0x8000));
+                *o++ = uint16_t(left - 1);
+            }
+            const size_t n = std::min(left, size_t(w - x));
+            memcpy(o, row + x, n * 2);
+            o += n;
+            x += int(n);
+            left -= n;
+        }
+    }
+    return o == out.data() + out.size();
+}
 
 /* Run-length codes the w x h 16-bit texture of p (rows padded to 8 pixels)
  * into p->parkCopy. Word h: bit 15 set = (h & 0x7fff) + 1 copies of the
@@ -2239,15 +2286,24 @@ static void keepCopy(BitmapPrivate *p)
     }
     if (ok)
         flushRun();
-    const double ms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
-    stats.copyMs += ms;
-    stats.maxCopyMs = std::max(stats.maxCopyMs, ms);
+    bool raw = false;
     if (!ok || out.size() > limit)
     {
         std::vector<uint16_t>().swap(out);
+        raw = keepRaw(p, tex, pitch);
+        if (!raw)
+            std::vector<uint16_t>().swap(out);
+    }
+    const double ms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+    stats.copyMs += ms;
+    stats.maxCopyMs = std::max(stats.maxCopyMs, ms);
+    if (out.empty())
+    {
         ++stats.copyRefused;
         return;
     }
+    if (raw)
+        ++stats.copyRaw;
     out.shrink_to_fit();
     parkCopyBytes += out.size() * 2;
     ++stats.copies;
@@ -2427,11 +2483,11 @@ size_t vitaParkStats(char *out, size_t capacity)
     const int n = snprintf(out, capacity,
         "parked_now=%u parked_now_bytes=%u parked=%u parked_bytes=%llu restored=%u restored_bytes=%llu "
         "failed=%u restore_ms=%.1f max_restore_ms=%.1f copies=%u copy_refused=%u copy_restores=%u "
-        "copy_raw=%llu copy_packed=%llu copy_now=%u copy_ms=%.1f max_copy_ms=%.1f file_restore_ms=%.1f "
+        "copy_kept_raw=%u copy_raw=%llu copy_packed=%llu copy_now=%u copy_ms=%.1f max_copy_ms=%.1f file_restore_ms=%.1f "
         "max_file_restore_ms=%.1f",
         parkedCount, unsigned(parkedBytes), t.parked, (unsigned long long)t.parkedBytes, t.restored,
         (unsigned long long)t.restoredBytes, t.failed, t.restoreMs, t.maxRestoreMs, t.copies, t.copyRefused,
-        t.copyRestores, (unsigned long long)t.copyRawBytes, (unsigned long long)t.copyPackedBytes,
+        t.copyRestores, t.copyRaw, (unsigned long long)t.copyRawBytes, (unsigned long long)t.copyPackedBytes,
         unsigned(parkCopyBytes), t.copyMs, t.maxCopyMs, t.fileRestoreMs, t.maxFileRestoreMs);
     return n > 0 ? std::min(size_t(n), capacity - 1) : 0;
 }

@@ -178,6 +178,7 @@ void Config::read(int argc, char *argv[]) {
         {"subImageFix", false},
         {"vitaKeepAwake", false},
         {"vitaPadHistory", true},
+        {"vitaMainReserveMB", 76},
         {"vitaPadTest", false},
 #ifdef __WIN32__
         {"enableBlitting", false},
@@ -439,6 +440,9 @@ try { exp } catch (...) {}
     SET_OPT(subImageFix, boolean);
     SET_OPT(vitaKeepAwake, boolean);
     SET_OPT(vitaPadHistory, boolean);
+    SET_OPT(vitaMainReserveMB, integer);
+    if (vitaMainReserveMB < 48 || vitaMainReserveMB > 128)
+        vitaMainReserveMB = 76;
     SET_OPT(vitaPadTest, boolean);
     SET_OPT(enableBlitting, boolean);
     SET_OPT_CUSTOMKEY(integerScaling.active, integerScalingActive, boolean);
