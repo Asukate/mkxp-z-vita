@@ -207,6 +207,8 @@ static std::list<BitmapPrivate *> allBitmapList;
 static void ensureResident(BitmapPrivate *p);
 static size_t parkedBytes = 0;
 static unsigned parkedCount = 0;
+/* RAM held by the compressed copies of parked images. */
+static size_t parkCopyBytes = 0;
 
 /* Dithered 16-bit file images (Vita).
  *
@@ -452,6 +454,10 @@ struct BitmapPrivate
      * the last use (cpuFrame). */
     bool parked = false;
     unsigned useFrame = 0;
+    /* While parked: the texture's 16-bit pixels run-length coded (see
+     * Park::keepCopy), so the restore needs no file read or decode. Empty
+     * when the image did not compress well or the copy budget was full. */
+    std::vector<uint16_t> parkCopy;
     /* Ever sampled for drawing (sprites, planes, windows): such images are
      * parked only after a much longer idle time, since bringing one back
      * shows as a hitch when it comes on screen. */
@@ -498,6 +504,7 @@ struct BitmapPrivate
             parkedBytes -= size_t(gl.width) * gl.height * 2;
             --parkedCount;
         }
+        parkCopyBytes -= parkCopy.size() * 2;
         prepareCon.disconnect();
         if (windowTex != TEX::ID(0))
             TEX::del(windowTex);
@@ -2132,6 +2139,10 @@ struct Stats
     unsigned parked = 0, restored = 0, failed = 0;
     uint64_t parkedBytes = 0, restoredBytes = 0;
     double restoreMs = 0, maxRestoreMs = 0;
+    /* Compressed copies kept, refused (poor ratio or budget), and used. */
+    unsigned copies = 0, copyRefused = 0, copyRestores = 0;
+    uint64_t copyRawBytes = 0, copyPackedBytes = 0;
+    double copyMs = 0, maxCopyMs = 0, fileRestoreMs = 0, maxFileRestoreMs = 0;
 };
 static Stats stats;
 static unsigned logged = 0;
@@ -2155,9 +2166,129 @@ static bool parkable(const BitmapPrivate *p)
            p->fileSize >= 0 && p->contentVersion == p->fileVersion;
 }
 
+/* At most this much RAM for compressed copies; a copy may be at most
+ * 1/copyRatio of the image (part sheets are mostly transparent). */
+constexpr size_t copyBudget = 20u << 20;
+constexpr size_t copyRatio = 3;
+
+/* Run-length codes the w x h 16-bit texture of p (rows padded to 8 pixels)
+ * into p->parkCopy. Word h: bit 15 set = (h & 0x7fff) + 1 copies of the
+ * next word; clear = the next h + 1 words as they are. Gives up when the
+ * code grows past the ratio limit or the budget. */
+static void keepCopy(BitmapPrivate *p)
+{
+    const int w = p->gl.width, h = p->gl.height;
+    const size_t pixels = size_t(w) * h;
+    const size_t limit = std::min(pixels / copyRatio, (copyBudget - std::min(copyBudget, parkCopyBytes)) / 2);
+    const uint16_t *tex = static_cast<const uint16_t *>(vglGetTexDataPointerByID(p->gl.tex.gl));
+    if (!tex || limit < 64)
+    {
+        ++stats.copyRefused;
+        return;
+    }
+    const Uint64 t0 = SDL_GetPerformanceCounter();
+    const size_t pitch = size_t((w + 7) & ~7);
+    std::vector<uint16_t> row(w);
+    std::vector<uint16_t> &out = p->parkCopy;
+    out.clear();
+    out.reserve(std::min(limit, size_t(4096)));
+    size_t litAt = SIZE_MAX; /* index of the open literal header */
+    uint16_t prev = 0;
+    size_t runLen = 0;
+    bool ok = true;
+    auto flushRun = [&]()
+    {
+        while (runLen)
+        {
+            if (runLen == 1)
+            {
+                if (litAt == SIZE_MAX || out[litAt] == 0x7fff)
+                {
+                    litAt = out.size();
+                    out.push_back(0xffff); /* count 0 after the increment below */
+                }
+                ++out[litAt];
+                out.push_back(prev);
+                runLen = 0;
+                break;
+            }
+            const size_t n = std::min(runLen, size_t(0x8000));
+            out.push_back(uint16_t(0x8000 | (n - 1)));
+            out.push_back(prev);
+            litAt = SIZE_MAX;
+            runLen -= n;
+        }
+    };
+    for (int y = 0; y < h && ok; ++y)
+    {
+        memcpy(row.data(), tex + pitch * y, size_t(w) * 2);
+        for (int x = 0; x < w; ++x)
+        {
+            const uint16_t v = row[x];
+            if (runLen && v == prev)
+            {
+                ++runLen;
+                continue;
+            }
+            flushRun();
+            prev = v;
+            runLen = 1;
+        }
+        if (out.size() > limit)
+            ok = false;
+    }
+    if (ok)
+        flushRun();
+    const double ms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+    stats.copyMs += ms;
+    stats.maxCopyMs = std::max(stats.maxCopyMs, ms);
+    if (!ok || out.size() > limit)
+    {
+        std::vector<uint16_t>().swap(out);
+        ++stats.copyRefused;
+        return;
+    }
+    out.shrink_to_fit();
+    parkCopyBytes += out.size() * 2;
+    ++stats.copies;
+    stats.copyRawBytes += pixels * 2;
+    stats.copyPackedBytes += out.size() * 2;
+}
+
+/* Decodes p->parkCopy into dst (w * h words, no padding). */
+static bool expandCopy(const BitmapPrivate *p, uint16_t *dst)
+{
+    const size_t want = size_t(p->gl.width) * p->gl.height;
+    const uint16_t *in = p->parkCopy.data(), *end = in + p->parkCopy.size();
+    size_t at = 0;
+    while (in < end)
+    {
+        const uint16_t head = *in++;
+        const size_t n = size_t(head & 0x7fff) + 1;
+        if (at + n > want)
+            return false;
+        if (head & 0x8000)
+        {
+            if (in >= end)
+                return false;
+            std::fill(dst + at, dst + at + n, *in++);
+        }
+        else
+        {
+            if (size_t(end - in) < n)
+                return false;
+            memcpy(dst + at, in, n * 2);
+            in += n;
+        }
+        at += n;
+    }
+    return at == want;
+}
+
 static size_t park(BitmapPrivate *p)
 {
     const size_t bytes = size_t(p->gl.width) * p->gl.height * 2;
+    keepCopy(p);
     p->dropReadback();
     TEXFBO old = p->gl;
     shState->texPool().releaseUncached(old);
@@ -2200,7 +2331,7 @@ static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned m
         parked += park(p);
         ++n;
     }
-    if (n && logged < 64)
+    if (n && logged < 16)
     {
         ++logged;
         fprintf(stderr, "[park] %u images, %u KiB (free was %u KiB, idle >= %u frames); %u parked now\n",
@@ -2222,6 +2353,36 @@ static void ensureResident(BitmapPrivate *p)
     const Uint64 t0 = SDL_GetPerformanceCounter();
     const int w = p->gl.width, h = p->gl.height;
     const uint8_t fmt = p->gl.fmt16;
+    if (!p->parkCopy.empty())
+    {
+        std::vector<uint16_t> words;
+        try { words.resize(size_t(w) * h); }
+        catch (const std::bad_alloc &)
+        {
+            throw Exception(Exception::MKXPError, "Out of memory restoring a %dx%d image", w, h);
+        }
+        if (Park::expandCopy(p, words.data()))
+        {
+            TEXFBO tex = shState->texPool().requestImage16(w, h, words.data(), fmt);
+            tex.selfHires = p->gl.selfHires;
+            p->gl = tex;
+            p->parked = false;
+            parkedBytes -= size_t(w) * h * 2;
+            --parkedCount;
+            parkCopyBytes -= p->parkCopy.size() * 2;
+            std::vector<uint16_t>().swap(p->parkCopy);
+            const double ms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+            ++Park::stats.restored;
+            ++Park::stats.copyRestores;
+            Park::stats.restoredBytes += size_t(w) * h * 2;
+            Park::stats.restoreMs += ms;
+            Park::stats.maxRestoreMs = std::max(Park::stats.maxRestoreMs, ms);
+            return;
+        }
+        /* A damaged copy: read the file instead. */
+        parkCopyBytes -= p->parkCopy.size() * 2;
+        std::vector<uint16_t>().swap(p->parkCopy);
+    }
     std::vector<uint8_t> pixels;
     try { pixels.resize(size_t(w) * h * 4); }
     catch (const std::bad_alloc &)
@@ -2249,7 +2410,10 @@ static void ensureResident(BitmapPrivate *p)
     Park::stats.restoredBytes += size_t(w) * h * 2;
     Park::stats.restoreMs += ms;
     Park::stats.maxRestoreMs = std::max(Park::stats.maxRestoreMs, ms);
-    if (Park::logged < 64)
+    Park::stats.fileRestoreMs += ms;
+    Park::stats.maxFileRestoreMs = std::max(Park::stats.maxFileRestoreMs, ms);
+    /* Writing to the card costs tens of ms: only the slow ones, and few. */
+    if (Park::logged < 16 && ms >= 100)
     {
         ++Park::logged;
         fprintf(stderr, "[park] restored %dx%d in %.1f ms %.120s\n", w, h, ms, p->fileKey.c_str());
@@ -2262,9 +2426,13 @@ size_t vitaParkStats(char *out, size_t capacity)
     const Park::Stats &t = Park::stats;
     const int n = snprintf(out, capacity,
         "parked_now=%u parked_now_bytes=%u parked=%u parked_bytes=%llu restored=%u restored_bytes=%llu "
-        "failed=%u restore_ms=%.1f max_restore_ms=%.1f",
+        "failed=%u restore_ms=%.1f max_restore_ms=%.1f copies=%u copy_refused=%u copy_restores=%u "
+        "copy_raw=%llu copy_packed=%llu copy_now=%u copy_ms=%.1f max_copy_ms=%.1f file_restore_ms=%.1f "
+        "max_file_restore_ms=%.1f",
         parkedCount, unsigned(parkedBytes), t.parked, (unsigned long long)t.parkedBytes, t.restored,
-        (unsigned long long)t.restoredBytes, t.failed, t.restoreMs, t.maxRestoreMs);
+        (unsigned long long)t.restoredBytes, t.failed, t.restoreMs, t.maxRestoreMs, t.copies, t.copyRefused,
+        t.copyRestores, (unsigned long long)t.copyRawBytes, (unsigned long long)t.copyPackedBytes,
+        unsigned(parkCopyBytes), t.copyMs, t.maxCopyMs, t.fileRestoreMs, t.maxFileRestoreMs);
     return n > 0 ? std::min(size_t(n), capacity - 1) : 0;
 }
 
