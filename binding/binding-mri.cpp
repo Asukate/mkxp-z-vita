@@ -2137,6 +2137,109 @@ static bool repairLegacySyntax(VALUE &string) {
 }
 
 
+/* Code a section builds as text and evaluates later never reaches the section
+ * repair: Modern Algebra's Advanced Text System (Desecration of Wings, issue
+ * 38) defines methods with eval("def x= (*args); ... set_sound_effect
+ * (*args); end") and evals heredocs, and event Script commands are evaluated
+ * the same way. In RGSS1/2 games eval, instance_eval, class_eval and
+ * module_eval called with a String are retried with the legacy repair after a
+ * SyntaxError, before any of that code has run. The original method is
+ * called from C, so the code still sees the caller's self, locals and class. */
+static ID legacyEvalIds[4];
+
+struct LegacyEvalCall {
+    VALUE self;
+    ID id;
+    int argc;
+    const VALUE *argv;
+};
+
+static VALUE legacyEvalCall(VALUE arg) {
+    LegacyEvalCall *call = reinterpret_cast<LegacyEvalCall *>(arg);
+    return rb_funcallv(call->self, call->id, call->argc, call->argv);
+}
+
+static VALUE legacyEvalRepairHelper(VALUE arg) {
+    VALUE *args = reinterpret_cast<VALUE *>(arg);
+    VALUE message = rb_funcall(args[1], rb_intern("message"), 0);
+    VALUE repairer = rb_const_get(rb_cObject, rb_intern("HardRPGLegacySyntax"));
+    return rb_funcall(repairer, rb_intern("repair"), 3, args[0], message, Qtrue);
+}
+
+static VALUE legacyEvalWithRepair(int which, int argc, VALUE *argv, VALUE self) {
+    ID id = legacyEvalIds[which];
+    if (rb_block_given_p() || argc < 1 || !RB_TYPE_P(argv[0], RUBY_T_STRING))
+        return rb_funcall_passing_block(self, id, argc, argv);
+    std::vector<VALUE> args(argv, argv + argc);
+    LegacyEvalCall call = {self, id, argc, args.data()};
+    int state = 0;
+    VALUE result = rb_protect(legacyEvalCall, (VALUE)&call, &state);
+    for (int repairs = 0; state && repairs < 16; ++repairs) {
+        VALUE exc = rb_errinfo();
+        if (!rb_obj_is_kind_of(exc, rb_eSyntaxError))
+            break;
+        VALUE repairArgs[] = {args[0], exc};
+        int repairState = 0;
+        VALUE repaired = rb_protect(legacyEvalRepairHelper, (VALUE)repairArgs, &repairState);
+        if (repairState || !RB_TYPE_P(repaired, RUBY_T_STRING)) {
+            rb_set_errinfo(exc);
+            break;
+        }
+        rb_set_errinfo(Qnil);
+        args[0] = repaired;
+        state = 0;
+        result = rb_protect(legacyEvalCall, (VALUE)&call, &state);
+    }
+    if (state)
+        rb_jump_tag(state);
+    return result;
+}
+
+static VALUE legacyKernelEval(int argc, VALUE *argv, VALUE self) {
+    return legacyEvalWithRepair(0, argc, argv, self);
+}
+static VALUE legacyInstanceEval(int argc, VALUE *argv, VALUE self) {
+    return legacyEvalWithRepair(1, argc, argv, self);
+}
+static VALUE legacyClassEval(int argc, VALUE *argv, VALUE self) {
+    return legacyEvalWithRepair(2, argc, argv, self);
+}
+static VALUE legacyModuleEval(int argc, VALUE *argv, VALUE self) {
+    return legacyEvalWithRepair(3, argc, argv, self);
+}
+
+/* Ruby 1.8 answered Class.constants (no arguments) as Module.constants: the
+ * constants visible where it is called. Since 1.9 it lists Class's own.
+ * The Advanced Text System creates Game_ATS's accessors with
+ * `for name in self.class.constants` inside `class Game_ATS`, and the game
+ * stopped with NoMethodError for max_lines= (issue 38). Calling
+ * Module.constants from C keeps the caller's lexical scope. */
+static VALUE legacyClassConstants(int argc, VALUE *argv, VALUE self) {
+    if (argc == 0 && self == rb_cClass)
+        return rb_funcall(rb_cModule, rb_intern("constants"), 0);
+    return rb_funcallv(self, rb_intern("__hardrpg_constants"), argc, argv);
+}
+
+static void installLegacyRuby18Hooks() {
+    if (rgssVer > 2 || !rb_const_defined(rb_cObject, rb_intern("HardRPGLegacySyntax")))
+        return;
+    legacyEvalIds[0] = rb_intern("__hardrpg_eval");
+    legacyEvalIds[1] = rb_intern("__hardrpg_instance_eval");
+    legacyEvalIds[2] = rb_intern("__hardrpg_class_eval");
+    legacyEvalIds[3] = rb_intern("__hardrpg_module_eval");
+    rb_define_alias(rb_mKernel, "__hardrpg_eval", "eval");
+    rb_define_alias(rb_cBasicObject, "__hardrpg_instance_eval", "instance_eval");
+    rb_define_alias(rb_cModule, "__hardrpg_class_eval", "class_eval");
+    rb_define_alias(rb_cModule, "__hardrpg_module_eval", "module_eval");
+    rb_define_global_function("eval", RUBY_METHOD_FUNC(legacyKernelEval), -1);
+    rb_define_method(rb_cBasicObject, "instance_eval", RUBY_METHOD_FUNC(legacyInstanceEval), -1);
+    rb_define_method(rb_cModule, "class_eval", RUBY_METHOD_FUNC(legacyClassEval), -1);
+    rb_define_method(rb_cModule, "module_eval", RUBY_METHOD_FUNC(legacyModuleEval), -1);
+    VALUE classMeta = rb_singleton_class(rb_cClass);
+    rb_define_alias(classMeta, "__hardrpg_constants", "constants");
+    rb_define_method(classMeta, "constants", RUBY_METHOD_FUNC(legacyClassConstants), -1);
+}
+
 static VALUE legacyRegexpPrepareHelper(VALUE string) {
     VALUE converter = rb_const_get(rb_cObject, rb_intern("HardRPGLegacyRegexp"));
     return rb_funcall(converter, rb_intern("prepare"), 1, string);
@@ -2307,6 +2410,8 @@ static void runRMXPScripts(BacktraceData &btData) {
     VALUE exc = rb_gv_get("$!");
     if (exc != Qnil)
         return;
+
+    installLegacyRuby18Hooks();
     
 #ifdef __vita__
     ScriptCache::load(mkxp_fs::getCurrentDirectory() + "|" + scriptPack);

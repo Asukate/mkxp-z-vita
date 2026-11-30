@@ -408,6 +408,43 @@ check('grouping untouched', 'x = foo (a), b', HardRPGLegacySyntax.join_spaced_ca
 check('quoted paren', 'foo("(", 2)', HardRPGLegacySyntax.join_spaced_call('foo ("(", 2)'))
 check('keyword untouched', 'if (a, b)', HardRPGLegacySyntax.join_spaced_call('if (a, b)'))
 
+# Modern Algebra's Advanced Text System (Desecration of Wings, issue 38):
+# splat, block and ternary forms of the spaced call, in a `case` with an `else`.
+ats = repair_and_eval('Section092', <<~'RUBY')
+  class ATSHost
+    def base(*args) args end
+    def plain(x) "<#{x}>" end
+    def run(text, *args)
+      list = base (*args)
+      stripped = text.gsub (/\n/) { "" }
+      shown = text.empty? ? plain (text) : text
+      kind = case args.size
+             when 0 then :none
+             else plain (args.size)
+             end
+      [list, stripped, shown, kind, [plain ("a"), plain (1)]]
+    end
+  end
+  ATSHost.new.run("a\nb", 1, 2)
+RUBY
+check('spaced splat/block/ternary calls', [[1, 2], 'ab', "a\nb", '<2>', ['<a>', '<1>']], ats)
+check('quoted spaced call untouched', 'x = "foo (*a)" + y(*b)',
+      HardRPGLegacySyntax.join_spaced_call('x = "foo (*a)" + y (*b)'))
+check('comment untouched', 'z(*a) # see foo (b)', HardRPGLegacySyntax.join_spaced_call('z (*a) # see foo (b)'))
+check('symbol untouched', 'h = { :key (1) }', HardRPGLegacySyntax.join_spaced_call('h = { :key (1) }'))
+check('nested comma joined', '[a.to_i(16), b]', HardRPGLegacySyntax.join_spaced_call('[a.to_i (16), b]'))
+check('eval error leaves the section alone', nil, HardRPGLegacySyntax.repair(
+  "x = foo (*a)\n", "(eval):1: syntax error, unexpected ')', expecting '='"))
+
+# The same Advanced Text System builds its sound setters as eval strings;
+# the engine retries a failing eval string with eval_code set.
+setter = "def letter_se= (*args); @letter_se = set_sound_effect (*args); end"
+check('eval string repaired', 'def letter_se= (*args); @letter_se = set_sound_effect(*args); end',
+      HardRPGLegacySyntax.repair(setter, "(eval):1: syntax error, unexpected ')', expecting '='", true))
+attr_code = "  def x= (*args)\n    old_val = self.x\n    super (*args)\n  end\n"
+check('eval heredoc repaired', "  def x= (*args)\n    old_val = self.x\n    super(*args)\n  end\n",
+      HardRPGLegacySyntax.repair(attr_code, "(eval):3: syntax error, unexpected ')', expecting '='", true))
+
 # Ruby 1.8 `when x:` clauses.
 kinds = repair_and_eval('Section010', <<~RUBY)
   [1, 2, 3].map do |n|
@@ -456,6 +493,9 @@ check('spaced call after syntax repair', [true, 100], fits)
   "p (1 + 2).to_s" => "p(1 + 2).to_s",
   "y = bar (x).y.z(1)" => "y = bar(x).y.z(1)",
   "x = foo (a.b)" => nil, "x = foo(a).b" => nil, "y = foo (a) + 1" => nil,
+  "p = v.is_a? (Integer) ? a..v : v" => "p = v.is_a?(Integer) ? a..v : v",
+  "if Input.trigger? (Input::C) && ok then end" => "if Input.trigger?(Input::C) && ok then end",
+  "q = m (:x) || $@" => "q = m(:x) || $@", "t = a ? (b) : c" => nil, "u = f (q) ?a : 1" => nil,
   "return (x).y" => nil, "s = \"text_size (x).width\"" => nil, "if (a).b then end" => nil,
 }.each { |source, want| check("spaced call #{source.inspect}", want, HardRPGSpacedCall.rewrite(source)) }
 scripts = [[1, 'A', '', "v = foo (a).b\n"], [2, 'B', '', "v = foo(a).b\n"]]

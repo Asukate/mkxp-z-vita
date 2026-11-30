@@ -372,11 +372,15 @@ HardRPGToplevelClassVars.apply($RGSS_SCRIPTS)
 # text with `text_size (substring).width > @max_width`, and its menu closed
 # the game with NoMethodError (width for a String). The space is removed
 # where Ruby's parser shows a call whose single argument starts with that
-# parenthesis, closed before a `.` or `[`. Sections that only parse after
-# the legacy syntax repair are rewritten there (HardRPGLegacySyntax.repair).
+# parenthesis, closed before a `.`, `[`, `&&`, `||` or a ternary `?`. Sections
+# that only parse after the legacy syntax repair are rewritten there (HardRPGLegacySyntax.repair).
 module HardRPGSpacedCall
   CALLS = %i[CALL FCALL QCALL].freeze
-  HINT = /[\w?!] +\([^()\n]*\)[.\[]/
+  # `val.is_a? (Integer) ? a : b` was is_a?(Integer) ? a : b, and
+  # `Input.trigger? (Input::C) && ok` was trigger?(Input::C) && ok (Modern
+  # Algebra's scripts, issue 38); 3.1 passes the whole condition.
+  CONDITION = /\A(?:[ \t]+\?[ \t]|[ \t]*(?:&&|\|\|))/
+  HINT = /[\w?!] +\([^()\n]*\)(?:[.\[]|[ \t]+\?[ \t]|[ \t]*(?:&&|\|\|))/
 
   def self.enabled?
     !Kernel.respond_to?(:rgss_main, true)
@@ -408,7 +412,7 @@ module HardRPGSpacedCall
       next unless space && bin[to] == '('
       close = matching(bin, to)
       next unless close && close < starts[arg.last_lineno - 1] + arg.last_column - 1
-      next unless bin[close + 1] == '.' || bin[close + 1] == '['
+      next unless bin[close + 1] == '.' || bin[close + 1] == '[' || CONDITION.match?(bin[(close + 1)..])
       cuts << [to - space[1].size, space[1].size]
     end
     return nil if cuts.empty?
@@ -870,30 +874,49 @@ module HardRPGLegacySyntax
                  rescue return then unless until when while].freeze
 
   # Returns the repaired source, or nil when nothing reported can be fixed.
-  def self.repair(source, message)
-    fixed = repair_syntax(source, message)
+  # eval_code: the source was passed to eval and friends (the engine retries
+  # those in RGSS1/2 games), whose errors are reported as "(eval):line".
+  def self.repair(source, message, eval_code = false)
+    fixed = repair_syntax(source, message, eval_code)
     return fixed unless fixed && HardRPGSpacedCall.enabled?
     HardRPGSpacedCall.rewrite(fixed) || fixed
   end
 
-  def self.repair_syntax(source, message)
+  def self.repair_syntax(source, message, eval_code = false)
     if message.include?('expecting =>')
       message.scan(/:(\d+): .*expecting =>/) do |number|
         fixed = string_pair_hash(source, number[0].to_i)
         return fixed if fixed
       end
     end
+    # Spaced calls first: until they are joined, Ruby misreads what follows
+    # them and reports errors (an `else` of a `case`, say) that are not there.
+    joined = repair_lines(source, message, eval_code) do |line, text|
+      join_spaced_call(line) if text.include?('syntax error')
+    end
+    joined || repair_lines(source, message, eval_code) do |line, text, lines, index|
+      if trailing_comma_closer?(line, text)
+        drop_trailing_comma(lines, index) ? :changed : nil
+      else
+        repair_line(line, text)
+      end
+    end
+  end
+
+  def self.repair_lines(source, message, eval_code)
     lines = source.split("\n", -1)
     changed = false
-    message.scan(/:(\d+): (.*)$/) do |number, text|
+    message.scan(/^([^\n]*?):(\d+): (.*)$/) do |file, number, text|
+      # Raised by an eval the section ran, not by the section's own text.
+      next if !eval_code && file.end_with?('(eval)')
       index = number.to_i - 1
       line = lines[index]
       next unless line
-      if trailing_comma_closer?(line, text)
-        changed = true if drop_trailing_comma(lines, index)
+      fixed = yield(line, text, lines, index)
+      if fixed == :changed
+        changed = true
         next
       end
-      fixed = repair_line(line, text)
       next if fixed.nil? || fixed == line
       lines[index] = fixed
       changed = true
@@ -1004,16 +1027,19 @@ module HardRPGLegacySyntax
     end
   end
 
-  # Ruby 1.8 read `name (a, b)` as `name(a, b)`. Join only a group holding a
-  # top-level comma: `(a, b)` is not an expression, so there is no other reading.
+  # Ruby 1.8 read `name (a, b)` as `name(a, b)`, and also `name (*args)`,
+  # `name (x) { ... }` and `cond ? name (x) : y`, which Ruby 3.1 rejects
+  # (Modern Algebra's scripts, Desecration of Wings, issue 38). This only
+  # runs on a line Ruby reported. The space is kept where it still means
+  # something: `foo (a), b` passes two arguments at statement level.
   def self.join_spaced_call(line)
     result = line.dup
     offset = 0
-    while (match = /([A-Za-z_]\w*[!?]?)([ \t]+)\(/.match(result, offset))
+    while (match = /(?<![\w@$])([A-Za-z_]\w*[!?]?)([ \t]+)\(/.match(result, offset))
       open = match.end(0) - 1
       close = matching_paren(result, open)
-      break unless close
-      if !NOT_CALLS.include?(match[1]) && top_level_comma?(result, open, close)
+      if close && !NOT_CALLS.include?(match[1]) && code_at?(result, match.begin(1)) &&
+         !symbol_at?(result, match.begin(1)) && call_group?(result, match.begin(1), open, close)
         result[match.begin(2), match[2].length] = ''
         offset = match.begin(2)
       else
@@ -1021,6 +1047,60 @@ module HardRPGLegacySyntax
       end
     end
     result
+  end
+
+  # Whether `name (...)` can only have been a call in 1.8: a comma, splat or
+  # block argument is not an expression, and a single expression means the
+  # same with or without the space unless a comma follows at statement level.
+  def self.call_group?(line, start, open, close)
+    return true if top_level_comma?(line, open, close)
+    inner = line[(open + 1)...close].lstrip
+    return false if inner.empty?
+    return true if inner.start_with?('*', '&')
+    return depth_at(line, start) > 0 if line[(close + 1)..].lstrip.start_with?(',')
+    true
+  end
+
+  def self.symbol_at?(line, index)
+    index > 0 && line[index - 1] == ':' && line[index - 2] != ':'
+  end
+
+  # Whether index is outside quotes and comments.
+  def self.code_at?(line, index)
+    quote = nil
+    i = 0
+    while i < index
+      char = line[i]
+      if quote
+        if char == '\\' then i += 1
+        elsif char == quote then quote = nil
+        end
+      elsif char == '"' || char == "'" then quote = char
+      elsif char == '#' then return false
+      end
+      i += 1
+    end
+    quote.nil?
+  end
+
+  # Open brackets before index, quoted text skipped.
+  def self.depth_at(line, index)
+    depth = 0
+    quote = nil
+    i = 0
+    while i < index
+      char = line[i]
+      if quote
+        if char == '\\' then i += 1
+        elsif char == quote then quote = nil
+        end
+      elsif char == '"' || char == "'" then quote = char
+      elsif '([{'.include?(char) then depth += 1
+      elsif ')]}'.include?(char) then depth -= 1
+      end
+      i += 1
+    end
+    depth
   end
 
   def self.matching_paren(line, open)

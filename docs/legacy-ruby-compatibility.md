@@ -11,11 +11,24 @@ DLL calls games make through `Win32API`. Game files are never edited.
   as on 1.8). Finding Paradise reads `$game_party.actors[0].id` with an empty
   starting party.
 - `name (x).width` meant `name(x).width` on 1.8 and `name((x).width)` since
-  1.9. Ruby's parser finds calls whose single argument starts with that
-  parenthesis, closed before a `.` or `[`, and the space is removed.
+  1.9. Likewise `x.is_a? (Integer) ? a : b` and `Input.trigger? (C) && ok`.
+  Ruby's parser finds calls whose single argument starts with that
+  parenthesis, closed before a `.`, `[`, `&&`, `||` or a ternary `?`, and the
+  space is removed.
 - Syntax 1.8 accepted and Ruby 3.1 rejects is repaired after the SyntaxError,
   before the section runs, keeping line numbers: `{'key', 'value'}` hashes,
-  `when x:`, spaced multi-argument calls, `else` without `rescue`.
+  `when x:`, spaced calls (`name (a, b)`, `name (*args)`, `name (x) { }`,
+  `c ? name (x) : y`), `else` without `rescue`. Spaced calls are joined
+  first, since until then Ruby misreports the code after them.
+- Code a script builds as text has the same repair: in RGSS1/2 games `eval`,
+  `instance_eval`, `class_eval` and `module_eval` called with a String are
+  retried with it after a SyntaxError (`binding/binding-mri.cpp`), keeping the
+  caller's self, locals and class. Modern Algebra's Advanced Text System
+  (Desecration of Wings, issue 38) defines methods this way.
+- `Class.constants` with no arguments lists the constants visible where it is
+  called, as `Module.constants` does (1.8 answered both the same way). The
+  Advanced Text System makes `Game_ATS`'s accessors from
+  `self.class.constants`.
 
 ## Windows calls
 
