@@ -1,12 +1,20 @@
 #pragma once
 // Update this metadata with each tagged release. UTC avoids locale ambiguity.
-#define HARDRPG_VERSION "0.6.1 Alpha"
-#define HARDRPG_VERSION_TAG "v0.6.1-alpha"
-#define HARDRPG_APP_VER "00.61"
-#define HARDRPG_RELEASE_UTC "2026-11-24"
+#define HARDRPG_VERSION "0.6.2 Alpha"
+#define HARDRPG_VERSION_TAG "v0.6.2-alpha"
+#define HARDRPG_APP_VER "00.62"
+#define HARDRPG_RELEASE_UTC "2026-11-30"
 namespace hardrpg {
 static const char *const releaseNotes[] = {
-    "0.6.1 Alpha - " HARDRPG_RELEASE_UTC,
+    "0.6.2 Alpha - " HARDRPG_RELEASE_UTC,
+    "- The Last Sovereign starts (#39)",
+    "- Desecration of Wings starts (#38)",
+    "- Exit Fate: all lava glows (#37)",
+    "- More VX / VX Ace games start",
+    "- King Exit: no memory crash at start",
+    "- Launcher holds 60 fps",
+    "",
+    "0.6.1 Alpha - 2026-11-24",
     "- Steam achievements in RPG Maker games",
     "- Cat in the Box at 51-60 fps (#35)",
     "- Two start errors fixed (#32 #33)",

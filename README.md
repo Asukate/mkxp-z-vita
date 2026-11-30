@@ -203,17 +203,16 @@ A font included in the game's own `Fonts` folder always comes first.
 > HardRPG is in alpha. Many games play well, some have problems, and a few do
 > not start. Check the [compatibility list](docs/COMPATIBILITY.md) for your game.
 
-**0.6.1 Alpha** is the current release. New in 0.6.1:
+**0.6.2 Alpha** is the current release. New in 0.6.2:
 
-- **Steam achievements:** Steam editions of RPG Maker games (BLACK SOULS I and II, Cat in the Box, LISA, Finding Paradise, To the Moon and others) record them, with a popup and a Steam-style list.
-- **Cat in the Box:** about 51-60 fps where it dropped to 22-32 ([#35](https://github.com/Asukate/mkxp-z-vita/issues/35)).
-- **Fixes:** games that stopped with "incomplete format specifier" or a `method_added` error, such as Get Violated By EVERY Girl You Encounter RPG ~MAX Volume!~ and Country Girl Keiko ([#32](https://github.com/Asukate/mkxp-z-vita/issues/32), [#33](https://github.com/Asukate/mkxp-z-vita/issues/33)).
-- **Faster VX Ace maps** with layers, lights, auras or damage popups (N.P.C. Dreams); Exit Fate without short pauses.
-- **Launcher:** new selection look, grid view and screenshot paging.
+- **Games that now start:** The Last Sovereign and Desecration of Wings ([#39](https://github.com/Asukate/mkxp-z-vita/issues/39), [#38](https://github.com/Asukate/mkxp-z-vita/issues/38)), and VX / VX Ace games with screen-size scripts such as Sheryl, Queen Diary and Servant Valkyrie.
+- **Exit Fate:** every lava tile now glows ([#37](https://github.com/Asukate/mkxp-z-vita/issues/37)).
+- **King Exit** and other Langscore-translated games no longer run out of memory at the start.
+- **Launcher:** holds 60 fps in every view.
 
-Full list: [0.6.1 release notes](docs/RELEASE-NOTES-0.6.1.md).
+Full list: [0.6.2 release notes](docs/RELEASE-NOTES-0.6.2.md).
 
-Older versions: [0.6.0](docs/RELEASE-NOTES-0.6.0.md) · [0.5.3](docs/RELEASE-NOTES-0.5.3.md) · [0.5.2](docs/RELEASE-NOTES-0.5.2.md) ·
+Older versions: [0.6.1](docs/RELEASE-NOTES-0.6.1.md) · [0.6.0](docs/RELEASE-NOTES-0.6.0.md) · [0.5.3](docs/RELEASE-NOTES-0.5.3.md) · [0.5.2](docs/RELEASE-NOTES-0.5.2.md) ·
 [0.5.1](docs/RELEASE-NOTES-0.5.1.md) · [0.5.0](docs/RELEASE-NOTES-0.5.0.md) ·
 [0.4.9](docs/RELEASE-NOTES-0.4.9.md) · [0.4.8](docs/RELEASE-NOTES-0.4.8.md) ·
 [0.4.7](docs/RELEASE-NOTES-0.4.7.md) · [0.4.6](docs/RELEASE-NOTES-0.4.6.md) ·
