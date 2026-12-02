@@ -67,6 +67,7 @@ constexpr int wideRtpRowH = 56, keysRowsShown = 5;
 // The menu over a running game (its first page): six taller rows; its help
 // is one line just above the hint bar.
 constexpr int inGameMenuRowH = 56, inGameMenuFooterY = hintsY - 26;
+constexpr int rescueRowW = 520, rescuePreviewGap = 24, rescuePreviewH = 288;
 // Seven rows (with Cheats) are a little shorter, so they still end above the help.
 inline int inGameMenuRowHeight(int rows) { return rows > 6 ? 49 : inGameMenuRowH; }
 inline SheetGeom sheetGeom(bool wide) {

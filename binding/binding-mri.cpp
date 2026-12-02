@@ -54,7 +54,9 @@
 #ifdef __vita__
 #include "vita_startup_timer.h"
 #include "vita_error_report.h"
+#include "native_launcher/image.h"
 #include "util/win32-text.h"
+#include <memory>
 #endif
 
 #include <vector>
@@ -1525,7 +1527,7 @@ static bool mriBindingCheat(const char *cmd, int row, std::string &reply) {
 #ifdef __vita__
 /* Crash rescue (launcher/crash_rescue.rb) keeps a copy of the game's own save
  * data from the last map change or battle start. Its files for this game are
- * ux0:/data/hardrpg/rescue/<name>.{rescue,meta,json}: games started from the
+ * ux0:/data/hardrpg/rescue/<name>.{rescue,meta,json,shot}: games started from the
  * launcher use their settings key (config/<key>.json, the key the launcher
  * looks for), anything else a hash of the game folder.
  *
@@ -1538,6 +1540,13 @@ static bool mriBindingCheat(const char *cmd, int row, std::string &reply) {
  * quick save rather than a crash. The setting crashRescue
  * (launcher, per game, in-game menu) is read by the script before each copy. */
 namespace {
+using RescuePreview = std::shared_ptr<const hardrpg::Image>;
+RescuePreview lastRescuePreview;
+#ifdef MKXPZ_PROTO_LAUNCHER
+RescuePreview exitRescuePreview;
+bool rescueTransferInProgress = false;
+#endif
+
 struct RescueWriter {
     SDL_mutex *lock = nullptr;
     SDL_cond *wake = nullptr;
@@ -1547,9 +1556,10 @@ struct RescueWriter {
     enum Job { None, Write, Clear } job = None;
     bool busy = false;
     std::string data, meta, json;
+    RescuePreview preview;
 };
 RescueWriter rescueWriter;
-const char *const rescueFiles[] = {".rescue", ".meta", ".json", ".shot", ".left"};
+const char *const rescueFiles[] = {".rescue", ".meta", ".shot", ".shot.part", ".left"};
 
 void rescueRemoveFiles(const std::string &base) {
     /* The launcher looks for .json: it goes first. */
@@ -1558,29 +1568,47 @@ void rescueRemoveFiles(const std::string &base) {
         remove((base + ext).c_str());
 }
 
+void rescueSavePreview(const std::string &base, const RescuePreview &preview) {
+#ifdef MKXPZ_PROTO_LAUNCHER
+    if (preview) {
+        try {
+            preview->saveRaw(base + ".shot");
+        } catch (const std::bad_alloc &) {
+        }
+    }
+#endif
+}
+
 int rescueWriterMain(void *) {
     RescueWriter &w = rescueWriter;
+    bool published = false;
     SDL_LockMutex(w.lock);
     for (;;) {
-        while (w.job == RescueWriter::None)
+        while (w.job == RescueWriter::None && !w.preview)
             SDL_CondWait(w.wake, w.lock);
         RescueWriter::Job job = w.job;
+        RescuePreview preview;
         std::string data, meta, json;
         data.swap(w.data); meta.swap(w.meta); json.swap(w.json);
+        preview.swap(w.preview);
         w.job = RescueWriter::None;
         w.busy = true;
         SDL_UnlockMutex(w.lock);
-        if (job == RescueWriter::Clear)
+        if (job == RescueWriter::Clear) {
             rescueRemoveFiles(w.base);
-        else {
-            /* The launcher's file last: its presence means the set is whole.
-             * A new copy is no longer the one a quick exit left. */
+            published = false;
+        } else if (job == RescueWriter::Write) {
+            /* The launcher's file marks the save as ready. A transfer preview
+             * can arrive later, when the new map actually renders. */
             remove((w.base + ".json").c_str());
             remove((w.base + ".left").c_str());
-            if (vitaWriteFileReplacing((w.base + ".rescue").c_str(), data.data(), data.size()) &&
-                vitaWriteFileReplacing((w.base + ".meta").c_str(), meta.data(), meta.size()))
-                vitaWriteFileReplacing((w.base + ".json").c_str(), json.data(), json.size());
+            remove((w.base + ".shot").c_str());
+            published = vitaWriteFileReplacing((w.base + ".rescue").c_str(), data.data(), data.size()) &&
+                        vitaWriteFileReplacing((w.base + ".meta").c_str(), meta.data(), meta.size()) &&
+                        vitaWriteFileReplacing((w.base + ".json").c_str(), json.data(), json.size());
         }
+        if (published)
+            rescueSavePreview(w.base, preview);
         SDL_LockMutex(w.lock);
         w.busy = false;
         SDL_CondBroadcast(w.idle);
@@ -1588,29 +1616,61 @@ int rescueWriterMain(void *) {
     return 0;
 }
 
-void rescueQueue(RescueWriter::Job job, std::string data = {}, std::string meta = {}, std::string json = {}) {
+void rescueQueue(RescueWriter::Job job, std::string data = {}, std::string meta = {},
+                 std::string json = {}, RescuePreview preview = {}) {
     RescueWriter &w = rescueWriter;
-    if (!w.lock)
+    if (!w.thread)
         return;
     SDL_LockMutex(w.lock);
     w.job = job; /* The newest job replaces one not started yet. */
     w.data.swap(data); w.meta.swap(meta); w.json.swap(json);
+    w.preview.swap(preview);
     SDL_CondSignal(w.wake);
     SDL_UnlockMutex(w.lock);
 }
 
-/* Waits (up to timeoutMs) until the writer has nothing left to do, then
- * keeps it from starting anything new: the caller writes on its own. */
-void rescueSettle(unsigned timeoutMs) {
+#ifdef MKXPZ_PROTO_LAUNCHER
+RescuePreview captureRescuePreview() {
+    if (rescueTransferInProgress)
+        return {};
+    try {
+        hardrpg::Image image;
+        GFX_GUARD_EXC(image = shState->graphics().rescuePreview();)
+        if (!image.empty())
+            return std::make_shared<hardrpg::Image>(std::move(image));
+    } catch (const Exception &) {
+    } catch (const std::bad_alloc &) {
+    }
+    return {};
+}
+
+void rescuePreviewReady(hardrpg::Image image) {
+    if (image.empty())
+        return;
+    lastRescuePreview = std::make_shared<hardrpg::Image>(std::move(image));
     RescueWriter &w = rescueWriter;
-    if (!w.lock)
+    if (!w.thread)
         return;
     SDL_LockMutex(w.lock);
-    const Uint32 until = SDL_GetTicks() + timeoutMs;
-    while ((w.busy || w.job != RescueWriter::None) && SDL_GetTicks() < until)
-        SDL_CondWaitTimeout(w.idle, w.lock, 50);
-    w.job = RescueWriter::None;
+    w.preview = lastRescuePreview;
+    SDL_CondSignal(w.wake);
     SDL_UnlockMutex(w.lock);
+}
+#endif
+
+/* A synchronous write can begin only after the background writer is idle. */
+bool rescueSettle(unsigned timeoutMs) {
+    RescueWriter &w = rescueWriter;
+    if (!w.thread)
+        return true;
+    SDL_LockMutex(w.lock);
+    const Uint32 started = SDL_GetTicks();
+    auto idle = [&] { return !w.busy && w.job == RescueWriter::None && !w.preview; };
+    while (!idle() && SDL_GetTicks() - started < timeoutMs)
+        SDL_CondWaitTimeout(w.idle, w.lock, 50);
+    const bool settled = idle();
+    SDL_UnlockMutex(w.lock);
+    return settled;
 }
 
 std::string rescueBytes(VALUE v) {
@@ -1807,14 +1867,73 @@ RB_METHOD(rescueNativeEnabled) {
 }
 RB_METHOD(rescueNativeFlush) {
     RB_UNUSED_PARAM;
-    VALUE data, meta, json;
-    rb_scan_args(argc, argv, "3", &data, &meta, &json);
-    rescueQueue(RescueWriter::Write, rescueBytes(data), rescueBytes(meta), rescueBytes(json));
+    VALUE data, meta, json, mode, now;
+    rb_scan_args(argc, argv, "5", &data, &meta, &json, &mode, &now);
+    lastRescuePreview.reset();
+#ifdef MKXPZ_PROTO_LAUNCHER
+    if (mode == ID2SYM(rb_intern("exit")))
+        lastRescuePreview = std::move(exitRescuePreview);
+    else if (mode == ID2SYM(rb_intern("battle")))
+        lastRescuePreview = captureRescuePreview();
+#endif
+    if (!RTEST(now))
+        rescueQueue(RescueWriter::Write, rescueBytes(data), rescueBytes(meta), rescueBytes(json), lastRescuePreview);
+#ifdef MKXPZ_PROTO_LAUNCHER
+    shState->graphics().requestRescuePreview(nullptr);
+#endif
     return Qnil;
 }
 RB_METHOD(rescueNativeClear) {
     RB_UNUSED_PARAM;
+#ifdef MKXPZ_PROTO_LAUNCHER
+    shState->graphics().requestRescuePreview(nullptr);
+#endif
+    lastRescuePreview.reset();
     rescueQueue(RescueWriter::Clear);
+    return Qnil;
+}
+RB_METHOD(rescueNativeCancelPreview) {
+    RB_UNUSED_PARAM;
+#ifdef MKXPZ_PROTO_LAUNCHER
+    shState->graphics().requestRescuePreview(nullptr);
+#endif
+    return Qnil;
+}
+RB_METHOD(rescueNativeBeginTransfer) {
+    RB_UNUSED_PARAM;
+#ifdef MKXPZ_PROTO_LAUNCHER
+    rescueTransferInProgress = true;
+    shState->graphics().requestRescuePreview(nullptr);
+#endif
+    return Qnil;
+}
+RB_METHOD(rescueNativeEndTransfer) {
+    RB_UNUSED_PARAM;
+#ifdef MKXPZ_PROTO_LAUNCHER
+    VALUE checkpoint;
+    rb_scan_args(argc, argv, "1", &checkpoint);
+    rescueTransferInProgress = false;
+    if (RTEST(checkpoint))
+        shState->graphics().requestRescuePreview(rescuePreviewReady);
+#endif
+    return Qnil;
+}
+RB_METHOD(rescueNativeRestorePreview) {
+    RB_UNUSED_PARAM;
+    lastRescuePreview.reset();
+#ifdef MKXPZ_PROTO_LAUNCHER
+    VALUE present;
+    rb_scan_args(argc, argv, "1", &present);
+    if (!RTEST(present))
+        return Qnil;
+    try {
+        auto image = hardrpg::Image::loadRaw(rescueWriter.base + ".shot",
+                                            hardrpg::rescuePreviewWidth, hardrpg::rescuePreviewHeight);
+        if (!image.empty())
+            lastRescuePreview = std::make_shared<hardrpg::Image>(std::move(image));
+    } catch (const std::bad_alloc &) {
+    }
+#endif
     return Qnil;
 }
 RB_METHOD(rescueNativeFingerprint) {
@@ -1857,12 +1976,17 @@ static void crashRescueGlobals(const Config &conf) {
          * the process instead of calling SDL_DetachThread: vita-sdl2-shim's
          * SDL_DetachThread frees SDL_Thread immediately, racing thread_wrapper
          * before it reads t->func / t->data. */
-        w.thread = SDL_CreateThreadWithStackSize(rescueWriterMain, "crash rescue", 256 * 1024, nullptr);
+        if (w.lock && w.wake && w.idle)
+            w.thread = SDL_CreateThreadWithStackSize(rescueWriterMain, "crash rescue", 256 * 1024, nullptr);
     }
     VALUE native = rb_define_module("HardRPGRescueNative");
     _rb_define_module_function(native, "enabled?", rescueNativeEnabled);
     _rb_define_module_function(native, "flush", rescueNativeFlush);
     _rb_define_module_function(native, "clear", rescueNativeClear);
+    _rb_define_module_function(native, "cancel_preview", rescueNativeCancelPreview);
+    _rb_define_module_function(native, "begin_transfer", rescueNativeBeginTransfer);
+    _rb_define_module_function(native, "end_transfer", rescueNativeEndTransfer);
+    _rb_define_module_function(native, "restore_preview", rescueNativeRestorePreview);
     _rb_define_module_function(native, "fingerprint", rescueNativeFingerprint);
 }
 static VALUE crashRescueSummary(VALUE exc) {
@@ -1872,6 +1996,14 @@ static VALUE crashRescueSummary(VALUE exc) {
 static bool crashRescueFile(const std::string &path, VALUE text) {
     return RB_TYPE_P(text, RUBY_T_STRING) &&
            vitaWriteFileReplacing(path.c_str(), RSTRING_PTR(text), RSTRING_LEN(text));
+}
+static bool crashRescuePublish(const std::string &path, VALUE data, VALUE meta, VALUE json) {
+    remove((path + ".json").c_str());
+    remove((path + ".shot").c_str());
+    if (!crashRescueFile(path + ".rescue", data) || !crashRescueFile(path + ".meta", meta))
+        return false;
+    rescueSavePreview(path, lastRescuePreview);
+    return crashRescueFile(path + ".json", json);
 }
 static VALUE crashRescueQuickExit(VALUE) {
     VALUE rescue = rb_const_get(rb_cObject, rb_intern("HardRPGRescue"));
@@ -1884,7 +2016,8 @@ static void crashRescueWrite(VALUE exc) {
     VALUE base = rb_gv_get("$hardrpg_rescue_base");
     if (!RB_TYPE_P(base, RUBY_T_STRING))
         return;
-    rescueSettle(3000);
+    if (!rescueSettle(3000))
+        return;
     VALUE data = rb_gv_get("$hardrpg_rescue_data");
     VALUE meta = rb_gv_get("$hardrpg_rescue_meta");
     if (!RB_TYPE_P(data, RUBY_T_STRING) || !RB_TYPE_P(meta, RUBY_T_STRING)) {
@@ -1897,10 +2030,8 @@ static void crashRescueWrite(VALUE exc) {
         rb_set_errinfo(exc);
     }
     const std::string path(RSTRING_PTR(base), RSTRING_LEN(base));
-    remove((path + ".json").c_str());
     remove((path + ".left").c_str());
-    const bool ok = crashRescueFile(path + ".rescue", data) && crashRescueFile(path + ".meta", meta) &&
-                    crashRescueFile(path + ".json", rb_gv_get("$hardrpg_rescue_json"));
+    const bool ok = crashRescuePublish(path, data, meta, rb_gv_get("$hardrpg_rescue_json"));
     VALUE summary = rb_gv_get("$hardrpg_rescue_summary");
     if (ok && RB_TYPE_P(summary, RUBY_T_STRING)) {
         vitaErrorReportFormat("\nCrash rescue: ");
@@ -1942,9 +2073,8 @@ static void reportMessageBoxExit(VALUE exc) {
  * and the set is written here, marked so the launcher words it that way. */
 static void crashRescueCleanExit() {
     VALUE base = rb_gv_get("$hardrpg_rescue_base");
-    if (!RB_TYPE_P(base, RUBY_T_STRING) || !rescueWriter.lock)
+    if (!RB_TYPE_P(base, RUBY_T_STRING) || !rescueSettle(3000))
         return;
-    rescueSettle(3000);
     const std::string path(RSTRING_PTR(base), RSTRING_LEN(base));
 #ifdef MKXPZ_PROTO_LAUNCHER
     EventThread *ethread = shState->rtData().ethread;
@@ -1960,10 +2090,7 @@ static void crashRescueCleanExit() {
         bool kept = false;
         if (!state && RB_TYPE_P(text, RUBY_T_STRING) && RB_TYPE_P(data, RUBY_T_STRING) &&
             RB_TYPE_P(meta, RUBY_T_STRING)) {
-            /* The launcher's file last: its presence means the set is whole. */
-            remove((path + ".json").c_str());
-            kept = crashRescueFile(path + ".rescue", data) && crashRescueFile(path + ".meta", meta) &&
-                   crashRescueFile(path + ".json", text);
+            kept = crashRescuePublish(path, data, meta, text);
         } else {
             /* The script had nothing to give: keep a set the writer finished. */
             FILE *json = fopen((path + ".json").c_str(), "rb");
@@ -2985,6 +3112,13 @@ static void mriBindingExecute() {
     shState->rtData().rqTermAck.set();
 }
 
-static void mriBindingTerminate() { throw Exception(Exception::SystemExit, " "); }
+static void mriBindingTerminate() {
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+    const auto &rt = shState->rtData();
+    if (!exitRescuePreview && rt.config.crashRescue && rt.ethread && rt.ethread->quickExitRequested())
+        exitRescuePreview = captureRescuePreview();
+#endif
+    throw Exception(Exception::SystemExit, " ");
+}
 
 static void mriBindingReset() { throw Exception(Exception::Reset, " "); }

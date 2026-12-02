@@ -1254,6 +1254,20 @@ class NativeLauncher(unittest.TestCase):
         self.assertEqual(state['page'], 14)
         self.assertFalse((self.root/'selection.json').exists())
         self.assertEqual(self.ui(PLAY+',circle')['page'], 0)
+        # Only a valid preview from this save narrows the action rows.
+        preview = base.with_suffix('.shot')
+        tap_preview = PLAY + ',touch:740:150'
+        meta_path = base.with_suffix('.json')
+        meta = json.loads(meta_path.read_text())
+        preview.write_bytes(struct.pack('<4sII', b'HRG1', 64, 48) + bytes([24, 180, 72, 255]) * (64 * 48))
+        self.assertTrue(self.ui(tap_preview)['launchRequested'])  # an older save ignores the image
+        (self.root/'selection.json').unlink()
+        meta_path.write_text(json.dumps({**meta, 'preview': True}))
+        self.assertEqual(self.ui(tap_preview)['page'], 14)
+        self.assertFalse((self.root/'selection.json').exists())
+        preview.write_bytes(b'truncated')
+        self.assertTrue(self.ui(tap_preview)['launchRequested'])
+        (self.root/'selection.json').unlink()
         self.ui(PLAY+',cross')
         self.assertTrue((self.root/'selection.json').exists())
         self.assertTrue(base.with_suffix('.resume').exists())
@@ -1265,6 +1279,7 @@ class NativeLauncher(unittest.TestCase):
         self.assertTrue(base.with_suffix('.json').exists())
         # Discard removes every file and returns home; Play then just plays.
         (self.root/'selection.json').unlink()
+        base.with_suffix('.shot.part').write_bytes(b'interrupted preview write')
         state = self.ui(PLAY+',down,down,cross')
         self.assertEqual(state['page'], 0)
         self.assertIn('discarded', state['message'])

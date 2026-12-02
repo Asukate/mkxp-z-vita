@@ -248,6 +248,8 @@ void View::buildSheet(const UI &u) {
   // submenus) shares the wider, taller pause-menu layout.
   const bool wide = !notesWide;
   const auto G = notesWide ? SheetGeom{36, 874, sheetTop, sheetRowH} : sheetGeom(wide);
+  const bool showRescuePreview = u.page == Page::Rescue && !u.rescuePreview.empty();
+  const int columnW = showRescuePreview ? rescueRowW : G.w;
 
   // What the screen shows, filled in by state below, then drawn.
   struct Row {
@@ -902,6 +904,7 @@ void View::buildSheet(const UI &u) {
       const char *moment = r.reason == "transfer" ? "a map change"
                            : r.reason == "battle" ? "the start of a battle"
                            : r.reason == "menu"   ? "opening the menu"
+                           : r.reason == "quick exit" ? "leaving the game"
                                                   : "returning to the map";
       const int64_t since = r.writtenAt > 0 ? int64_t(std::time(nullptr)) - r.writtenAt : -1;
       section = tr(r.left ? "Resume where you left" : "Resume from crash");
@@ -1186,6 +1189,20 @@ void View::buildSheet(const UI &u) {
   };
   topBar(u, topFocus);
 
+  if (showRescuePreview) {
+    const auto &img = u.rescuePreview;
+    const int panelX = G.x + columnW + rescuePreviewGap;
+    const int panelW = G.w - columnW - rescuePreviewGap;
+    const double scale = std::min(double(panelW) / img.width, double(rescuePreviewH) / img.height);
+    const int w = std::max(1, int(img.width * scale)), h = std::max(1, int(img.height * scale));
+    Quad q;
+    q.image = &img;
+    q.x = float(panelX + (panelW - w) / 2), q.y = float(G.top);
+    q.w = float(w), q.h = float(h);
+    solidQuad(soft, q.x - 1, q.y - 1, q.w + 2, q.h + 2, 0.35, 2);
+    scene.push_back(q);
+  }
+
   // Header: a small section name over the title, the subtitle after it.
   if (special != About && special != AchievementList) {
     const int titleY = wide ? wideSheetTitleY : sheetTitleY;
@@ -1234,19 +1251,19 @@ void View::buildSheet(const UI &u) {
       if (!(menuPage && focused)) {
       // Over a game each row is a clear button: a dark plate under the tint.
       if (wide)
-        solidQuad({0, 0, 0}, G.x, y, G.w, box, 0.38, 10);
+        solidQuad({0, 0, 0}, G.x, y, columnW, box, 0.38, 10);
       // The focused row: a faint ruby tint over the plate (no side mark).
-      solidQuad(white, G.x, y, G.w, box, wide ? 0.1 : 0.06, wide ? 10 : 8);
+      solidQuad(white, G.x, y, columnW, box, wide ? 0.1 : 0.06, wide ? 10 : 8);
       if (focused)
-        solidQuad(ruby, G.x, y, G.w, box, 0.3, wide ? 10 : 8);
+        solidQuad(ruby, G.x, y, columnW, box, 0.3, wide ? 10 : 8);
       }
     }
     std::string key = std::to_string(int(r.kind)) + "|" + std::to_string(int(r.statusTone)) + "|" + r.label + "|" + r.value + "|" +
                       r.detail + "|" + std::to_string(r.on) + "|" + std::to_string(box) + "|" + std::to_string(bigRows) + "|" +
-                      std::to_string(wide);
+                      std::to_string(columnW);
     auto &layer = rowCache[key];
     if (layer.key.empty()) {
-      beginLayer(layer, key, G.w, box);
+      beginLayer(layer, key, columnW, box);
       int textX = 18;
       const char *glyphName = r.kind == Row::Folder ? "folder-26" : r.kind == Row::Zip ? "memcard-26" : r.kind == Row::Action && r.label == tr("Add another folder") ? "plus-31" : nullptr;
       if (glyphName) {
@@ -1258,7 +1275,7 @@ void View::buildSheet(const UI &u) {
       Color labelColor = r.kind == Row::Danger ? rubyHi : r.kind == Row::Info ? muted : white;
       int labelSize = r.kind == Row::Info ? 16 : bigRows ? 24 : wide ? 21 : 18;
       bool bold = r.kind == Row::Primary || (wide && r.kind != Row::Info);
-      int right = G.w - 16;
+      int right = columnW - 16;
       if (r.kind == Row::Toggle) {
         // A switch: ruby and to the right when on.
         rect(right - 44, (box - 24) / 2, 44, 24, r.on ? ruby : Color{80, 80, 86}, 255, 12);
@@ -1819,7 +1836,7 @@ void View::buildSheet(const UI &u) {
     // The room left under the rows; long notes (or a long language) get a
     // smaller size before they would cover a row.
     int room = hintsY - 6 - (y + 2);
-    std::string key = std::to_string(room) + "\n";
+    std::string key = std::to_string(room) + "|" + std::to_string(columnW) + "\n";
     for (auto &n : notes)
       key += n + "\n";
     if (notesLayer.key != key) {
@@ -1829,7 +1846,7 @@ void View::buildSheet(const UI &u) {
         paragraphs.clear();
         int h = -gap;
         for (auto &n : notes) {
-          paragraphs.push_back(wrap(n, size, G.w));
+          paragraphs.push_back(wrap(n, size, columnW));
           h += int(paragraphs.back().size()) * lineH + gap;
         }
         return std::max(1, h);
@@ -1839,7 +1856,7 @@ void View::buildSheet(const UI &u) {
         size = 13, lineH = 17, gap = 6;
         h = layout();
       }
-      beginLayer(notesLayer, key, G.w, h);
+      beginLayer(notesLayer, key, columnW, h);
       int ly = 0;
       for (auto &p : paragraphs) {
         for (auto &line : p) {

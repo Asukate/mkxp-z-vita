@@ -32,6 +32,7 @@ struct GraphicsPrivate;
 struct AtomicFlag;
 struct THEORAPLAY_VideoFrame;
 struct Movie;
+namespace hardrpg { struct Image; }
 
 #include <string>
 
@@ -57,6 +58,10 @@ public:
 	void fadein(int duration);
 
 	Bitmap *snapToBitmap();
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+    void requestRescuePreview(void (*callback)(hardrpg::Image));
+    hardrpg::Image rescuePreview();
+#endif
 
 	int width() const;
 	int height() const;

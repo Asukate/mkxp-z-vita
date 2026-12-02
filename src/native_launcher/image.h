@@ -5,6 +5,9 @@
 #include <vector>
 
 namespace hardrpg {
+// On-disk limit for a quick-save thumbnail.
+constexpr int rescuePreviewWidth = 256, rescuePreviewHeight = 192;
+
 // A premultiplied RGBA bitmap for the launcher's CPU canvas. Pixels are
 // stored row by row, four bytes each, alpha last.
 struct Image {
@@ -38,7 +41,7 @@ struct Image {
   bool saveJpeg(const std::string &path, int quality = 90) const;
   // A raw premultiplied copy with a small header, for cached art with alpha.
   bool saveRaw(const std::string &path) const;
-  static Image loadRaw(const std::string &path);
+  static Image loadRaw(const std::string &path, int maxWidth = 4096, int maxHeight = 4096);
   // A transparent w x h image.
   static Image blank(int w, int h);
   // A bilinear (or box, when shrinking a lot) resize to exactly w x h.

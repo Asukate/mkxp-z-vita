@@ -189,14 +189,14 @@ bool Image::saveRaw(const std::string &path) const {
     std::remove(temp.c_str());
   return ok;
 }
-Image Image::loadRaw(const std::string &path) {
+Image Image::loadRaw(const std::string &path, int maxWidth, int maxHeight) {
   Image out;
   FILE *f = std::fopen(path.c_str(), "rb");
   if (!f)
     return out;
   uint32_t header[3] = {};
   if (std::fread(header, sizeof header, 1, f) == 1 && header[0] == 0x31475248u && header[1] && header[2] &&
-      header[1] <= uint32_t(maxSide) && header[2] <= uint32_t(maxSide)) {
+      header[1] <= uint32_t(maxWidth) && header[2] <= uint32_t(maxHeight)) {
     out.rgba.resize(size_t(header[1]) * header[2] * 4);
     if (std::fread(out.rgba.data(), 1, out.rgba.size(), f) == out.rgba.size()) {
       out.width = int(header[1]);

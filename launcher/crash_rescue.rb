@@ -55,7 +55,7 @@ module HardRPGRescue
   REUSE_MAX = 6
   COMPRESS = 1 # zlib level for the copy; 0 keeps it as is
   STATS = Hash.new(0)
-  FILES = %w[.rescue .meta .json .shot .left].freeze
+  FILES = %w[.rescue .meta .json .shot .shot.part .left].freeze
 
   # Marshal.dump writes to anything with #write.
   class Sink
@@ -459,15 +459,25 @@ module HardRPGRescue
       meta['fp_ms'] = @copy_meta[:fp_ms] if @copy_meta[:fp_ms]
       meta['swap_ms'] = @copy_meta[:swap_ms] if @copy_meta[:swap_ms]
       meta['written_at'] = Time.now.to_i
+      meta['preview'] = true if native?
       $hardrpg_rescue_data = data
       $hardrpg_rescue_meta = Marshal.dump(meta)
       $hardrpg_rescue_json = json(meta)
       @meta = meta
       @last_at = clock
       @last_cost = meta['total_ms']
-      HardRPGRescueNative.flush(data, $hardrpg_rescue_meta, $hardrpg_rescue_json) if native? && !now
+      if native?
+        mode = case reason
+               when 'battle' then :battle
+               when 'quick exit'
+                 scene = RGSS == 3 ? SceneManager.scene : $scene
+                 :exit if scene.is_a?(Scene_Map)
+               end
+        HardRPGRescueNative.flush(data, $hardrpg_rescue_meta, $hardrpg_rescue_json, mode, now)
+      end
       STATS["took #{reason}"] += 1
       log("#{reason} map=#{meta['map_id']} bytes=#{raw.bytesize}->#{data.bytesize} dump=#{meta['dump_ms']}ms total=#{meta['total_ms']}ms refs=#{meta['refs']}#{rewind ? ' (battle rewound)' : ''}")
+      true
     rescue Exception => e
       raise if e.is_a?(SystemExit) || (defined?(RGSSReset) && e.is_a?(RGSSReset))
       @failures += 1
@@ -699,6 +709,7 @@ module HardRPGRescue
       File.delete(BASE + '.json') rescue nil
       $hardrpg_rescue_data = data
       $hardrpg_rescue_meta = Marshal.dump(meta)
+      HardRPGRescueNative.restore_preview(meta['preview'] == true) if native?
       @meta = meta
       @last_at = clock
       SelfSwitches.dirty = true
@@ -822,6 +833,21 @@ module HardRPGRescue
       drop('the game saved')
     end
 
+    # Save as soon as the destination is set up. Wait until the sprites are
+    # ready and the transfer fade has run before arming the frame capture.
+    def preview_transfer(legacy = false)
+      HardRPGRescueNative.begin_transfer if native?
+      made = legacy ? take_transfer : take('transfer', [201])
+      checkpoint = @meta if made == true
+      result = yield
+      finished = true
+      result
+    ensure
+      if native?
+        HardRPGRescueNative.end_transfer(finished && checkpoint && @meta.equal?(checkpoint))
+      end
+    end
+
     # VX Ace: rgss_main runs after every script section is defined.
     def install_vxace
       return if @installed
@@ -831,13 +857,13 @@ module HardRPGRescue
       Scene_Map.class_eval do
         alias_method :hardrpg_rescue_post_transfer, :post_transfer
         def post_transfer
-          HardRPGRescue.take('transfer', [201])
-          hardrpg_rescue_post_transfer
+          HardRPGRescue.preview_transfer { hardrpg_rescue_post_transfer }
         end
         alias_method :hardrpg_rescue_pre_battle_scene, :pre_battle_scene
         def pre_battle_scene
           hardrpg_rescue_pre_battle_scene
           HardRPGRescue.take('battle', [], true)
+          HardRPGRescueNative.cancel_preview if HardRPGRescue.native?
         end
       end
       DataManager.singleton_class.class_eval do
@@ -897,9 +923,10 @@ module HardRPGRescue
         def initialize(*args)
           if HardRPGRescue.transferring && ($scene.is_a?(Scene_Map) rescue false)
             HardRPGRescue.transferring = false
-            HardRPGRescue.take_transfer
+            HardRPGRescue.preview_transfer(true) { hardrpg_rescue_initialize(*args) }
+          else
+            hardrpg_rescue_initialize(*args)
           end
-          hardrpg_rescue_initialize(*args)
         end
       end
       Scene_Map.class_eval do
@@ -907,6 +934,7 @@ module HardRPGRescue
           alias_method :hardrpg_rescue_call_battle, :call_battle
           def call_battle(*args)
             HardRPGRescue.take('battle', [], true)
+            HardRPGRescueNative.cancel_preview if HardRPGRescue.native?
             hardrpg_rescue_call_battle(*args)
           end
         end

@@ -538,7 +538,8 @@ void UI::sheetTouch(int x, int y) {
     // The pause menu and launcher resume menu: taller 56 px rows.
     const int rowH = page == Page::Rescue ? inGameMenuRowH : inGameMenuRowHeight(optionRows());
     for (int i = 0; i < optionRows(); ++i) {
-      int tx = G.x, ty = G.top + i * rowH, tw = G.w, th = rowH - 6;
+      int tx = G.x, ty = G.top + i * rowH, th = rowH - 6;
+      int tw = page == Page::Rescue && !rescuePreview.empty() ? rescueRowW : G.w;
       if (inside(x, y, tx, ty, tw, th)) {
         pickRow(setting, i, optionRows());
         return;
@@ -1051,6 +1052,7 @@ void UI::gameAction(Button b) {
     return;
   }
   if (b == Button::Circle && page == Page::Rescue && rescueFromHome) {
+    rescuePreview = {};
     gameOptions = false;
     page = Page::Home;
     focus = Focus::Home;
@@ -1058,6 +1060,8 @@ void UI::gameAction(Button b) {
     return;
   }
   if (b == Button::Circle) {
+    if (page == Page::Rescue)
+      rescuePreview = {};
     if (page == Page::Game || (page == Page::Achievements && achievementsFromDetails)) {
       achievementsFromDetails = false;
       gameOptions = false;
@@ -1904,7 +1908,9 @@ bool UI::offerRescue(const Entry &chosen, const Entry &source, bool fromHome) {
   auto found = model.rescue(chosen);
   if (!found.present)
     return false;
-  rescueInfo = found;
+  rescueInfo = std::move(found);
+  rescuePreview = rescueInfo.previewPath.empty()
+      ? Image{} : Image::loadRaw(rescueInfo.previewPath, rescuePreviewWidth, rescuePreviewHeight);
   rescueFromHome = fromHome;
   if (fromHome) {
     gameMenuSource = source;
@@ -1924,6 +1930,7 @@ void UI::answerRescue() {
   auto chosen = gameEntry;
   if (setting == 2) {
     model.discardRescue(chosen);
+    rescuePreview = {};
     if (rescueFromHome) {
       gameOptions = false;
       page = Page::Home;

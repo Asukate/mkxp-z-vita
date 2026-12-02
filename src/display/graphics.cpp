@@ -77,6 +77,9 @@ struct VitaGLTexturePrefix
 #include <psp2/display.h>
 #include <psp2/ctrl.h>
 #include "vita_input.h"
+#ifdef MKXPZ_PROTO_LAUNCHER
+#include "native_launcher/image.h"
+#endif
 #endif
 #include "util.h"
 #include "input.h"
@@ -1148,7 +1151,45 @@ public:
 #ifdef MKXPZ_VITA_DIAGNOSTICS
         s42iMark("SCREEN_COMPOSITE_DONE");
 #endif
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+        hasRescueFrame = true;
+#endif
     }
+
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+    bool hasRescueFrame = false;
+
+    hardrpg::Image rescuePreview() {
+        if (!hasRescueFrame)
+            return {};
+        const auto &frame = pp.frontBuffer();
+        if (frame.width <= 0 || frame.height <= 0 || frame.fmt16)
+            return {};
+        const auto *pixels = static_cast<const uint8_t *>(vglGetTexDataPointerByID(frame.tex.gl));
+        if (!pixels)
+            return {};
+        const double scale = std::min({1.0, double(hardrpg::rescuePreviewWidth) / frame.width,
+                                     double(hardrpg::rescuePreviewHeight) / frame.height});
+        auto image = hardrpg::Image::blank(std::max(1, int(frame.width * scale)),
+                                           std::max(1, int(frame.height * scale)));
+        // These RGBA8 render targets have CPU-visible, eight-pixel-aligned rows.
+        // Resolve queued draws before sampling. The preview needs no extra GPU target.
+        glFinish();
+        const size_t pitch = size_t((frame.width + 7) & ~7) * 4;
+        bool visible = false;
+        for (int y = 0; y < image.height; ++y) {
+            const auto *row = pixels + size_t((2 * y + 1) * frame.height / (2 * image.height)) * pitch;
+            auto *out = image.rgba.data() + size_t(y) * image.width * 4;
+            for (int x = 0; x < image.width; ++x, out += 4) {
+                const auto *src = row + size_t((2 * x + 1) * frame.width / (2 * image.width)) * 4;
+                out[0] = src[0]; out[1] = src[1]; out[2] = src[2]; out[3] = 255;
+                visible |= (src[0] | src[1] | src[2]) != 0;
+            }
+        }
+        image.opaque = true;
+        return visible ? std::move(image) : hardrpg::Image{};
+    }
+#endif
 
     void requestViewportRender(const Vec4 &c, const Vec4 &f, const Vec4 &t) {
         const IntRect &viewpRect = glState.scissorBox.get();
@@ -1260,6 +1301,9 @@ public:
     }
     
     void updateReso(int width, int height) {
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+        hasRescueFrame = false;
+#endif
         geometry.rect.w = width;
         geometry.rect.h = height;
         
@@ -1413,6 +1457,21 @@ private:
 };
 
 struct GraphicsPrivate {
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+    void (*rescuePreviewCallback)(hardrpg::Image) = nullptr;
+
+    void finishRescuePreview() {
+        if (!rescuePreviewCallback || brightness < 192)
+            return;
+        const auto callback = rescuePreviewCallback;
+        rescuePreviewCallback = nullptr;
+        try {
+            callback(screen.rescuePreview());
+        } catch (const std::bad_alloc &) {
+            // Saving the checkpoint is independent of the preview.
+        }
+    }
+#endif
     /* Screen resolution, ie. the resolution at which
      * RGSS renders at (settable with Graphics.resize_screen).
      * Can only be changed from within RGSS */
@@ -2168,6 +2227,9 @@ struct GraphicsPrivate {
 #endif
             
             swapGLBuffer();
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+            finishRescuePreview();
+#endif
             vitaBootMarkFirstGamePresent();
 #ifdef MKXPZ_VITA_DIAGNOSTICS
             s42iMark("I_SWAPGLBUFFER_CALL_DONE");
@@ -2403,6 +2465,9 @@ struct GraphicsPrivate {
         s42iMark("SWAPGLBUFFER_CALL_BEGIN");
 #endif
         swapGLBuffer();
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+        finishRescuePreview();
+#endif
             vitaBootMarkFirstGamePresent();
 #ifdef MKXPZ_VITA_DIAGNOSTICS
         s42iMark("SWAPGLBUFFER_CALL_DONE");
@@ -2852,6 +2917,9 @@ void Graphics::transition(int duration, const char *filename, int vague) {
         p->frozen = false;
         vitaDiagLog("TRANS", "after_unfreeze frozen=%d", (int)p->frozen);
         p->swapGLBuffer();
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+        p->finishRescuePreview();
+#endif
             vitaBootMarkFirstGamePresent();
         return;
     }
@@ -2920,6 +2988,9 @@ void Graphics::transition(int duration, const char *filename, int vague) {
     delete transMap;
     
     p->frozen = false;
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+    p->finishRescuePreview();
+#endif
 }
 
 void Graphics::frameReset() {p->fpsLimiter.resetFrameAdjust();}
@@ -3026,6 +3097,17 @@ Bitmap *Graphics::snapToBitmap() {
 
     return new Bitmap(p->screen.getPP().frontBuffer());
 }
+
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+void Graphics::requestRescuePreview(void (*callback)(hardrpg::Image)) {
+    p->rescuePreviewCallback = callback;
+}
+
+hardrpg::Image Graphics::rescuePreview() {
+    // A transfer checkpoint is waiting for the destination to render.
+    return p->rescuePreviewCallback ? hardrpg::Image{} : p->screen.rescuePreview();
+}
+#endif
 
 int Graphics::width() const { return p->scResLores.x; }
 
@@ -3192,6 +3274,10 @@ void Graphics::showAchievement(const std::string &name, const std::string &descr
 }
 
 void Graphics::reset() {
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+    p->rescuePreviewCallback = nullptr;
+    p->screen.hasRescueFrame = false;
+#endif
     /* Dispose all live Disposables */
     IntruListLink<Disposable> *iter;
     

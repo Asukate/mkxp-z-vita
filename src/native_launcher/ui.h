@@ -3,6 +3,7 @@
 #include "achievements.h"
 #include "art_fetch.h"
 #include "i18n.h"
+#include "image.h"
 #include "model.h"
 #include "save_backups.h"
 #include "sounds.h"
@@ -382,6 +383,7 @@ public:
   // Starting a game that a Ruby error ended, with a rescue kept (see
   // Model::rescue), asks first. From home, Circle goes back to home.
   Model::Rescue rescueInfo;
+  Image rescuePreview;
   bool rescueFromHome = false;
   bool offerRescue(const Entry &chosen, const Entry &source, bool fromHome);
   void answerRescue();
