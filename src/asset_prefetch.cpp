@@ -40,12 +40,20 @@ constexpr size_t keepImageMax = 2u << 20;
 constexpr size_t requestBudget = 8u << 20;
 constexpr size_t vitaBlockCeiling = 32u << 20;
 inline bool blockBudgetHigh() { return vitaPixelBlockBytes() >= vitaBlockCeiling; }
+// An urgent request is a file the game is about to decode itself, into the same
+// pixel blocks, and the game takes the prepared surface as is (no copy): it adds
+// nothing to the peak, so it may go further. Battles sit above vitaBlockCeiling
+// (N.P.C. Dreams: 36 MB), where every animation sheet was otherwise decoded on
+// the game thread (100-400 ms).
+constexpr size_t vitaUrgentCeiling = 44u << 20;
+inline bool urgentBlockHigh() { return vitaPixelBlockBytes() >= vitaUrgentCeiling; }
 #else
 constexpr size_t imageBudget = 24u << 20, soundBudget = 16u << 20;
 constexpr size_t keepBudget = 24u << 20;
 constexpr size_t keepImageMax = 24u << 20;
 constexpr size_t requestBudget = 12u << 20;
 inline bool blockBudgetHigh() { return false; }
+inline bool urgentBlockHigh() { return false; }
 #endif
 // Decoded copies of expensive images the game already loaded: games (and
 // their cache scripts) often dispose an image and load it again later.
@@ -65,6 +73,7 @@ struct Entry {
   char kind; // 'I' image, 'S' sound
   double ms;
   std::string name;
+  bool urgent = false; // request(): needed within a moment
 };
 
 // SDL's mutex and condition: the ones the engine already relies on on the Vita.
@@ -112,6 +121,7 @@ struct State {
   struct Requested {
     Uint32 at;
     size_t bytes;
+    bool urgent;
   };
   std::unordered_map<std::string, Requested> requested;
   size_t requestedBytes = 0;
@@ -413,7 +423,7 @@ void prepare(State &s, const Entry &e, const std::string &k, bool requested) {
       s.sounds[k] = std::move(sound);
     }
     if (requested) {
-      s.requested[std::string(1, e.kind) + k] = {SDL_GetTicks(), bytes};
+      s.requested[std::string(1, e.kind) + k] = {SDL_GetTicks(), bytes, e.urgent};
       s.requestedBytes += bytes;
     }
   }
@@ -436,6 +446,46 @@ bool readyLocked(State &s, char kind, const std::string &k) {
   return false;
 }
 
+// Under the lock: lets go of a requested file that was prepared and not taken.
+std::unordered_map<std::string, State::Requested>::iterator
+dropRequestedLocked(State &s, std::unordered_map<std::string, State::Requested>::iterator it) {
+  const char kind = it->first[0];
+  const std::string rk = it->first.substr(1);
+  if (kind == 'I') {
+    auto img = s.images.find(rk);
+    if (img != s.images.end()) {
+      s.imageBytes -= size_t(img->second.surface->w) * img->second.surface->h * 4;
+      SDL_FreeSurface(img->second.surface);
+      s.images.erase(img);
+    }
+  } else {
+    auto snd = s.sounds.find(rk);
+    if (snd != s.sounds.end()) {
+      s.soundBytes -= snd->second.pcm.size();
+      s.sounds.erase(snd);
+    }
+  }
+  s.requestedBytes -= it->second.bytes;
+  return s.requested.erase(it);
+}
+
+// Under the lock: makes room in the request budget for an urgent file by
+// letting go of files asked for only in case (not urgent), oldest first.
+// Battles ask for every animation a turn might show; the one an action is
+// about to show must not wait behind them (N.P.C. Dreams: enemy skill sheets
+// decoded on the game thread, 100-400 ms, while the budget held unused ones).
+void roomForUrgentLocked(State &s) {
+  while (s.requestedBytes >= requestBudget) {
+    auto oldest = s.requested.end();
+    for (auto it = s.requested.begin(); it != s.requested.end(); ++it)
+      if (!it->second.urgent && (oldest == s.requested.end() || it->second.at < oldest->second.at))
+        oldest = it;
+    if (oldest == s.requested.end())
+      return;
+    dropRequestedLocked(s, oldest);
+  }
+}
+
 // Prepares the files the game asked for, oldest request first; lets go of
 // requested files the game never took.
 void serveRequests(State &s) {
@@ -450,32 +500,17 @@ void serveRequests(State &s) {
           ++it;
           continue;
         }
-        const char kind = it->first[0];
-        const std::string rk = it->first.substr(1);
-        if (kind == 'I') {
-          auto img = s.images.find(rk);
-          if (img != s.images.end()) {
-            s.imageBytes -= size_t(img->second.surface->w) * img->second.surface->h * 4;
-            SDL_FreeSurface(img->second.surface);
-            s.images.erase(img);
-          }
-        } else {
-          auto snd = s.sounds.find(rk);
-          if (snd != s.sounds.end()) {
-            s.soundBytes -= snd->second.pcm.size();
-            s.sounds.erase(snd);
-          }
-        }
-        s.requestedBytes -= it->second.bytes;
-        it = s.requested.erase(it);
+        it = dropRequestedLocked(s, it);
       }
       if (s.stopping || s.released || s.requests.empty())
         return;
       e = s.requests.front();
       s.requests.pop_front();
       k = key(e.name);
+      if (e.urgent && !readyLocked(s, e.kind, k))
+        roomForUrgentLocked(s);
       if (readyLocked(s, e.kind, k) || s.requestedBytes >= requestBudget ||
-          (e.kind == 'I' && blockBudgetHigh()))
+          (e.kind == 'I' && (e.urgent ? urgentBlockHigh() : blockBudgetHigh())))
         continue;
       s.busy = k;
     }
@@ -781,15 +816,16 @@ void request(char kind, const std::string &name, bool urgent) {
       return;
     for (auto it = state->requests.begin(); it != state->requests.end(); ++it)
       if (it->kind == kind && key(it->name) == k) {
-        if (urgent && it != state->requests.begin()) {
+        if (urgent) {
           Entry e = *it;
+          e.urgent = true;
           state->requests.erase(it);
           state->requests.push_front(e);
         }
         return;
       }
     if (urgent)
-      state->requests.push_front({kind, 0.0, name});
+      state->requests.push_front({kind, 0.0, name, true});
     else if (state->requests.size() < requestQueueMax)
       state->requests.push_back({kind, 0.0, name});
     else

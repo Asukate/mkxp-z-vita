@@ -1444,6 +1444,208 @@ module HardRPGPictureBlank
   end
 end
 
+# Enemy gauges of C Winter's ATB ("敵ＡＰゲージ描画", ATB.ver(:enemy_gauge, 1.61)). Every enemy gets four
+# gauge sprites (HP, MP, TP, AP), and each one draws its 6-pixel bar into a bitmap the size of the
+# screen. Each gauge redraw (every ATB tick and status refresh) clears and re-uploads that whole
+# 640x480 bitmap, and each one is drawn every frame, shown or not: N.P.C. Dreams' Maruoris troop (six
+# enemies) has 24 of them, 29 MB, and battles there ran at 25-45 fps. Here each gauge gets a bitmap
+# the size of its bar (the area its draw ever touches, at the same origin), so the screen shows the
+# same pixels. Its position, set from the enemy sprite every frame, is only set again when something
+# it is computed from changed. Two variants: the stock script (BLACK SOULS II) and N.P.C. Dreams'
+# edit with gentlawk's overlap fix. Only when every method of the gauge sprite is one of their texts.
+module HardRPGEnemyGauge
+  # Methods every known variant shares.
+  COMMON = {
+    'Sprite_Enemy_Gauge#clear' => '210676534:2280262123:27',
+    'Sprite_Enemy_Gauge#refresh' => '2059531762:735255440:76',
+    'Sprite_Enemy_Gauge#draw_gauge' => '2790292231:3527374850:376',
+    'Sprite_Enemy_Gauge#gauge_data' => '2053967131:3508102825:298',
+  }.freeze
+  # Stock 1.61 (BLACK SOULS II): bar centred on the enemy.
+  STOCK = COMMON.merge(
+    'Sprite_Enemy_Gauge#initialize' => '4058670288:1798486292:518',
+    'Sprite_Enemy_Gauge#update_rect' => '2911233945:3661904369:182'
+  ).freeze
+  # N.P.C. Dreams: 1.61 with a gauge_x note offset, and gentlawk's update_rect on top, which calls
+  # this 1.61 one first (by its alias).
+  GENTLAWK = COMMON.merge(
+    'Sprite_Enemy_Gauge#initialize' => '398848513:1535886071:546',
+    'Sprite_Enemy_Gauge#update_rect' => '900242070:2331719809:165'
+  ).freeze
+  GENTLAWK_BASE = '2165163426:2702784520:176'
+  OWN = %i[clear draw_gauge gauge_data initialize refresh update_rect].freeze
+  BAR_HEIGHT = 6
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    # [file, line] of the aliased 1.61 update_rect under gentlawk's when it is that text.
+    def gentlawk_base
+      um = (Sprite_Enemy_Gauge.instance_method(:gentlawk_atb_gauge_update_rect) rescue nil)
+      loc = um && um.owner.equal?(Sprite_Enemy_Gauge) && um.source_location
+      index, src = loc && HardRPGKnownMethods.section_of(loc[0])
+      return nil unless src
+      text, line = HardRPGNative::Norm.methods(src)['Sprite_Enemy_Gauge#update_rect']
+      text && line == loc[1] && HardRPGKnownMethods.digest(text) == GENTLAWK_BASE ? loc : nil
+    end
+
+    def own_methods
+      (Sprite_Enemy_Gauge.instance_methods(false) + Sprite_Enemy_Gauge.private_instance_methods(false)).sort
+    end
+
+    # [:stock or :gentlawk, locations, base location] for the variant in place, or nil.
+    def find
+      if (locs = HardRPGKnownMethods.locate(GENTLAWK)) && (base = gentlawk_base)
+        [:gentlawk, locs, base]
+      elsif (locs = HardRPGKnownMethods.locate(STOCK))
+        [:stock, locs, nil]
+      end
+    end
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_enemy_gauge == false
+      return @status = 'off (no script)' unless defined?(Sprite_Enemy_Gauge) && defined?(HardRPGNative::Norm)
+      found = HardRPGVXAceScanCache.fetch(:enemy_gauge_v2) { find }
+      return @status = 'off (other script)' unless found && HardRPGKnownMethods.same?(found[1])
+      kind = found[0]
+      own = kind == :gentlawk ? (OWN + [:gentlawk_atb_gauge_update_rect]).sort : OWN.sort
+      return @status = 'off (other script)' unless own_methods == own && (kind == :stock || gentlawk_base == found[2])
+      Sprite_Enemy_Gauge.prepend(kind == :gentlawk ? GentlawkRect : StockRect)
+      Sprite_Enemy_Gauge.prepend(Small)
+      @status = "on (#{kind})"
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+
+  module Small
+    # draw_gauge fills (0, 0, @gauge_width, 6) and clear clears: nothing is drawn anywhere else.
+    def initialize(*args)
+      super
+      full = bitmap
+      return unless full && !full.disposed?
+      w = [[@gauge_width.to_i, 1].max, full.width].min
+      self.bitmap = Bitmap.new(w, [BAR_HEIGHT, full.height].min)
+      full.dispose
+    end
+  end
+
+  # The stock 1.61 update_rect, set only when something it is computed from changed (the enemy
+  # sprite calls it every frame).
+  module StockRect
+    def update_rect(x, y, z)
+      bz = @battler_sprite.z
+      return if @hardrpg_rect_x == x && @hardrpg_rect_y == y && @hardrpg_rect_bz == bz
+      self.x = x - @gauge_width / 2
+      self.y = y - @gauge_high
+      self.y += ATB::ENEMY_GAUGE_POS_DATA[@gauge_number]
+      self.z = bz + (@front_flag ? 1 : -1)
+      @hardrpg_rect_x = x; @hardrpg_rect_y = y; @hardrpg_rect_bz = bz
+    end
+  end
+
+  # gentlawk's update_rect and the 1.61 one it calls first, as one: the same final x, y and z,
+  # set only when something they are computed from changed (each enemy sprite calls it twice a frame).
+  module GentlawkRect
+    def update_rect(x, y, z)
+      bs = @battler_sprite
+      bz = bs.z
+      zoom = bs.zoom_x
+      return if @hardrpg_rect_x == x && @hardrpg_rect_y == y && @hardrpg_rect_bz == bz && @hardrpg_rect_zoom == zoom
+      self.x = x - @gauge_x
+      self.y = y - @gauge_high * zoom
+      self.y += ATB::ENEMY_GAUGE_POS_DATA[@gauge_number]
+      self.z = bz + (@front_flag ? 100 : -1)
+      @hardrpg_rect_x = x; @hardrpg_rect_y = y; @hardrpg_rect_bz = bz; @hardrpg_rect_zoom = zoom
+    end
+  end
+end
+
+# One battle status redraw per frame. Battle scripts often call Window_BattleStatus#refresh (the
+# default one: clear, draw every actor) many times before the screen next shows: N.P.C. Dreams' ATB
+# redraws it once for every battler's turn end, up to 16 times in one frame, 250-350 ms of stat
+# reads and text where the player sees only the last. Here refresh only marks the window; it is
+# drawn once, either right before the next frame (or screen capture) or as soon as any code uses its
+# contents (to draw more on it, read it or replace it), so every drawing still lands in the same
+# order. Only when the window's refresh in place is the default text.
+module HardRPGStatusRedraw
+  KNOWN = { 'Window_BattleStatus#refresh' => '388198202:1143672765:41' }.freeze
+
+  @status = nil
+  @pending = []
+  class << self
+    attr_reader :status
+
+    def mark(window)
+      @pending << window
+    end
+
+    def flush
+      return if @pending.empty?
+      list = @pending
+      @pending = []
+      list.each { |w| w.hardrpg_redraw_now }
+    end
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_status_redraw == false
+      return @status = 'off (no script)' unless defined?(Window_BattleStatus) && defined?(HardRPGNative::Norm)
+      found = HardRPGVXAceScanCache.fetch(:status_redraw) { HardRPGKnownMethods.locate(KNOWN) }
+      # contents must be the engine's own: the Lazy one below stands in front of it.
+      own = (Window_BattleStatus.instance_method(:contents) rescue nil)
+      return @status = 'off (other script)' unless found && HardRPGKnownMethods.same?(found) &&
+                                                   own && own.source_location.nil?
+      Window_BattleStatus.prepend(Lazy)
+      Graphics.singleton_class.prepend(Before)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+
+  module Lazy
+    def refresh
+      return super if @hardrpg_redrawing || disposed?
+      unless @hardrpg_redraw
+        @hardrpg_redraw = true
+        HardRPGStatusRedraw.mark(self)
+      end
+      nil
+    end
+
+    def contents
+      hardrpg_redraw_now if @hardrpg_redraw
+      super
+    end
+
+    def hardrpg_redraw_now
+      return unless @hardrpg_redraw
+      @hardrpg_redraw = nil
+      return if disposed?
+      @hardrpg_redrawing = true
+      begin
+        refresh
+      ensure
+        @hardrpg_redrawing = nil
+      end
+    end
+  end
+
+  # Everything that shows or captures the screen.
+  module Before
+    %i[update freeze transition snap_to_bitmap fadeout fadein wait play_movie].each do |name|
+      next unless Graphics.respond_to?(name)
+      define_method(name) do |*args, &block|
+        HardRPGStatusRedraw.flush
+        super(*args, &block)
+      end
+    end
+  end
+end
+
 # Jet10985's pathfinder with Venima's changes ("Pathfinding & Event formations"), used by many VX
 # Ace games for chasers: every step of a chase runs a whole search from the chaser to the player.
 # Its open and closed lists are arrays searched one node at a time, so a search that gives up after
@@ -1864,6 +2066,8 @@ class << Graphics
       HardRPGSteadySprites.install
       HardRPGNoteEval.install
       HardRPGBattlePrefetch.install
+      HardRPGEnemyGauge.install
+      HardRPGStatusRedraw.install
       HardRPGVXAceScanCache.save
     end
     hardrpg_vxace_map_speedups_update(*args)
