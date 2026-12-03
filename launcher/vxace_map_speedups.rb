@@ -2195,6 +2195,47 @@ module HardRPGPartyUsable
   end
 end
 
+# Garbage collection after a save is loaded. Loading a save makes every object of the game state
+# at once (BLACK SOULS II: about 350,000), all young. Ruby makes an object old after it lives
+# through three collections, and until then each minor collection marks them all: the first two
+# after a load took 450-500 ms each, one frame each, a few seconds into play. The load itself
+# runs one; a minor and a full collection right after it make them old while the load screen
+# is still up.
+module HardRPGLoadGC
+  @status = nil
+  class << self
+    attr_reader :status, :last_ms
+
+    def collect
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      GC.start(full_mark: false)
+      # The last one full: Ruby sets its limit of old objects at a full collection, and with the
+      # limit of before the load, the next allocations ran a full one at once (LISA: 50 ms, and
+      # its sweep slowed the next frames).
+      GC.start
+      @last_ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t) * 1000
+    end
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_load_gc == false
+      return @status = 'off (no DataManager)' unless defined?(DataManager) && DataManager.respond_to?(:load_game_without_rescue)
+      DataManager.singleton_class.prepend(Hook)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+
+  module Hook
+    def load_game_without_rescue(*args)
+      r = super
+      HardRPGLoadGC.collect if r
+      r
+    end
+  end
+end
+
 # Battle log. Stock Window_BattleLog#refresh clears the log and draws every line again, and it
 # runs for each line added, replaced or taken back, so a turn's fourth line draws four lines of
 # text (BLACK SOULS II: a third of its slowest battle frames' script time went to battle log
@@ -2976,6 +3017,8 @@ end
 class << Graphics
   alias_method :hardrpg_vxace_map_speedups_update, :update
   def update(*args)
+    # The first save is loaded before any map frame (title or load screen): this one goes in at once.
+    HardRPGLoadGC.install unless HardRPGLoadGC.status
     if !HardRPGRefreshFilter.status && defined?(SceneManager) && defined?(Scene_Map) &&
        (SceneManager.scene.is_a?(Scene_Map) rescue false)
       HardRPGRefreshFilter.install
