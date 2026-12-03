@@ -225,6 +225,8 @@ namespace Tex16
 /* Set while Bitmap(filename) builds the texture of a decoded file. */
 static bool fileLoad = false;
 static const char *fileName = nullptr;
+/* Set by Bitmap::setExactLoads: file loads stay ordinary 32-bit textures. */
+static bool force32 = false;
 static int mode = -1; /* 0 off, 1 on, 2 on but soft alpha stays 32-bit */
 static const size_t minPixels = 4096;
 struct Stats
@@ -2237,6 +2239,13 @@ void Bitmap::suspendImageReuse(bool suspend)
         releaseReusedImages();
 }
 
+bool Bitmap::setExactLoads(bool on)
+{
+    const bool was = Tex16::force32;
+    Tex16::force32 = on;
+    return was;
+}
+
 Bitmap::Bitmap(const char *filename)
 {
     FrameProfile::Scope profile(FrameProfile::BitmapFile);
@@ -2262,7 +2271,14 @@ Bitmap::Bitmap(const char *filename)
     if (!hiresBitmap)
     {
         ReusedImage reused;
-        if (takeReused(filename, reused))
+        bool fromPool = takeReused(filename, reused);
+        if (fromPool && Tex16::force32 && reused.tex.fmt16)
+        {
+            /* Kept as 16-bit: drawing into it would read the file again. */
+            shState->texPool().release(reused.tex);
+            fromPool = false;
+        }
+        if (fromPool)
         {
             p = new BitmapPrivate(this);
             p->gl = reused.tex;
@@ -2977,7 +2993,7 @@ void Bitmap::initFromSurface(SDL_Surface *imgSurf, Bitmap *hiresBitmap, bool for
         uint8_t fmt16 = 0;
         const int storeW = crop.active() ? crop.width : imgSurf->w;
         const int storeH = crop.active() ? crop.height : imgSurf->h;
-        if (Tex16::fileLoad && !hiresBitmap && !forceMega && Tex16::currentMode() &&
+        if (Tex16::fileLoad && !Tex16::force32 && !hiresBitmap && !forceMega && Tex16::currentMode() &&
             !Tex16::excluded(Tex16::fileName) &&
             size_t(storeW) * storeH >= Tex16::minPixels &&
             (crop.active() || imgSurf->pitch == storeW * 4))

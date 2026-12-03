@@ -66,8 +66,19 @@ constexpr double keepMs = 8.0;
 constexpr Uint32 requestLifeMs = 20000;
 constexpr size_t requestQueueMax = 64;
 constexpr size_t historyMax = 400;
-// Longest wait for a file the worker is preparing (see waitWhileBusy).
+// Longest wait for a file the worker is preparing (see waitWhileBusy). An urgent
+// one is needed now and the worker has started on it: what is left of its
+// decode is shorter than the game thread reading and decoding it again
+// (BLACK SOULS II's last phase: battlers of 65-110 ms, asked for 0.2 s ahead).
 constexpr Uint32 busyWaitMs = 40;
+constexpr Uint32 busyUrgentWaitMs = 150;
+
+// What happened to requests (System.prefetch_stats; diagnostics only).
+struct Counts {
+  unsigned prepared = 0, preparedUrgent = 0, skipBudget = 0, skipBudgetUrgent = 0, skipCeiling = 0,
+           skipCeilingUrgent = 0, expired = 0, taken = 0, takenKept = 0, busyWaits = 0, busyTimeouts = 0;
+};
+Counts counts;
 
 struct Entry {
   char kind; // 'I' image, 'S' sound
@@ -96,6 +107,7 @@ struct State {
   std::set<std::string> seen;        // keys used or loaded this session
   bool dirty = false;
   std::string busy;                  // key the worker is decoding
+  bool busyUrgent = false;           // ...for an urgent request (see waitWhileBusy)
   struct Prepared {
     SDL_Surface *surface;
     double ms;
@@ -212,8 +224,14 @@ void waitWhileHeld(State &s) {
     SDL_Delay(2);
 }
 
+// Set by the worker while it prepares an urgent request (see readAll).
+bool readingUrgent = false;
+
 // Reads the whole file in 64 KB pieces, waiting before each while the game
-// thread is loading a file (see ForegroundLoad), then closes ops.
+// thread is loading a file (see ForegroundLoad), then closes ops. An urgent
+// file does not wait: the game needs it within a moment, and while the game
+// thread loads file after file (a battle event transforming seven enemies),
+// the quiet the worker waits for never comes before the game asks for it.
 bool readAll(SDL_RWops &ops, std::vector<uint8_t> &out) {
   constexpr size_t piece = 64 * 1024;
   constexpr Uint32 longestWaitMs = 2000; // never starve the worker for good
@@ -223,7 +241,8 @@ bool readAll(SDL_RWops &ops, std::vector<uint8_t> &out) {
     out.resize(size_t(length));
     for (size_t done = 0; ok && done < out.size();) {
       const Uint32 waitStart = SDL_GetTicks();
-      while ((foregroundLoads.load(std::memory_order_relaxed) > 0 ||
+      while (!readingUrgent &&
+             (foregroundLoads.load(std::memory_order_relaxed) > 0 ||
               SDL_GetTicks() - foregroundEnded.load(std::memory_order_relaxed) < quietMs) &&
              SDL_GetTicks() - waitStart < longestWaitMs)
         SDL_Delay(1);
@@ -386,6 +405,7 @@ void prepare(State &s, const Entry &e, const std::string &k, bool requested) {
   Sound sound;
   FileInfo file;
   bool ok = false;
+  readingUrgent = requested && e.urgent;
   try {
     if (e.kind == 'I') {
       ImageHandler h;
@@ -406,8 +426,10 @@ void prepare(State &s, const Entry &e, const std::string &k, bool requested) {
   } catch (...) {
     ok = false; // a file that no longer exists: the game will report it itself
   }
+  readingUrgent = false;
   Lock hold(s.lock);
   s.busy.clear();
+  s.busyUrgent = false;
   // A planned file the game already loaded is not needed; a requested one is
   // (the game asked for it again).
   if (ok && !s.stopping && !s.released && (requested || !s.seen.count(k))) {
@@ -474,12 +496,27 @@ dropRequestedLocked(State &s, std::unordered_map<std::string, State::Requested>:
 // Battles ask for every animation a turn might show; the one an action is
 // about to show must not wait behind them (N.P.C. Dreams: enemy skill sheets
 // decoded on the game thread, 100-400 ms, while the budget held unused ones).
+// Then urgent files that waited over urgentStaleMs: an action or event shows
+// its files within a few seconds, so one not taken by then most likely was
+// never needed (BLACK SOULS II: phase 8's seven battlers were turned away by
+// a budget full of such files, and decoded on the game thread, 100 ms each).
+constexpr Uint32 urgentStaleMs = 3000;
+
 void roomForUrgentLocked(State &s) {
+  const Uint32 now = SDL_GetTicks();
   while (s.requestedBytes >= requestBudget) {
-    auto oldest = s.requested.end();
-    for (auto it = s.requested.begin(); it != s.requested.end(); ++it)
-      if (!it->second.urgent && (oldest == s.requested.end() || it->second.at < oldest->second.at))
-        oldest = it;
+    auto oldest = s.requested.end(), stale = s.requested.end();
+    for (auto it = s.requested.begin(); it != s.requested.end(); ++it) {
+      if (!it->second.urgent) {
+        if (oldest == s.requested.end() || it->second.at < oldest->second.at)
+          oldest = it;
+      } else if (now - it->second.at >= urgentStaleMs &&
+                 (stale == s.requested.end() || it->second.at < stale->second.at)) {
+        stale = it;
+      }
+    }
+    if (oldest == s.requested.end())
+      oldest = stale;
     if (oldest == s.requested.end())
       return;
     dropRequestedLocked(s, oldest);
@@ -500,6 +537,7 @@ void serveRequests(State &s) {
           ++it;
           continue;
         }
+        ++counts.expired;
         it = dropRequestedLocked(s, it);
       }
       if (s.stopping || s.released || s.requests.empty())
@@ -509,10 +547,19 @@ void serveRequests(State &s) {
       k = key(e.name);
       if (e.urgent && !readyLocked(s, e.kind, k))
         roomForUrgentLocked(s);
-      if (readyLocked(s, e.kind, k) || s.requestedBytes >= requestBudget ||
-          (e.kind == 'I' && (e.urgent ? urgentBlockHigh() : blockBudgetHigh())))
+      if (readyLocked(s, e.kind, k))
         continue;
+      if (s.requestedBytes >= requestBudget) {
+        ++(e.urgent ? counts.skipBudgetUrgent : counts.skipBudget);
+        continue;
+      }
+      if (e.kind == 'I' && (e.urgent ? urgentBlockHigh() : blockBudgetHigh())) {
+        ++(e.urgent ? counts.skipCeilingUrgent : counts.skipCeiling);
+        continue;
+      }
+      ++(e.urgent ? counts.preparedUrgent : counts.prepared);
       s.busy = k;
+      s.busyUrgent = e.urgent;
     }
     prepare(s, e, k, true);
   }
@@ -660,11 +707,16 @@ void stop() {
 // game thread then loads the file itself and the worker's copy is dropped.
 static bool waitWhileBusy(State &s, const std::string &k) {
   const Uint32 began = SDL_GetTicks();
+  if (s.busy == k)
+    ++counts.busyWaits;
   while (s.busy == k) {
     const Uint32 waited = SDL_GetTicks() - began;
-    if (waited >= busyWaitMs)
+    const Uint32 longest = s.busyUrgent ? busyUrgentWaitMs : busyWaitMs;
+    if (waited >= longest) {
+      ++counts.busyTimeouts;
       return false;
-    SDL_CondWaitTimeout(s.changed, s.lock, busyWaitMs - waited);
+    }
+    SDL_CondWaitTimeout(s.changed, s.lock, longest - waited);
   }
   return true;
 }
@@ -688,6 +740,8 @@ SDL_Surface *takeImage(const std::string &name, FileInfo *file) {
       state->images.erase(found);
       state->imageBytes -= size_t(surface->w) * surface->h * 4;
       const bool requested = state->requested.count("I" + k) != 0;
+      if (requested)
+        ++counts.taken;
       unmarkRequested(*state, 'I', k);
       // Keep the original of an expensive one for the next load; the game
       // gets a copy. A requested one is not copied (that is a large memcpy
@@ -700,6 +754,7 @@ SDL_Surface *takeImage(const std::string &name, FileInfo *file) {
     } else {
       for (auto it = state->kept.begin(); it != state->kept.end(); ++it)
         if (it->key == k) {
+          ++counts.takenKept;
           state->kept.splice(state->kept.begin(), state->kept, it);
           surface = copyOf(it->surface);
           if (file)
@@ -804,6 +859,22 @@ void releaseMemory() {
     state->requestedBytes = 0;
   }
   SDL_CondBroadcast(state->changed);
+}
+
+std::string statsText() {
+  char text[512];
+  if (!state)
+    return "off";
+  Lock hold(state->lock);
+  const Counts &c = counts;
+  snprintf(text, sizeof(text),
+           "prepared=%u prepared_urgent=%u skip_budget=%u skip_budget_urgent=%u skip_ceiling=%u "
+           "skip_ceiling_urgent=%u expired=%u taken=%u taken_kept=%u busy_waits=%u busy_timeouts=%u "
+           "queue=%u requested_bytes=%u image_bytes=%u",
+           c.prepared, c.preparedUrgent, c.skipBudget, c.skipBudgetUrgent, c.skipCeiling, c.skipCeilingUrgent,
+           c.expired, c.taken, c.takenKept, c.busyWaits, c.busyTimeouts, unsigned(state->requests.size()),
+           unsigned(state->requestedBytes), unsigned(state->imageBytes));
+  return text;
 }
 
 void request(char kind, const std::string &name, bool urgent) {

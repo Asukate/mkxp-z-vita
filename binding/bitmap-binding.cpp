@@ -194,6 +194,24 @@ RB_METHOD_GUARD(bitmapInitialize) {
 }
 RB_METHOD_GUARD_END
 
+/* Bitmap.__hardrpg_new32(path): Bitmap.new(path) as an ordinary 32-bit
+ * texture. A dithered 16-bit image that is then copied or drawn into (the
+ * stock Cache's hue-changed copies) is decoded from its file a second time
+ * to get exact pixels: 300-400 ms on the Vita for an animation sheet. */
+static VALUE bitmapNew32Body(VALUE args) {
+    return rb_class_new_instance(1, &RARRAY_PTR(args)[1], RARRAY_PTR(args)[0]);
+}
+static VALUE bitmapNew32Restore(VALUE was) {
+    Bitmap::setExactLoads(RTEST(was));
+    return Qnil;
+}
+static VALUE bitmapNew32(int argc, VALUE *argv, VALUE self) {
+    rb_check_arity(argc, 1, 1);
+    const bool was = Bitmap::setExactLoads(true);
+    return rb_ensure(bitmapNew32Body, rb_ary_new_from_args(2, self, argv[0]),
+                     bitmapNew32Restore, was ? Qtrue : Qfalse);
+}
+
 RB_METHOD_GUARD(bitmapWidth) {
     RB_UNUSED_PARAM;
     
@@ -1184,6 +1202,7 @@ void bitmapBindingInit() {
     
     _rb_define_method(klass, "initialize", bitmapInitialize);
     _rb_define_method(klass, "initialize_copy", bitmapInitializeCopy);
+    rb_define_singleton_method(klass, "__hardrpg_new32", RUBY_METHOD_FUNC(bitmapNew32), -1);
     
     _rb_define_method(klass, "width", bitmapWidth);
     _rb_define_method(klass, "__hardrpg_version", bitmapContentVersion);

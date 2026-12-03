@@ -53,6 +53,9 @@ void keepImage(const std::string &name, SDL_Surface *surface, double ms, const F
 // game is about to use it). Any thread; cheap.
 void request(char kind, const std::string &name, bool urgent = false);
 
+// Counts of what happened to requests, for diagnostics (System.prefetch_stats).
+std::string statsText();
+
 // Called by the game thread after a load it had to do itself.
 void noteImage(const std::string &name, double ms);
 void noteSound(const std::string &name, double ms);

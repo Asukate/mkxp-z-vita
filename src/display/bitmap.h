@@ -40,6 +40,10 @@ class Bitmap : public Disposable
 {
 public:
 	Bitmap(const char *filename);
+	/* While on, file loads make ordinary 32-bit textures (no dithered 16-bit
+	 * storage): for an image drawn into at once, such as a hue-changed copy.
+	 * Returns the previous setting. */
+	static bool setExactLoads(bool on);
 	Bitmap(int width, int height, bool isHires = false);
 	Bitmap(void *pixeldata, int width, int height);
 	Bitmap(TEXFBO &other);

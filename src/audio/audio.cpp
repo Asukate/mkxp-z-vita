@@ -420,6 +420,11 @@ void Audio::sePlay(const char *filename,
 	p->se.play(fullPath, volume, pitch);
 }
 
+bool Audio::seHolds(const char *filename)
+{
+	return p->se.bufferHash.contains(resolveVitaAudioPath("Audio/SE/", filename));
+}
+
 void Audio::seStop()
 {
 	p->se.stop();

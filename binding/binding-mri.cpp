@@ -255,6 +255,7 @@ RB_METHOD(mkxpCpuCount);
 RB_METHOD(mkxpSystemMemory);
 RB_METHOD(mkxpVitaMemorySnapshot);
 RB_METHOD(mkxpPrefetchAsset);
+RB_METHOD(mkxpPrefetchStats);
 RB_METHOD(mkxpVitaVglFreeCheck);
 RB_METHOD(mkxpVitaTex16Stats);
 #ifdef __vita__
@@ -483,6 +484,7 @@ static void mriBindingInit() {
     _rb_define_module_function(mod, "memory", mkxpSystemMemory);
     _rb_define_module_function(mod, "vita_memory_snapshot", mkxpVitaMemorySnapshot);
     _rb_define_module_function(mod, "prefetch_asset", mkxpPrefetchAsset);
+    _rb_define_module_function(mod, "prefetch_stats", mkxpPrefetchStats);
     _rb_define_module_function(mod, "vita_vgl_free_check", mkxpVitaVglFreeCheck);
     _rb_define_module_function(mod, "vita_tex16_stats", mkxpVitaTex16Stats);
 #ifdef __vita__
@@ -853,10 +855,26 @@ RB_METHOD(mkxpPrefetchAsset) {
     const char kind = argv[0] == ID2SYM(rb_intern("sound")) ? 'S' : 'I';
     if (kind == 'I' && Bitmap::hasReusedImage(RSTRING_PTR(name)))
         return Qfalse;
+    /* A sound effect already played and kept needs no read: a request for it would only take
+     * room in the worker's budget until it expired. */
+    if (kind == 'S' && shState->audio().seHolds(RSTRING_PTR(name)))
+        return Qfalse;
     AssetPrefetch::request(kind, std::string(RSTRING_PTR(name), RSTRING_LEN(name)), argc > 2 && RTEST(argv[2]));
     return Qtrue;
 #else
     return Qfalse;
+#endif
+}
+
+/* System.prefetch_stats: what happened to prefetch requests so far (diagnostics). */
+RB_METHOD(mkxpPrefetchStats) {
+    RB_UNUSED_PARAM;
+    rb_check_arity(argc, 0, 0);
+#ifdef __vita__
+    const std::string text = AssetPrefetch::statsText();
+    return rb_utf8_str_new(text.data(), text.size());
+#else
+    return rb_utf8_str_new_cstr("off");
 #endif
 }
 

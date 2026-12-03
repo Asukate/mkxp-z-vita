@@ -739,8 +739,9 @@ end
 # a sheet decodes up to 7 MB (100-400 ms on the Vita, N.P.C. Dreams), and the
 # first play of its sound effects reads and decodes them too. Once an action
 # is chosen (or a battle starts) its animation is known, so the engine's
-# prefetch worker prepares those files on another core. Nothing the game does
-# changes: it loads the same files, they are only ready sooner.
+# prefetch worker prepares those files on another core. The same goes for the
+# files a troop event will load once it starts (see event_list). Nothing the
+# game does changes: it loads the same files, they are only ready sooner.
 module HardRPGBattlePrefetch
   @status = nil
   class << self
@@ -753,18 +754,43 @@ module HardRPGBattlePrefetch
             else []
             end
       ids.each do |i|
-        a = i.to_i > 0 && $data_animations && $data_animations[i]
-        next unless a
-        [a.animation1_name, a.animation2_name].each do |n|
-          System.prefetch_asset(:image, "Graphics/Animations/#{n}", urgent) unless n.to_s.empty?
-        end
-        (a.timings || []).each do |t|
-          n = t.se && t.se.name
-          System.prefetch_asset(:sound, "Audio/SE/#{n}", urgent) unless n.to_s.empty?
+        animation_assets(i).each do |kind, path|
+          # A sheet the game's Cache holds needs no read: asking for it would only fill the
+          # worker's 8 MB of waiting files and push out the ones still to load.
+          next if kind == :image && cached_image?(path)
+          System.prefetch_asset(kind, path, urgent)
         end
       end
     rescue StandardError
       nil
+    end
+
+    # Stock Cache keys a bitmap by its folder and file name, which is the path asked for here.
+    def cached_image?(path)
+      cache = defined?(Cache) && Cache.instance_variable_get(:@cache)
+      return false unless cache.is_a?(Hash) && (b = cache[path])
+      !(b.disposed? rescue true)
+    end
+
+    # The files an animation loads: its two sheets and the sound effects of its timings. Built
+    # once per animation id ($data_animations does not change during play).
+    def animation_assets(i)
+      @anim_assets ||= {}
+      list = @anim_assets[i]
+      return list if list
+      list = []
+      a = i.to_i > 0 && $data_animations && $data_animations[i]
+      if a
+        [a.animation1_name, a.animation2_name].each do |n|
+          list << [:image, "Graphics/Animations/#{n}"] unless n.to_s.empty?
+        end
+        (a.timings || []).each do |t|
+          n = t.se && t.se.name
+          list << [:sound, "Audio/SE/#{n}"] unless n.to_s.empty?
+        end
+        list.uniq!
+      end
+      @anim_assets[i] = list
     end
 
     def action(act)
@@ -779,6 +805,11 @@ module HardRPGBattlePrefetch
     # tenth of the script time of its slowest frames).
     def actor_choices(actor)
       return unless actor
+      # Asked at most every 5 s per actor: a request waits up to 20 s for the game to take it.
+      now = Graphics.frame_count
+      seen = (@choices_at ||= {}.compare_by_identity)[actor]
+      return if seen && now - seen < 300 && now >= seen
+      @choices_at[actor] = now
       ids = [-1]
       actor.skills.each { |sk| ids << sk.animation_id if sk } if actor.respond_to?(:skills)
       ids.uniq!
@@ -787,8 +818,75 @@ module HardRPGBattlePrefetch
       nil
     end
 
+    # A troop event (a page, or a common event the troop runs) starts: the files its commands
+    # will load are asked for now, urgent, so another core decodes them while the event shows its
+    # first messages and effects. BLACK SOULS II's Grand Guignol changes phase this way: a new
+    # battle back (up to 621 ms to decode on the game thread) and new battlers (seven at 100 ms
+    # each in its last phase), 2-3 s after the page starts. A file the game's Cache holds is not
+    # asked for, nor one asked for in the last 10 s.
+    def event_list(list)
+      return unless list.is_a?(Array) && !list.empty?
+      assets = (@event_assets ||= {}.compare_by_identity)[list] ||= event_scan(list, {}, [])
+      return if assets.empty?
+      now = Graphics.frame_count
+      sent = (@event_sent ||= {})
+      # Urgent requests go to the front of the worker's queue: sent last to first, they are
+      # prepared first to last.
+      assets.reverse_each do |kind, path|
+        t = sent[path]
+        next if t && now - t < 600 && now >= t
+        next if kind == :image && cached_image?(path)
+        sent[path] = now
+        System.prefetch_asset(kind, path, true)
+      end
+    rescue StandardError
+      nil
+    end
+
+    EVENT_IMAGES_MAX = 24
+
+    def event_scan(list, seen, out)
+      list.each do |cmd|
+        break if out.size >= EVENT_IMAGES_MAX
+        next unless cmd.respond_to?(:code) && (prm = cmd.parameters).is_a?(Array)
+        case cmd.code
+        when 283 # Change Battle Back
+          out << [:image, "Graphics/Battlebacks1/#{prm[0]}"] unless prm[0].to_s.empty?
+          out << [:image, "Graphics/Battlebacks2/#{prm[1]}"] unless prm[1].to_s.empty?
+        when 231 # Show Picture
+          out << [:image, "Graphics/Pictures/#{prm[1]}"] unless prm[1].to_s.empty?
+        when 336 # Enemy Transform
+          e = $data_enemies && $data_enemies[prm[1].to_i]
+          out << [:image, "Graphics/Battlers/#{e.battler_name}"] if e && !e.battler_name.to_s.empty?
+        when 337 # Show Battle Animation
+          out.concat(animation_assets(prm[1].to_i))
+        when 339 # Force Action
+          sk = $data_skills && $data_skills[prm[2].to_i]
+          out.concat(animation_assets(sk.animation_id)) if sk && sk.animation_id.to_i > 0
+        when 250 # Play SE
+          n = prm[0].respond_to?(:name) && prm[0].name
+          out << [:sound, "Audio/SE/#{n}"] unless n.to_s.empty?
+        when 117 # Call Common Event
+          id = prm[0].to_i
+          ce = !seen[id] && $data_common_events && $data_common_events[id]
+          if ce && ce.list.is_a?(Array)
+            seen[id] = true
+            event_scan(ce.list, seen, out)
+          end
+        end
+      end
+      out.uniq!
+      # Images first, in the order the event uses them: an event's battlers and battle backs are
+      # needed sooner than most of its sound effects (BLACK SOULS II's last phase transforms seven
+      # enemies, one every 0.15 s, starting 0.2 s after its page starts).
+      out.sort_by!.with_index { |(kind, _), i| [kind == :image ? 0 : 1, i] }
+      out
+    end
+
     # What the battle will show first: the party's attacks and the enemies' skills.
     def battle_start
+      @choices_at = nil
+      @event_sent = nil
       $game_party.battle_members.each { |m| animation(-1, m) }
       $game_troop.members.each do |e|
         e.enemy.actions.each { |act| sk = $data_skills[act.skill_id]; animation(sk.animation_id) if sk && sk.animation_id >= 0 }
@@ -816,6 +914,18 @@ module HardRPGBattlePrefetch
           r
         end
       end)
+      if defined?(Game_Interpreter) && Game_Interpreter.method_defined?(:setup) && defined?(Game_Troop)
+        Game_Interpreter.prepend(Module.new do
+          def setup(list, *args)
+            r = super
+            if $game_party && $game_party.in_battle && $game_troop.respond_to?(:interpreter) &&
+               $game_troop.interpreter.equal?(self)
+              HardRPGBattlePrefetch.event_list(list)
+            end
+            r
+          end
+        end)
+      end
       Scene_Battle.prepend(Module.new do
         def start(*args)
           HardRPGBattlePrefetch.battle_start
@@ -1699,8 +1809,9 @@ end
 # each call builds the path string and looks it up two or three times (BLACK SOULS II's Grand
 # Guignol: 12% of the battle's Ruby time). Here a lookup that returned a bitmap gives that same
 # bitmap again while it is not disposed and the cache has not changed since (same hash, same size,
-# no Cache.clear); anything else takes the stock path. Only when every Cache method involved is the
-# stock text.
+# no Cache.clear); anything else takes the stock path. A hue-changed image is loaded 32-bit and
+# changed in place instead of copied from a 16-bit one (see hue_changed_bitmap). Only when every
+# Cache method involved is the stock text.
 module HardRPGCacheLookup
   KNOWN = {
     'load_bitmap' => '2913352449:4211100012:208',
@@ -1756,6 +1867,21 @@ module HardRPGCacheLookup
         ((@hardrpg_fast[folder_name] ||= {})[filename] ||= {})[hue] = b
       end
       b
+    end
+
+    # A hue-changed sheet (animations, battlers) is the file loaded as an ordinary 32-bit image
+    # and hue-changed in place. Stock clones the cached normal image first; that image is stored
+    # as dithered 16-bit, so the copy decoded its file a second time to get exact pixels (BLACK
+    # SOULS II: 130-416 ms per enemy skill animation, after the 50-580 ms of the first load).
+    # The normal image is not cached on the way, as it is only loaded for the copy; one already
+    # cached is still copied as before.
+    def hue_changed_bitmap(path, hue)
+      cache = @cache
+      key = [path, hue]
+      return super if !cache || include?(key) || include?(path) || !Bitmap.respond_to?(:__hardrpg_new32)
+      b = Bitmap.__hardrpg_new32(path)
+      b.hue_change(hue)
+      cache[key] = b
     end
 
     def clear(*args)
@@ -2064,6 +2190,126 @@ module HardRPGPartyUsable
   module Fast
     def usable?(item)
       return false unless RPG::Item === item || RPG::Skill === item
+      super
+    end
+  end
+end
+
+# Battle log. Stock Window_BattleLog#refresh clears the log and draws every line again, and it
+# runs for each line added, replaced or taken back, so a turn's fourth line draws four lines of
+# text (BLACK SOULS II: a third of its slowest battle frames' script time went to battle log
+# text). Here the lines equal to the ones already drawn stay, and the log is cleared and drawn
+# from the first changed line down, by the class's own draw_line. A line that could draw
+# differently now (an escape code that reads the game's state: \V, \N, \P, \G, or one of another
+# script) is drawn again with everything below it. Anything else that touches the log's
+# contents, or a new contents bitmap, makes the next refresh a full one. Only while refresh,
+# draw_line and draw_background are known texts and contents is the engine's own.
+module HardRPGBattleLog
+  KNOWN = {
+    'Window_BattleLog#refresh' => '3897672445:3364494825:80',
+    'Window_BattleLog#draw_background' => '1108671835:928980812:84'
+  }.freeze
+  STOCK_LINE = '3910685501:2704946312:141'
+  # EnDlEss DREamER's damage popup (BLACK SOULS II): draws one centred line in its FF message
+  # mode, else calls the draw_line it replaced (ed_damage_popup_draw_line), which must be stock.
+  ED_LINE = '1122367903:3233834767:289'
+  # Escape codes that draw the same whenever they are drawn: colour, icon, font size.
+  STATIC = /\\(?:[CI]\[\d+\]|[{}])/i
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def steady?(line)
+      !line.include?('\\') || !line.gsub(STATIC, '').include?('\\')
+    end
+
+    # Where draw_line is a known text: stock, or the damage popup's with stock beneath it.
+    def draw_line_found
+      key = 'Window_BattleLog#draw_line'
+      stock = HardRPGKnownMethods.locate(key => STOCK_LINE)
+      return stock if stock
+      ed = HardRPGKnownMethods.locate(key => ED_LINE)
+      return nil unless ed && Window_BattleLog.method_defined?(:ed_damage_popup_draw_line)
+      loc = Window_BattleLog.instance_method(:ed_damage_popup_draw_line).source_location
+      index, src = loc && HardRPGKnownMethods.section_of(loc[0])
+      text, at = src && HardRPGNative::Norm.methods(src)[key]
+      return nil unless text && at == loc[1] && HardRPGKnownMethods.digest(text) == STOCK_LINE
+      ed
+    end
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_battle_log == false
+      return @status = 'off (no script)' unless defined?(Window_BattleLog) && defined?(HardRPGNative::Norm)
+      found = HardRPGVXAceScanCache.fetch(:battle_log_v2) { HardRPGKnownMethods.locate(KNOWN) }
+      line = HardRPGVXAceScanCache.fetch(:battle_log_line) { draw_line_found }
+      own = (Window_BattleLog.instance_method(:contents) rescue nil)
+      return @status = 'off (other script)' unless found && HardRPGKnownMethods.same?(found) &&
+                                                   line && HardRPGKnownMethods.same?(line) &&
+                                                   own && own.source_location.nil?
+      Window_BattleLog.prepend(Kept)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+
+  module Kept
+    def refresh
+      lines = @lines
+      drawn = @hardrpg_log_drawn
+      unless drawn && !@hardrpg_log_touched && lines.is_a?(Array) && !disposed?
+        @hardrpg_log_drawing = true
+        begin
+          result = super
+        ensure
+          @hardrpg_log_drawing = nil
+        end
+        hardrpg_log_note(@lines)
+        return result
+      end
+      k = 0
+      n = drawn.size < lines.size ? drawn.size : lines.size
+      while k < n
+        l = lines[k]
+        break unless l.is_a?(String) && drawn[k] == l && HardRPGBattleLog.steady?(l)
+        k += 1
+      end
+      @hardrpg_log_drawing = true
+      begin
+        draw_background
+        c = contents
+        y = k == 0 ? 0 : item_rect(k).y
+        if y <= 0
+          c.clear
+        elsif y < c.height
+          c.clear_rect(0, y, c.width, c.height - y)
+        end
+        i = k
+        while i < lines.size
+          draw_line(i)
+          i += 1
+        end
+      ensure
+        @hardrpg_log_drawing = nil
+      end
+      hardrpg_log_note(lines)
+    end
+
+    def hardrpg_log_note(lines)
+      @hardrpg_log_touched = nil
+      @hardrpg_log_drawn = lines.is_a?(Array) ? lines.map { |l| l.is_a?(String) ? (l.frozen? ? l : l.dup) : nil } : nil
+      nil
+    end
+
+    def contents
+      @hardrpg_log_touched = true unless @hardrpg_log_drawing
+      super
+    end
+
+    def contents=(bitmap)
+      @hardrpg_log_drawn = nil
       super
     end
   end
@@ -2753,6 +2999,7 @@ class << Graphics
       HardRPGBattleFace.install
       HardRPGLazyRows.install
       HardRPGPartyUsable.install
+      HardRPGBattleLog.install
       HardRPGVXAceScanCache.save
     end
     hardrpg_vxace_map_speedups_update(*args)

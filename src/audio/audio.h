@@ -65,6 +65,8 @@ public:
 	            int volume = 100,
 	            int pitch = 100);
 	void seStop();
+	/* The sound effect player already holds this file's samples (game thread only). */
+	bool seHolds(const char *filename);
 
 	void setupMidi();
 	double bgmPos(int track = 0);
