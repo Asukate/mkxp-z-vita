@@ -77,6 +77,22 @@ struct ReleaseVersion {
     return pre.size() < o.pre.size();
   }
 };
+// Release list addresses, new repository name first (see UpdateCheck).
+inline const char *releaseApiUrl(int index) {
+  return index == 0
+             ? "https://api.github.com/repos/Asukate/HardRPG/releases?per_page=10"
+             : "https://api.github.com/repos/Asukate/mkxp-z-vita/releases?per_page=10";
+}
+// Release pages a notice may link to: both names while the repository moves.
+inline bool releasePageUrl(const std::string &url) {
+  for (const char *prefix : {"https://github.com/Asukate/HardRPG/releases/tag/",
+                             "https://github.com/Asukate/mkxp-z-vita/releases/tag/"}) {
+    std::string p(prefix);
+    if (url.size() > p.size() && url.compare(0, p.size(), p) == 0)
+      return true;
+  }
+  return false;
+}
 struct ReleaseNotice {
   std::string tag, name, body, url;
 };
@@ -123,9 +139,7 @@ inline ReleaseNotice newerRelease(const std::string &payload,
             (current.pre.empty() && !candidate.pre.empty()))
           continue;
         auto url = o.at("html_url").as_string();
-        const std::string prefix =
-            "https://github.com/Asukate/mkxp-z-vita/releases/tag/";
-        if (url.compare(0, prefix.size(), prefix) != 0 || url.size() > 512 ||
+        if (!releasePageUrl(url) || url.size() > 512 ||
             url.find_first_of("\r\n\t ") != std::string::npos)
           continue;
         ReleaseNotice found;

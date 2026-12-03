@@ -37,39 +37,47 @@ struct UpdateCheck::State {
                       curl_off_t) {
     return static_cast<State *>(ptr)->cancel ? 1 : 0;
   }
+  // Release list as GitHub serves it. Returns the HTTP status, 0 when no
+  // answer came back. The payload holds the body of the last request.
+  long request(const char *url) {
+    payload.clear();
+    CURL *curl = curl_easy_init();
+    if (!curl)
+      return 0;
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "HardRPG/" HARDRPG_VERSION_TAG);
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 6000L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+#ifdef __vita__
+    curl_easy_setopt(curl, CURLOPT_CAINFO, "app0:/ca-certificates.crt");
+#endif
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, this);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, this);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    long status = 0;
+    auto rc = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_cleanup(curl);
+    return rc == CURLE_OK ? status : 0;
+  }
   void fetch() {
     NetSession session;
-    bool online = session.online();
-    if (online && !cancel) {
-      CURL *curl = curl_easy_init();
-      if (curl) {
-        curl_easy_setopt(curl, CURLOPT_URL,
-                         "https://api.github.com/repos/Asukate/mkxp-z-vita/"
-                         "releases?per_page=10");
-        curl_easy_setopt(curl, CURLOPT_USERAGENT,
-                         "HardRPG/" HARDRPG_VERSION_TAG);
-        curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
-        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, 3000L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, 6000L);
-        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-#ifdef __vita__
-        curl_easy_setopt(curl, CURLOPT_CAINFO, "app0:/ca-certificates.crt");
-#endif
-        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write);
-        curl_easy_setopt(curl, CURLOPT_WRITEDATA, this);
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress);
-        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, this);
-        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-        long status = 0;
-        auto rc = curl_easy_perform(curl);
-        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
-        if (rc == CURLE_OK && status == 200 && !cancel)
-          notice = newerRelease(payload, HARDRPG_VERSION_TAG, &retrieved);
-        curl_easy_cleanup(curl);
-      }
+    if (session.online() && !cancel) {
+      // The repository is moving from Asukate/mkxp-z-vita to Asukate/HardRPG.
+      // Ask under the new name first; until the rename GitHub answers 404
+      // there, and the old name still serves the list.
+      long status = request(releaseApiUrl(0));
+      if (status == 404 && !cancel)
+        status = request(releaseApiUrl(1));
+      if (status == 200 && !cancel)
+        notice = newerRelease(payload, HARDRPG_VERSION_TAG, &retrieved);
     }
     payload.clear();
     done.store(true, std::memory_order_release);

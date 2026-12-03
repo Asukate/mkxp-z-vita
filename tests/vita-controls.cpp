@@ -184,6 +184,32 @@ int main() {
   assert(!retrieved);
   assert(newerRelease(std::string(262145, 'x'), "v0.3.0-alpha").tag.empty());
   {
+    // Release pages under the new repository name are accepted as well as
+    // the old one; other repositories are not.
+    auto page = [](const std::string &url) {
+      return "[{\"draft\":false,\"prerelease\":false,\"tag_name\":"
+             "\"v0.4.0\",\"html_url\":\"" + url + "\"}]";
+    };
+    assert(newerRelease(page("https://github.com/Asukate/HardRPG/releases/tag/"
+                             "v0.4.0"),
+                        "v0.3.0")
+               .tag == "v0.4.0");
+    assert(newerRelease(page("https://github.com/Asukate/mkxp-z-vita/releases/"
+                             "tag/v0.4.0"),
+                        "v0.3.0")
+               .tag == "v0.4.0");
+    assert(newerRelease(page("https://github.com/Someone/HardRPG/releases/tag/"
+                             "v0.4.0"),
+                        "v0.3.0")
+               .tag.empty());
+    assert(newerRelease(page("https://github.com/Asukate/HardRPG/releases/"
+                             "tag/"),
+                        "v0.3.0")
+               .tag.empty());
+    assert(std::string(releaseApiUrl(0)).find("/Asukate/HardRPG/") !=
+           std::string::npos);
+  }
+  {
     // A button mapped to a keyboard key holds that key and no RGSS action;
     // the other buttons keep their actions.
     ControlProfile keys;
