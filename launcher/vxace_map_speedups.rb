@@ -1899,6 +1899,176 @@ module HardRPGBattleFace
   end
 end
 
+# Item and skill lists. Stock refresh draws every row of the list, also the rows below the window's
+# view: BLACK SOULS II's battle item list has 48 rows, which took 60 ms on the Vita each time it
+# opened. Here refresh draws the rows in view, and a row that comes into view (scrolling, a taller
+# window) is drawn just before it shows, by the class's own draw_item. A row drawn or cleared
+# by anything else is not drawn again. Only for classes where refresh, draw_all_items, item_rect,
+# draw_item and clear_item are not redefined below the stock text, so rows sit where stock puts them.
+module HardRPGLazyRows
+  LISTS = {
+    'Window_ItemList' => { 'Window_ItemList#refresh' => '2471938205:2002916908:57' },
+    'Window_SkillList' => { 'Window_SkillList#refresh' => '2471938205:2002916908:57' }
+  }.freeze
+  BASE = {
+    'Window_Selectable#draw_all_items' => '3736093345:598873076:53',
+    'Window_Selectable#item_rect' => '598328856:655638055:180',
+    'Window_Selectable#clear_item' => '1308607122:2541098494:59'
+  }.freeze
+  OWN = %i[refresh draw_all_items item_rect draw_item clear_item].freeze
+
+  @status = nil
+  @ok = {}
+  class << self
+    attr_reader :status
+
+    # klass draws its rows with the stock layout: no class or module between it and Rows
+    # (re)defines one of OWN.
+    def lazy?(klass)
+      v = @ok[klass]
+      return v unless v.nil?
+      ok = false
+      klass.ancestors.each do |a|
+        if a.equal?(Rows)
+          ok = true
+          break
+        end
+        break if OWN.any? { |m| a.method_defined?(m, false) || a.private_method_defined?(m, false) }
+      end
+      @ok[klass] = ok
+    end
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_lazy_rows == false
+      return @status = 'off (no script)' unless defined?(Window_Selectable) && defined?(HardRPGNative::Norm)
+      base = HardRPGVXAceScanCache.fetch(:lazy_rows_base) { HardRPGKnownMethods.locate(BASE) }
+      return @status = 'off (other script)' unless base && HardRPGKnownMethods.same?(base)
+      on = []
+      LISTS.each do |cname, want|
+        next unless Object.const_defined?(cname)
+        found = HardRPGVXAceScanCache.fetch(:"lazy_rows_#{cname}") { HardRPGKnownMethods.locate(want) }
+        next unless found && HardRPGKnownMethods.same?(found)
+        Object.const_get(cname).prepend(Rows)
+        on << cname
+      end
+      @status = on.empty? ? 'off (other script)' : "on (#{on.join(' ')})"
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+
+  module Rows
+    def refresh
+      return super unless HardRPGLazyRows.lazy?(self.class)
+      make_item_list
+      create_contents
+      n = item_max
+      @hardrpg_rows = Array.new(n, true)
+      @hardrpg_rows_left = n
+      @hardrpg_rows_view = nil
+      hardrpg_draw_rows
+    end
+
+    def create_contents
+      @hardrpg_rows = nil
+      super
+    end
+
+    def draw_item(index, *rest)
+      rows = @hardrpg_rows
+      if rows && rows[index]
+        rows[index] = nil
+        @hardrpg_rows = nil if (@hardrpg_rows_left -= 1) <= 0
+      end
+      super
+    end
+
+    def clear_item(index)
+      rows = @hardrpg_rows
+      if rows && rows[index]
+        rows[index] = nil
+        @hardrpg_rows = nil if (@hardrpg_rows_left -= 1) <= 0
+      end
+      super
+    end
+
+    def oy=(value)
+      super
+      hardrpg_draw_rows if @hardrpg_rows
+    end
+
+    def height=(value)
+      super
+      hardrpg_draw_rows if @hardrpg_rows
+    end
+
+    def update
+      hardrpg_draw_rows if @hardrpg_rows
+      super
+    end
+
+    # Draws the rows not drawn yet that are in view, and the row after them.
+    def hardrpg_draw_rows
+      return if disposed?
+      h = item_height
+      return if h <= 0
+      top = oy
+      view = [top, height, padding, padding_bottom]
+      return if view == @hardrpg_rows_view
+      @hardrpg_rows_view = view
+      first = top / h
+      first = 0 if first < 0
+      last = (top + height - padding - padding_bottom - 1) / h + 1
+      cols = col_max
+      i = first * cols
+      stop = (last + 1) * cols
+      while i < stop && (rows = @hardrpg_rows)
+        draw_item(i) if rows[i]
+        i += 1
+      end
+    end
+  end
+end
+
+# Party usable checks. Item lists ask $game_party.usable? for every item the party holds (BLACK SOULS
+# II's battle item list: 391, of them 262 weapons and armors), and stock asks each member, whose
+# stock usable? is false for anything that is not an item or a skill. Here that answer comes
+# without asking the members. Only while both methods are the stock text and Game_Actor keeps
+# Game_BattlerBase's usable?.
+module HardRPGPartyUsable
+  KNOWN = {
+    'Game_Party#usable?' => '3353755274:2922583584:61',
+    'Game_BattlerBase#usable?' => '3758195069:83441076:150'
+  }.freeze
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_party_usable == false
+      return @status = 'off (no script)' unless defined?(Game_Party) && defined?(Game_Actor) && defined?(RPG::Item) &&
+                                               defined?(HardRPGNative::Norm)
+      found = HardRPGVXAceScanCache.fetch(:party_usable) { HardRPGKnownMethods.locate(KNOWN) }
+      return @status = 'off (other script)' unless found && HardRPGKnownMethods.same?(found) &&
+                                                   Game_Actor.instance_method(:usable?).owner.equal?(Game_BattlerBase)
+      Game_Party.prepend(Fast)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+
+  module Fast
+    def usable?(item)
+      return false unless RPG::Item === item || RPG::Skill === item
+      super
+    end
+  end
+end
+
 # Item and state objects, asked for by every feature list build (equipment and states).
 # - Default Game_BaseItem#object asks is_skill?, is_item?, is_weapon? and is_armor? in turn, each a
 #   method call comparing @class; this compares @class itself, in the same order.
@@ -2581,6 +2751,8 @@ class << Graphics
       HardRPGFeatureLists.install
       HardRPGObjects.install
       HardRPGBattleFace.install
+      HardRPGLazyRows.install
+      HardRPGPartyUsable.install
       HardRPGVXAceScanCache.save
     end
     hardrpg_vxace_map_speedups_update(*args)
