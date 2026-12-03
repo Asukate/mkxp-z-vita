@@ -685,7 +685,8 @@ module HardRPGNoteEval
                            remove_buff erase_buff on_battle_start on_battle_end],
       'Game_Actor' => %i[setup change_equip force_change_equip trade_item_with_party discard_equip
                          release_unequippable_items refresh change_exp change_level level_up level_down
-                         learn_skill forget_skill change_class add_param actor_preserve actor_reverse],
+                         learn_skill forget_skill change_class add_param actor_preserve actor_reverse
+                         add_partner remove_partner change_partner max_spirits= setup_spirit],
       'Game_Enemy' => %i[transform],
       'Game_Unit' => %i[on_battle_start on_battle_end],
       'Game_Party' => %i[gain_item add_actor remove_actor setup_starting_members add_field_state remove_field_state],
@@ -1860,6 +1861,114 @@ module HardRPGBattlerChecks
   end
 end
 
+# Battle status faces (BLACK SOULS II's face script, ED::BTL_FACE_RECT_*): draw_battle_face draws a
+# strip of the actor's face from Cache.face and then disposes that cached face, so every status
+# redraw (each action and turn) loads and decodes the face file again: about 46 ms per actor on
+# the Vita, the largest single cost of BLACK SOULS II's battle stalls. This draws the same strip
+# and keeps the face in the cache, as every other face the game draws stays.
+module HardRPGBattleFace
+  KNOWN = { 'Window_Base#draw_battle_face' => '1712626770:2894228523:347' }.freeze
+  KEPT = <<~'RUBY'
+    def draw_battle_face(face_name, face_index, x, y, size = 96)
+      bitmap = Cache.face(face_name)
+      rect = Rect.new(0,0,0,0)
+      rect.x = face_index % 4 * 96 + ED::BTL_FACE_RECT_X
+      rect.y = face_index / 4 * 96 + ED::BTL_FACE_RECT_Y
+      rect.width = ED::BTL_FACE_RECT_WIDTH
+      rect.height = ED::BTL_FACE_RECT_HEIGHT
+      self.contents.blt(x, y, bitmap, rect)
+    end
+  RUBY
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_battle_face == false
+      return @status = 'off (no script)' unless defined?(Window_Base) && defined?(ED) && defined?(HardRPGNative::Norm) &&
+                                               Window_Base.method_defined?(:draw_battle_face)
+      found = HardRPGVXAceScanCache.fetch(:battle_face) { HardRPGKnownMethods.locate(KNOWN) }
+      return @status = 'off (other script)' unless found && HardRPGKnownMethods.same?(found)
+      Window_Base.class_eval(KEPT, '(battle face kept)', 1)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+end
+
+# Item and state objects, asked for by every feature list build (equipment and states).
+# - Default Game_BaseItem#object asks is_skill?, is_item?, is_weapon? and is_armor? in turn, each a
+#   method call comparing @class; this compares @class itself, in the same order.
+# - Default Game_BattlerBase#states looks up each state id in a block; values_at does the same
+#   lookups in one call.
+module HardRPGObjects
+  # The default class checks and object are one block of text: is_skill? at its first line.
+  BASE_ITEM = { 'Game_BaseItem#is_skill?' => '1801954515:2562950938:389' }.freeze
+  # Lines of the others after is_skill?'s line, in the default text.
+  BASE_ITEM_LINES = { is_item?: 1, is_weapon?: 2, is_armor?: 3, object: 8 }.freeze
+  STATES = { 'Game_BattlerBase#states' => '3730567365:4013626153:51' }.freeze
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def base_item_ok?
+      return false unless defined?(Game_BaseItem)
+      found = HardRPGVXAceScanCache.fetch(:base_item_object) { HardRPGKnownMethods.locate(BASE_ITEM) }
+      return false unless found && HardRPGKnownMethods.same?(found)
+      file, line = found['Game_BaseItem#is_skill?']
+      BASE_ITEM_LINES.all? do |name, off|
+        um = (Game_BaseItem.instance_method(name) rescue nil)
+        um && um.owner.equal?(Game_BaseItem) && um.source_location == [file, line + off]
+      end
+    end
+
+    def states_ok?
+      found = HardRPGVXAceScanCache.fetch(:battler_states) { HardRPGKnownMethods.locate(STATES) }
+      found && HardRPGKnownMethods.same?(found) && HardRPGBattlerChecks.inherited?(%i[states])
+    end
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_objects == false
+      return @status = 'off (no script)' unless defined?(Game_BattlerBase) && defined?(HardRPGNative::Norm)
+      on = []
+      if base_item_ok?
+        Game_BaseItem.prepend(BaseItem)
+        on << 'items'
+      end
+      if states_ok?
+        Game_BattlerBase.prepend(States)
+        on << 'states'
+      end
+      @status = on.empty? ? 'off (other script)' : "on (#{on.join(', ')})"
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+
+  module BaseItem
+    def object
+      c = @class
+      return $data_skills[@item_id]  if c == RPG::Skill
+      return $data_items[@item_id]   if c == RPG::Item
+      return $data_weapons[@item_id] if c == RPG::Weapon
+      return $data_armors[@item_id]  if c == RPG::Armor
+      return nil
+    end
+  end
+
+  module States
+    def states
+      ids = @states
+      ids.empty? ? [] : $data_states.values_at(*ids)
+    end
+  end
+end
+
 # Feature lists. Every stat, rate and skill check of the default scripts asks features(code) or
 # features_with_id(code, id), which join the features of every feature object (actor, class,
 # equipment, states) into a new list and then filter it: in battle that is thousands of lists a
@@ -1868,6 +1977,10 @@ end
 # objects in the same order, each with the same features list of the same length; anything else
 # builds them again as the default scripts do. Callers get their own copy each time. The lists
 # live in a table beside the battlers, never on them, so saves stay as they were.
+# Asking feature_objects itself (states, equipment, class) was then most of the cost, so while no
+# method that changes a battler, the party, a variable or a switch ran since (the counter of
+# HardRPGNoteEval::StateEpoch, bumped once per frame too) and the state ids are the same, the
+# lists are used without asking it.
 module HardRPGFeatureLists
   KNOWN = {
     'Game_BattlerBase#all_features' => '2910537604:3496876584:72',
@@ -1888,6 +2001,7 @@ module HardRPGFeatureLists
       found = HardRPGVXAceScanCache.fetch(:feature_lists) { HardRPGKnownMethods.locate(KNOWN) }
       return @status = 'off (other script)' unless found && HardRPGKnownMethods.same?(found) &&
                                                    HardRPGBattlerChecks.inherited?(%i[all_features features features_with_id])
+      HardRPGNoteEval::StateEpoch.install
       Game_BattlerBase.prepend(Kept)
       @status = 'on'
     rescue StandardError => e
@@ -1896,10 +2010,14 @@ module HardRPGFeatureLists
   end
 
   module Kept
-    # [objects, their features lists, those lists' sizes, joined list, by code, by code and id]
+    # [objects, their features lists, those lists' sizes, joined list, by code, by code and id,
+    #  counter when last checked, state ids then]
     def hardrpg_feature_lists
-      fo = feature_objects
       k = KEPT[self]
+      e = $hardrpg_state_epoch
+      return k if k && e && k[6] == e && k[7] == @states
+      fo = feature_objects
+      fresh = e && e == $hardrpg_state_epoch
       if k && fo.is_a?(Array)
         objs = k[0]
         n = fo.size
@@ -1914,11 +2032,16 @@ module HardRPGFeatureLists
             break unless f.equal?(lists[i]) && f.size == sizes[i]
             i += 1
           end
-          return k if i == n
+          if i == n
+            k[6] = fresh ? e : nil
+            k[7] = @states.dup if fresh && k[7] != @states
+            return k
+          end
         end
       end
       lists = fo.map(&:features)
-      KEPT[self] = [fo.dup, lists, lists.map(&:size), fo.inject([]) { |r, obj| r + obj.features }, {}, {}]
+      KEPT[self] = [fo.dup, lists, lists.map(&:size), fo.inject([]) { |r, obj| r + obj.features }, {}, {},
+                    fresh ? e : nil, fresh && @states ? @states.dup : nil]
     end
 
     def all_features
@@ -2456,6 +2579,8 @@ class << Graphics
       HardRPGBattlerChecks.install
       HardRPGTomoaky.install
       HardRPGFeatureLists.install
+      HardRPGObjects.install
+      HardRPGBattleFace.install
       HardRPGVXAceScanCache.save
     end
     hardrpg_vxace_map_speedups_update(*args)
