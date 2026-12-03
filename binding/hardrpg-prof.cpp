@@ -12,6 +12,8 @@
 **   HardRPGProf.reset
 **   HardRPGProf.dump(path, label, top = 80)   # appends a text report
 **   HardRPGProf.stats                         # {samples:, frame:, lost:, seconds:}
+**   HardRPGProf.commit(keep)                  # once per frame: keep this frame's samples in
+**                                             # the slow-frame report too (keep = it was slow)
 **
 ** Off unless a script calls start; nothing runs before that.
 */
@@ -57,8 +59,31 @@ std::atomic<bool> g_inRegister{false}; /* the sampler is inside rb_workqueue_reg
 uint32_t g_samples = 0;
 uint64_t g_startTicks = 0;
 std::unordered_map<VALUE, Count> g_counts;
+/* Slow frames: the samples of the frame being run wait in g_buf (count, frames..., top Ruby
+ * frame) until commit says whether that frame was slow. */
+std::unordered_map<VALUE, Count> g_slowCounts;
+uint32_t g_slowSamples = 0, g_slowFrames = 0;
+bool g_bufOn = false;
+std::vector<VALUE> g_buf;
 VALUE g_keep = Qnil; /* frames seen, kept alive for the report */
 std::unordered_set<VALUE> g_known;
+
+void accumulate(std::unordered_map<VALUE, Count> &counts, const VALUE *frames, int n, VALUE topRb) {
+    /* inclusive: once per sample per method, even when it recurses */
+    for (int i = 0; i < n; ++i) {
+        bool seen = false;
+        for (int j = 0; j < i; ++j)
+            if (frames[j] == frames[i]) {
+                seen = true;
+                break;
+            }
+        if (!seen)
+            counts[frames[i]].incl++;
+    }
+    counts[frames[0]].self++;
+    if (!NIL_P(topRb))
+        counts[topRb].selfRb++;
+}
 
 void takeSample(void *) {
     g_pending = false;
@@ -80,20 +105,12 @@ void takeSample(void *) {
         if (NIL_P(topRb) && !NIL_P(rb_profile_frame_path(f)))
             topRb = f;
     }
-    /* inclusive: once per sample per method, even when it recurses */
-    for (int i = 0; i < n; ++i) {
-        bool seen = false;
-        for (int j = 0; j < i; ++j)
-            if (frames[j] == frames[i]) {
-                seen = true;
-                break;
-            }
-        if (!seen)
-            g_counts[frames[i]].incl++;
+    accumulate(g_counts, frames, n, topRb);
+    if (g_bufOn && g_buf.size() < (1u << 20)) {
+        g_buf.push_back((VALUE)n);
+        g_buf.insert(g_buf.end(), frames, frames + n);
+        g_buf.push_back(topRb);
     }
-    g_counts[frames[0]].self++;
-    if (!NIL_P(topRb))
-        g_counts[topRb].selfRb++;
 }
 
 int samplerThread(void *) {
@@ -151,8 +168,27 @@ VALUE profStop(VALUE) {
     return Qnil;
 }
 
+VALUE profCommit(VALUE, VALUE keep) {
+    g_bufOn = true;
+    if (RTEST(keep) && !g_buf.empty()) {
+        g_slowFrames++;
+        for (size_t i = 0; i < g_buf.size();) {
+            int n = (int)g_buf[i];
+            accumulate(g_slowCounts, &g_buf[i + 1], n, g_buf[i + 1 + n]);
+            g_slowSamples++;
+            i += n + 2;
+        }
+    }
+    g_buf.clear();
+    return Qnil;
+}
+
 VALUE profReset(VALUE) {
     g_counts.clear();
+    g_slowCounts.clear();
+    g_slowSamples = 0;
+    g_slowFrames = 0;
+    g_buf.clear();
     g_samples = 0;
     g_frameSamples = 0;
     g_lost = 0;
@@ -205,6 +241,7 @@ VALUE profDump(int argc, VALUE *argv, VALUE) {
     fprintf(fp, "== %s\nseconds=%.1f interval_us=%d script_samples=%u frame_samples=%u lost=%u asked=%u\n",
             label.c_str(), seconds(), g_intervalUs.load(), g_samples, frame, g_lost.load(), g_asked.load());
     fprintf(fp, "script share=%.1f%%\n", total ? 100.0 * g_samples / total : 0.0);
+    uint32_t all = g_samples;
     auto section = [&](const char *title, uint32_t Count::*field) {
         std::sort(v.begin(), v.end(), [&](const auto &a, const auto &b) { return a.second.*field > b.second.*field; });
         fprintf(fp, "-- %s (%% of script samples)\n", title);
@@ -212,13 +249,21 @@ VALUE profDump(int argc, VALUE *argv, VALUE) {
             uint32_t c = v[i].second.*field;
             if (!c)
                 break;
-            fprintf(fp, "%6.2f%%\t%u\t%s\n", g_samples ? 100.0 * c / g_samples : 0.0, c,
+            fprintf(fp, "%6.2f%%\t%u\t%s\n", all ? 100.0 * c / all : 0.0, c,
                     frameName(v[i].first).c_str());
         }
     };
     section("inclusive", &Count::incl);
     section("self (top of stack, C included)", &Count::self);
     section("self Ruby (top script method)", &Count::selfRb);
+    if (g_slowSamples) {
+        v.assign(g_slowCounts.begin(), g_slowCounts.end());
+        all = g_slowSamples;
+        fprintf(fp, "slow frames=%u samples=%u\n", g_slowFrames, g_slowSamples);
+        section("slow frames: inclusive", &Count::incl);
+        section("slow frames: self (top of stack, C included)", &Count::self);
+        section("slow frames: self Ruby (top script method)", &Count::selfRb);
+    }
     fclose(fp);
     return Qtrue;
 }
@@ -243,5 +288,6 @@ void hardrpgProfInit() {
     rb_define_module_function(m, "reset", RUBY_METHOD_FUNC(profReset), 0);
     rb_define_module_function(m, "dump", RUBY_METHOD_FUNC(profDump), -1);
     rb_define_module_function(m, "stats", RUBY_METHOD_FUNC(profStats), 0);
+    rb_define_module_function(m, "commit", RUBY_METHOD_FUNC(profCommit), 1);
     rb_set_end_proc(profAtExit, Qnil);
 }

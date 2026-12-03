@@ -415,6 +415,26 @@ module HardRPGNoteEval
       @add_fo_by_condition_flag = nil
       fo + fa
     RUBY
+    # "最大レベル限界突破特徴" (level cap break): every actor stat read evals one note per feature object
+    # (BLACK SOULS II: 5% of a battle's Ruby time).
+    'Game_Actor#olextend_data_2' => <<~'RUBY'.chomp,
+      def olextend_data_2
+      data = 100
+      feature_objects.each {|f| data += eval(f.olv_extend) - 100}
+      return 0 if data == 0
+      data = data.to_f / 100
+      return data
+    RUBY
+    # "防御状態無視" (void guard): each guard check evals a note per feature object and per skill
+    # of the attacker, nearly always "0" (BLACK SOULS II: 5% of its slowest battle frames).
+    'Game_Battler#void_guard_check' => <<~'RUBY'.chomp,
+      def void_guard_check(user, item)
+      return false if !user or !item
+      pec = user.feature_objects.inject(0) {|result, f| result += eval(f.f_void_guard_rate)}
+      pec += eval(item.is_void_guard_rate)
+      pec += user.skills.inject(0) {|result, s| result += eval(s.f_void_guard_rate)} if user.actor? && V_GUARD::S_VAL
+      pec > rand(100)
+    RUBY
     'Game_Actor#feature_objects' => <<~'RUBY'.chomp,
       def feature_objects
       if @add_fo_by_condition_flag
@@ -437,8 +457,19 @@ module HardRPGNoteEval
   @status = nil
   @cache = {}.compare_by_identity
   @seen = {}.compare_by_identity
+  @numbers = {}.compare_by_identity
   class << self
     attr_reader :status
+
+    # The number a note formula string is when it is a plain number, else false (the caller
+    # evals it in place). Looked up by identity: notes keep their strings.
+    def number(text)
+      v = @numbers[text]
+      return v unless v.nil?
+      v = text.is_a?(String) && text.match?(NUMBER) ? (text.include?('.') ? Float(text) : Integer(text, 10)) : false
+      @numbers[text] = v if @numbers.size < SEEN_LIMIT
+      v
+    end
 
     # The formula's value, or the block's (an eval in the calling method) when it must run in place.
     # The note strings are the same objects on every call (each item keeps its parsed notes), so
@@ -563,7 +594,7 @@ module HardRPGNoteEval
       return @status = 'off (not VX Ace)' unless Kernel.respond_to?(:rgss_main, true)
       return @status = 'off (no native events)' unless defined?(HardRPGNative::Norm)
       return @status = 'off (no battlers)' unless defined?(Game_BattlerBase) && defined?(Game_Battler)
-      found = HardRPGVXAceScanCache.fetch(:hoshigata_formulas_v3) do
+      found = HardRPGVXAceScanCache.fetch(:hoshigata_formulas_v5) do
         defs = HardRPGRefreshFilter.definitions($RGSS_SCRIPTS || [], %w[Game_BattlerBase Game_Battler Game_Actor Game_Enemy RPG])
         keys = STOCK.keys.map { |key| [key, check(defs, key, STOCK[key], key.end_with?('#feature_objects'))] }
         keys << ['Game_Enemy#feature_objects', check(defs, 'Game_Enemy#feature_objects', STOCK['Game_Actor#feature_objects'], true)]
@@ -600,6 +631,18 @@ module HardRPGNoteEval
           .sub('eval(a[1])', 'HardRPGNoteEval.value(self, Game_Battler, a[1]) { |hardrpg_formula| eval(hardrpg_formula) }') + "\nend",
           '(note formula speedup)', 1)
         out << 'conditional features'
+      end
+      if (section = found['Game_Actor#olextend_data_2']) && current?('Game_Actor', :olextend_data_2, section)
+        Game_Actor.class_eval(STOCK['Game_Actor#olextend_data_2']
+          .sub('eval(f.olv_extend)', 'HardRPGNoteEval.value(self, Game_Actor, f.olv_extend) { |hardrpg_formula| eval(hardrpg_formula) }') + "\nend",
+          '(note formula speedup)', 1)
+        out << 'level cap break'
+      end
+      if (section = found['Game_Battler#void_guard_check']) && current?('Game_Battler', :void_guard_check, section)
+        Game_Battler.class_eval(STOCK['Game_Battler#void_guard_check']
+          .gsub(/eval\(((?:f|s|item)\.(?:f|is)_void_guard_rate)\)/) { "((hardrpg_n = HardRPGNoteEval.number(#{$1})) ? hardrpg_n : eval(#{$1}))" } + "\nend",
+          '(note formula speedup)', 1)
+        out << 'void guard'
       end
       out << 'feature lists kept until something changes' if out.include?('conditional features') && install_feature_memo(found)
       @status = out.empty? ? 'off (none)' : "on (#{out.join(', ')})"
@@ -730,11 +773,15 @@ module HardRPGBattlePrefetch
       nil
     end
 
-    # What this actor may pick: the attack and every usable skill.
+    # What this actor may pick: the attack and every skill it has. Not only the usable ones:
+    # checking each skill's cost and seals took longer than the requests (BLACK SOULS II: a
+    # tenth of the script time of its slowest frames).
     def actor_choices(actor)
       return unless actor
-      animation(-1, actor)
-      actor.usable_skills.each { |sk| animation(sk.animation_id, actor) } if actor.respond_to?(:usable_skills)
+      ids = [-1]
+      actor.skills.each { |sk| ids << sk.animation_id if sk } if actor.respond_to?(:skills)
+      ids.uniq!
+      ids.each { |id| animation(id, actor) }
     rescue StandardError
       nil
     end
@@ -1646,6 +1693,343 @@ module HardRPGStatusRedraw
   end
 end
 
+# Stock Cache lookups. Sprite_Battler#update_bitmap asks Cache.battler for its picture on every
+# frame (twice with an aura script), and windows ask Cache.system for the icon sheet on every icon:
+# each call builds the path string and looks it up two or three times (BLACK SOULS II's Grand
+# Guignol: 12% of the battle's Ruby time). Here a lookup that returned a bitmap gives that same
+# bitmap again while it is not disposed and the cache has not changed since (same hash, same size,
+# no Cache.clear); anything else takes the stock path. Only when every Cache method involved is the
+# stock text.
+module HardRPGCacheLookup
+  KNOWN = {
+    'load_bitmap' => '2913352449:4211100012:208',
+    'normal_bitmap' => '28167168:1859985948:95',
+    'hue_changed_bitmap' => '221022862:410466596:161',
+    'include?' => '2950460178:1994659022:60',
+    'clear' => '1880939685:3085701437:50',
+  }.freeze
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def stock?
+      parsed = {}
+      KNOWN.all? do |name, digest|
+        um = (Cache.method(name).unbind rescue nil)
+        loc = um && um.owner.equal?(Cache.singleton_class) && um.source_location
+        index, src = loc && HardRPGKnownMethods.section_of(loc[0])
+        next false unless src
+        text, line = (parsed[index] ||= HardRPGNative::Norm.methods(src))["Cache.self##{name}"]
+        text && line == loc[1] && HardRPGKnownMethods.digest(text) == digest
+      end
+    end
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_cache_lookup == false
+      return @status = 'off (no script)' unless defined?(Cache) && defined?(HardRPGNative::Norm)
+      return @status = 'off (other script)' unless stock?
+      Cache.singleton_class.prepend(Fast)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+
+  module Fast
+    def load_bitmap(folder_name, filename, hue = 0)
+      cache = @cache
+      if cache && (fast = @hardrpg_fast) && @hardrpg_fast_of.equal?(cache) && @hardrpg_fast_size == cache.size &&
+         (by = fast[folder_name]) && (hues = by[filename]) && (b = hues[hue]) && !b.disposed?
+        return b
+      end
+      b = super
+      cache = @cache
+      unless filename.empty?
+        unless @hardrpg_fast_of.equal?(cache) && @hardrpg_fast_size == cache.size
+          @hardrpg_fast = {}
+          @hardrpg_fast_of = cache
+          @hardrpg_fast_size = cache.size
+        end
+        ((@hardrpg_fast[folder_name] ||= {})[filename] ||= {})[hue] = b
+      end
+      b
+    end
+
+    def clear(*args)
+      @hardrpg_fast = nil
+      super
+    end
+  end
+end
+
+# Battler state checks done every frame in battle.
+# - Default Game_BattlerBase#buff_icons walks all 8 buff levels to build an icon list, and status
+#   windows and enemy status sprites ask for it every frame. With no buff or debuff the list is
+#   empty, so that case answers [] at once.
+# - Saba's enemy status sprite ("Sprite_EnemyStatus", BLACK SOULS II, N.P.C. Dreams) checks each
+#   frame whether any enemy changed, comparing new states and buff_icons arrays with the last ones
+#   drawn. With the default states and buff_icons those arrays follow the battler's state ids and
+#   buff levels one to one, so those are compared instead, without building arrays. It still
+#   redraws exactly when the game's own check would.
+module HardRPGBattlerChecks
+  BUFFS = {
+    'Game_BattlerBase#buff_icons' => '2268734321:2347247924:116',
+    'Game_BattlerBase#buff_icon_index' => '521985996:694895886:215',
+  }.freeze
+  SABA = {
+    'Game_BattlerBase#states' => '3730567365:4013626153:51',
+    'Sprite_EnemyStatus#no_change?' => '3062876326:1008963499:390',
+    'Sprite_EnemyStatus#save_enemy_status' => '3846328979:1416724429:349',
+  }.freeze
+  NO_BUFFS = Array.new(8, 0).freeze
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    # Game_Actor and Game_Enemy use Game_BattlerBase's own method.
+    def inherited?(names)
+      %w[Game_Actor Game_Enemy].all? do |c|
+        Object.const_defined?(c) &&
+          names.all? { |n| (Object.const_get(c).instance_method(n).owner rescue nil).equal?(Game_BattlerBase) }
+      end
+    end
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_battler_checks == false
+      return @status = 'off (no script)' unless defined?(Game_BattlerBase) && defined?(HardRPGNative::Norm)
+      buffs = HardRPGVXAceScanCache.fetch(:battler_buffs) { HardRPGKnownMethods.locate(BUFFS) }
+      buffs = nil unless buffs && HardRPGKnownMethods.same?(buffs) && inherited?(%i[buff_icons buff_icon_index])
+      saba = nil
+      if buffs && defined?(Sprite_EnemyStatus)
+        saba = HardRPGVXAceScanCache.fetch(:saba_enemy_status) { HardRPGKnownMethods.locate(SABA) }
+        saba = nil unless saba && HardRPGKnownMethods.same?(saba) && inherited?(%i[states])
+      end
+      return @status = 'off (other script)' unless buffs
+      Game_BattlerBase.include(Readers)
+      Game_BattlerBase.prepend(Buffs)
+      Sprite_EnemyStatus.prepend(SabaCheck) if saba
+      @status = saba ? 'on (buffs, enemy status)' : 'on (buffs)'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+
+  # Plain readers for the battler's state ids and buff levels (never changed through them).
+  module Readers
+    def hardrpg_state_ids
+      @states
+    end
+
+    def hardrpg_buffs
+      @buffs
+    end
+  end
+
+  module Buffs
+    def buff_icons
+      @buffs == NO_BUFFS ? [] : super
+    end
+  end
+
+  module SabaCheck
+    def no_change?
+      ids = @hardrpg_state_ids
+      return super unless ids && @enemy_hps
+      buffs = @hardrpg_buffs
+      sprites = @enemy_sprites
+      sprites.size.times do |i|
+        enemy = sprites[i].battler
+        return false unless @enemy_hps[i] == enemy.hp
+        return false unless @enemy_mps[i] == enemy.mp
+        return false unless @enemy_exists[i] == enemy.exist?
+        return false unless ids[i] == enemy.hardrpg_state_ids
+        return false unless buffs[i] == enemy.hardrpg_buffs
+      end
+      true
+    end
+
+    def save_enemy_status
+      super
+      @hardrpg_state_ids = @enemy_sprites.map { |s| s.battler.hardrpg_state_ids.dup }
+      @hardrpg_buffs = @enemy_sprites.map { |s| s.battler.hardrpg_buffs.dup }
+    end
+  end
+end
+
+# Feature lists. Every stat, rate and skill check of the default scripts asks features(code) or
+# features_with_id(code, id), which join the features of every feature object (actor, class,
+# equipment, states) into a new list and then filter it: in battle that is thousands of lists a
+# second (BLACK SOULS II: a quarter of the script time in its slowest frames). The joined and
+# filtered lists are kept per battler and used again while feature_objects gives the same
+# objects in the same order, each with the same features list of the same length; anything else
+# builds them again as the default scripts do. Callers get their own copy each time. The lists
+# live in a table beside the battlers, never on them, so saves stay as they were.
+module HardRPGFeatureLists
+  KNOWN = {
+    'Game_BattlerBase#all_features' => '2910537604:3496876584:72',
+    'Game_BattlerBase#features' => '1218573097:3503036012:62',
+    'Game_BattlerBase#features_with_id' => '3659186264:1430986925:94',
+  }.freeze
+
+  KEPT = ObjectSpace::WeakMap.new
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_feature_lists == false
+      return @status = 'off (no script)' unless defined?(Game_BattlerBase) && defined?(HardRPGNative::Norm)
+      found = HardRPGVXAceScanCache.fetch(:feature_lists) { HardRPGKnownMethods.locate(KNOWN) }
+      return @status = 'off (other script)' unless found && HardRPGKnownMethods.same?(found) &&
+                                                   HardRPGBattlerChecks.inherited?(%i[all_features features features_with_id])
+      Game_BattlerBase.prepend(Kept)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+
+  module Kept
+    # [objects, their features lists, those lists' sizes, joined list, by code, by code and id]
+    def hardrpg_feature_lists
+      fo = feature_objects
+      k = KEPT[self]
+      if k && fo.is_a?(Array)
+        objs = k[0]
+        n = fo.size
+        if objs.size == n
+          lists = k[1]
+          sizes = k[2]
+          i = 0
+          while i < n
+            o = fo[i]
+            break unless o.equal?(objs[i])
+            f = o.features
+            break unless f.equal?(lists[i]) && f.size == sizes[i]
+            i += 1
+          end
+          return k if i == n
+        end
+      end
+      lists = fo.map(&:features)
+      KEPT[self] = [fo.dup, lists, lists.map(&:size), fo.inject([]) { |r, obj| r + obj.features }, {}, {}]
+    end
+
+    def all_features
+      hardrpg_feature_lists[3].dup
+    end
+
+    def features(code)
+      k = hardrpg_feature_lists
+      (k[4][code] ||= k[3].select { |ft| ft.code == code }).dup
+    end
+
+    def features_with_id(code, id)
+      k = hardrpg_feature_lists
+      ((k[5][code] ||= {})[id] ||= k[3].select { |ft| ft.code == code && ft.data_id == id }).dup
+    end
+  end
+end
+
+# tomoaky's battle scripts (BLACK SOULS II, N.P.C. Dreams and other Japanese VX Ace games), run
+# for every battler or mist sprite each frame:
+# - "RGSS3_オーラエフェクト" (aura effect) asks state? once per aura state (11 in BLACK SOULS II)
+#   for each battler, every frame. With the default state? that is "does the battler have any
+#   of these state ids", answered with one array intersection, or at once with no states.
+# - "RGSS3_バトルミスト" (battle mist) reads each mist sprite's z five times and the screen width
+#   twice per frame; this reads them once. Same positions, zoom and opacity.
+module HardRPGTomoaky
+  AURA = {
+    'Sprite_Battler#update' => '1487670739:577679075:522',
+    'Game_BattlerBase#state?' => '3352548967:2587037979:47',
+  }.freeze
+  MIST = {
+    'Sprite_Mist#update' => '1329888449:4143584879:68',
+    'Sprite_Mist#update_position' => '2974965381:2244888124:235',
+  }.freeze
+
+  AURA_UPDATE = <<~'RUBY'
+    def update
+      tmaura_sprite_battler_update
+      if @battler
+        if @use_sprite
+          @aura_sprite.x = self.x
+          @aura_sprite.y = self.y - (self.bitmap.height * self.zoom_y).round / 2
+          @aura_sprite.z = self.z - 1
+          @aura_sprite.mirror = self.mirror
+          @aura_sprite.opacity = 0
+          ids = @battler.hardrpg_state_ids
+          unless ids.empty? || (ids & TMAURA::AURA_STATE).empty?
+            @aura_sprite.opacity = self.opacity * 3 / 4
+            @aura_count = (@aura_count + 1) % 180
+            f = Math.sin(Math::PI * @aura_count / 90) * 0.05 + self.zoom_x * 1.1
+            @aura_sprite.zoom_x = @aura_sprite.zoom_y = f
+          end
+        end
+      end
+    end
+  RUBY
+
+  MIST_UPDATE = <<~'RUBY'
+    def update_position
+      z = self.z
+      base = @base_x
+      self.x = (base - (Graphics.width / 2)) * z / 128 + base
+      self.y = z / 4 + 160
+      self.zoom_x = z * 0.003 + 0.25
+      self.zoom_y = self.zoom_x
+      self.opacity = (z >= 536 ? (600 - z) * 4 : z)
+    end
+
+    def update
+      super
+      z = self.z + 1
+      self.z = z
+      z >= 600 ? setup : update_position
+    end
+  RUBY
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def install
+      return @status if @status
+      return @status = 'off (disabled)' if $hardrpg_vxace_map_speedups == false || $hardrpg_tomoaky == false
+      return @status = 'off (no script)' unless defined?(HardRPGNative::Norm) && defined?(Game_BattlerBase) &&
+                                               (defined?(TMAURA) || defined?(TMBMIST))
+      on = []
+      if defined?(TMAURA) && defined?(Sprite_Battler) &&
+         (Sprite_Battler.method_defined?(:tmaura_sprite_battler_update) ||
+          Sprite_Battler.private_method_defined?(:tmaura_sprite_battler_update))
+        aura = HardRPGVXAceScanCache.fetch(:tomoaky_aura) { HardRPGKnownMethods.locate(AURA) }
+        if aura && HardRPGKnownMethods.same?(aura) && HardRPGBattlerChecks.inherited?(%i[state?]) &&
+           TMAURA::AURA_STATE.is_a?(Array)
+          Game_BattlerBase.include(HardRPGBattlerChecks::Readers)
+          Sprite_Battler.class_eval(AURA_UPDATE, '(tomoaky aura)', 1)
+          on << 'aura'
+        end
+      end
+      if defined?(Sprite_Mist)
+        mist = HardRPGVXAceScanCache.fetch(:tomoaky_mist) { HardRPGKnownMethods.locate(MIST) }
+        if mist && HardRPGKnownMethods.same?(mist)
+          Sprite_Mist.class_eval(MIST_UPDATE, '(tomoaky mist)', 1)
+          on << 'mist'
+        end
+      end
+      @status = on.empty? ? 'off (other script)' : "on (#{on.join(', ')})"
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+end
+
 # Jet10985's pathfinder with Venima's changes ("Pathfinding & Event formations"), used by many VX
 # Ace games for chasers: every step of a chase runs a whole search from the chaser to the player.
 # Its open and closed lists are arrays searched one node at a time, so a search that gives up after
@@ -2068,6 +2452,10 @@ class << Graphics
       HardRPGBattlePrefetch.install
       HardRPGEnemyGauge.install
       HardRPGStatusRedraw.install
+      HardRPGCacheLookup.install
+      HardRPGBattlerChecks.install
+      HardRPGTomoaky.install
+      HardRPGFeatureLists.install
       HardRPGVXAceScanCache.save
     end
     hardrpg_vxace_map_speedups_update(*args)
