@@ -1629,9 +1629,9 @@ void View::homePanels(const UI &u, const std::vector<size_t> &list) {
                     std::to_string(favs) + "|" + std::to_string(unplayed) + "|" + languageCode(language());
   int ph = hintsY - panelY;
   if (beginLayer(panelLayer, key, (panelW + 7) & ~7, ph)) {
-    int x = 18, y = 12, inner = panelW - 36;
+    int x = 18, y = 10, inner = panelW - 36;
     label(x, y, tr("Filter"), 26, white, 255, true);
-    label(x, y + 30, trf("Showing {} of {} games", {std::to_string(list.size()), std::to_string(u.model.list.size())}), 13, muted);
+    label(x, y + 28, trf("Showing {} of {} games", {std::to_string(list.size()), std::to_string(u.model.list.size())}), 13, muted);
     const int reset = u.filterRows() - 1;
     auto focusBox = [&](int row, int rx, int ry, int rw, int rh) {
       u.filterHit[row][0] = panelX + rx;
@@ -1640,9 +1640,9 @@ void View::homePanels(const UI &u, const std::vector<size_t> &list) {
       u.filterHit[row][3] = rh;
     };
     bool any = u.home.hiddenEngines || u.home.favouritesOnly || u.home.unplayedOnly || u.home.sort != Home::Recent || u.home.direction != 1;
-    rect(x + inner - 84, y + 2, 84, 42, white, 26, 8);
-    focusBox(reset, x + inner - 84, y + 2, 84, 42);
-    label(x + inner - 42, y + 13, tr("Reset"), 15, any ? white : faint, 255, false, 0, 80);
+    rect(x + inner - 84, y + 2, 84, 40, white, 26, 8);
+    focusBox(reset, x + inner - 84, y + 2, 84, 40);
+    label(x + inner - 42, y + 12, tr("Reset"), 15, any ? white : faint, 255, false, 0, 80);
     auto section = [&](int sy, const char *english) {
       const char *name = tr(english);
       label(x, sy, name, 12, faint);
@@ -1650,26 +1650,26 @@ void View::homePanels(const UI &u, const std::vector<size_t> &list) {
       rect(x + nw + 8, sy + 8, inner - nw - 8, 1, white, 20);
     };
     auto tile = [&](int row, int tx, int ty, int tw, bool on, bool off, const std::string &title, const std::string &sub, const char *iconName) {
-      rect(tx, ty, tw, 46, white, 15, 9);
-      focusBox(row, tx, ty, tw, 46);
+      rect(tx, ty, tw, 42, white, 15, 9);
+      focusBox(row, tx, ty, tw, 42);
       // Chosen: a ruby dot in the corner (a sort shows its direction instead).
       if (on && !iconName)
         rect(tx + tw - 13, ty + 6, 7, 7, ruby, 255, 4);
       int lx = tx + 12;
       if (iconName) {
-        blit(icon(iconName), tx + 10, ty + 11, on ? 255 : 150);
+        blit(icon(iconName), tx + 10, ty + 9, on ? 255 : 150);
         lx = tx + 42;
       }
       // Narrow tiles (and tiles with an icon) put the small line under the title.
       bool stacked = !sub.empty() && (iconName || tw < 200);
-      label(lx, ty + (stacked ? 6 : 12), title, 18, on ? white : off ? faint : Color{207, 207, 211}, 255, true, -1,
+      label(lx, ty + (stacked ? 4 : 10), title, 18, on ? white : off ? faint : Color{207, 207, 211}, 255, true, -1,
             tx + tw - lx - (!sub.empty() && !stacked ? measure(sub, 11) + 16 : iconName ? 6 : 16));
       if (!sub.empty() && !stacked)
-        label(tx + tw - 10, ty + 21, sub, 11, faint, 255, false, 1);
+        label(tx + tw - 10, ty + 19, sub, 11, faint, 255, false, 1);
       if (stacked)
-        label(lx, ty + 27, sub, 11, iconName ? Color{208, 208, 212} : faint, 255, false, -1, tx + tw - lx - 4);
+        label(lx, ty + 24, sub, 11, iconName ? Color{208, 208, 212} : faint, 255, false, -1, tx + tw - lx - 4);
     };
-    int sy = y + 56;
+    int sy = y + 50;
     section(sy, "Order by");
     const char *sortNames[] = {"Last played", "Name", "Play time"};
     const char *sortIcons[] = {"sort-recent-24", "sort-name-24", "sort-time-24"};
@@ -1677,25 +1677,25 @@ void View::homePanels(const UI &u, const std::vector<size_t> &list) {
     int tw3 = (inner - 12) / 3;
     for (int i = 0; i < Home::SortCount; ++i) {
       bool on = u.home.sort == i;
-      tile(filterEngineCount + 2 + i, x + i * (tw3 + 6), sy + 20, tw3, on, false, tr(sortNames[i]),
+      tile(filterEngineCount + 2 + i, x + i * (tw3 + 6), sy + 18, tw3, on, false, tr(sortNames[i]),
            on ? std::string(u.home.direction > 0 ? "\xe2\x86\x93 " : "\xe2\x86\x91 ") + tr(u.home.direction > 0 ? down[i] : up[i]) : "", sortIcons[i]);
     }
-    sy += 82;
+    sy += 70;
     section(sy, "Engines");
     int tw2 = (inner - 6) / 2;
-    // Three across, as Order by: XP, VX, VX Ace / 2000/2003, Dante 98.
+    // Three across: XP, VX, VX Ace / 2000/2003, MV, MZ / Dante 98.
     for (int i = 0; i < filterEngineCount; ++i) {
       int f = filterEngineFormat(i), n = perEngine[f];
       bool hidden = u.home.hiddenEngines & (1u << f);
-      tile(i, x + (i % 3) * (tw3 + 6), sy + 20 + (i / 3) * 52, tw3, !hidden, hidden, engineName(f),
+      tile(i, x + (i % 3) * (tw3 + 6), sy + 18 + (i / 3) * 46, tw3, !hidden, hidden, engineName(f),
            n == 1 ? std::string(tr("1 game")) : trf("{} games", {std::to_string(n)}), nullptr);
     }
-    sy += 30 + (filterEngineCount + 2) / 3 * 52;
+    sy += 26 + (filterEngineCount + 2) / 3 * 46;
     section(sy, "Only show");
-    tile(filterEngineCount, x, sy + 20, tw2, u.home.favouritesOnly, false, std::string("     ") + tr("Favourites"),
+    tile(filterEngineCount, x, sy + 18, tw2, u.home.favouritesOnly, false, std::string("     ") + tr("Favourites"),
          favs == 1 ? std::string(tr("1 game")) : trf("{} games", {std::to_string(favs)}), nullptr);
-    blitScaled(icon("star-24:ruby"), x + 12, sy + 35, 16, 16);
-    tile(filterEngineCount + 1, x + tw2 + 6, sy + 20, tw2, u.home.unplayedOnly, false, tr("Not played"),
+    blitScaled(icon("star-24:ruby"), x + 12, sy + 31, 16, 16);
+    tile(filterEngineCount + 1, x + tw2 + 6, sy + 18, tw2, u.home.unplayedOnly, false, tr("Not played"),
          unplayed == 1 ? std::string(tr("1 game")) : trf("{} games", {std::to_string(unplayed)}), nullptr);
     endLayer();
   }

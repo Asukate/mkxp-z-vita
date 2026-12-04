@@ -1025,6 +1025,35 @@ bool game(const Node &node, Entry &result) {
   }
   return true;
 }
+// Skip game folders belonging to engines not supported by this build (e.g.
+// WolfRPG: Data.wolf, Data/BasicData, or a standalone Game.exe + Data folder)
+// so they do not appear as collection folders in the game feed.
+bool isUnsupportedGameFolder(const Node &n) {
+  try {
+    bool hasDataDir = false, hasGameExe = false;
+    for (const auto &f : n.files()) {
+      auto name = lower(f.name);
+      if (!f.directory && suffix(name, ".wolf"))
+        return true;
+      if (!f.directory && (name == "game.exe" || name == "gamepro.exe" || name == "config.exe"))
+        hasGameExe = true;
+      if (f.directory && name == "data")
+        hasDataDir = true;
+    }
+    if (hasGameExe && hasDataDir)
+      return true;
+    if (hasDataDir) {
+      for (const auto &f : n.child("Data").files()) {
+        auto name = lower(f.name);
+        if ((!f.directory && suffix(name, ".wolf")) ||
+            (f.directory && (name == "basicdata" || name == "mapdata")))
+          return true;
+      }
+    }
+  } catch (const std::exception &) {
+  }
+  return false;
+}
 std::vector<Entry> entries(const Node &n) {
   std::vector<Entry> out;
   for (auto &f : n.files()) {
@@ -1035,7 +1064,7 @@ std::vector<Entry> entries(const Node &n) {
       Entry e;
       if (game(child, e))
         out.push_back(e);
-      else
+      else if (!isUnsupportedGameFolder(child))
         out.push_back({f.name + "/", Kind::Folder, child});
     } else if (!n.archive && suffix(f.name, ".zip")) {
       auto child = n.child(f.name, true);

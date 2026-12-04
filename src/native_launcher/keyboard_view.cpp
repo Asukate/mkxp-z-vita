@@ -56,19 +56,39 @@ inline float segmentDistance(float px, float py, const std::array<float, 2> &a, 
 } // namespace
 
 void glassFill(Canvas &cv, float x0, float y0, float x1, float y1, float r, const std::array<int, 3> &c, int alpha) {
+  if (alpha <= 0)
+    return;
+  const int a = std::min(alpha, 255);
+  const int inv = 255 - a;
+  const int sr = c[0] * a / 255, sg = c[1] * a / 255, sb = c[2] * a / 255;
   const int top = std::max(0, int(y0)), bottom = std::min(cv.surfaceH, int(std::ceil(y1)));
   const int left = std::max(0, int(x0)), right = std::min(cv.surfaceW, int(std::ceil(x1)));
   for (int row = top; row < bottom; ++row) {
     const float py = row + 0.5f;
-    // Rows clear of the corners only need their two ends worked out.
-    const bool plain = py - y0 >= r + 1 && y1 - py >= r + 1;
+    const bool inYCorner = (py - y0 < r + 1.f) || (y1 - py < r + 1.f);
+    const bool inYEdge = (py - y0 < 1.f) || (y1 - py < 1.f);
+    const int fastL = inYEdge ? right : std::max(left, int(std::ceil(x0 + (inYCorner ? r + 1.f : 1.f))));
+    const int fastR = inYEdge ? left : std::min(right, int(std::floor(x1 - (inYCorner ? r + 1.f : 1.f))));
     uint8_t *d = &cv.surface[(size_t(row) * cv.surfaceW + left) * 4];
-    for (int col = left; col < right; ++col, d += 4) {
-      const float px = col + 0.5f;
-      float cover = 1;
-      if (!plain || px - x0 < 1 || x1 - px < 1 || py - y0 < 1 || y1 - py < 1)
-        cover = std::max(0.f, std::min(1.f, 0.5f - roundBox(px, py, x0, y0, x1, y1, r)));
-      blend(d, c, int(alpha * cover + 0.5f));
+    const int endL = std::min(right, fastL);
+    for (int col = left; col < endL; ++col, d += 4) {
+      const float cover = std::max(0.f, std::min(1.f, 0.5f - roundBox(col + 0.5f, py, x0, y0, x1, y1, r)));
+      if (cover > 0.f)
+        blend(d, c, int(a * cover + 0.5f));
+    }
+    if (fastL < fastR) {
+      for (int col = fastL; col < fastR; ++col, d += 4) {
+        d[0] = uint8_t(sr + (d[0] * inv + 127) / 255);
+        d[1] = uint8_t(sg + (d[1] * inv + 127) / 255);
+        d[2] = uint8_t(sb + (d[2] * inv + 127) / 255);
+        d[3] = uint8_t(a + (d[3] * inv + 127) / 255);
+      }
+    }
+    const int startR = std::max(endL, fastR);
+    for (int col = startR; col < right; ++col, d += 4) {
+      const float cover = std::max(0.f, std::min(1.f, 0.5f - roundBox(col + 0.5f, py, x0, y0, x1, y1, r)));
+      if (cover > 0.f)
+        blend(d, c, int(a * cover + 0.5f));
     }
   }
 }
@@ -87,11 +107,13 @@ void glassEdge(Canvas &cv, float x0, float y0, float x1, float y1, float r, floa
     if (t > 0.8f)
       glow = float(e.bottom) / e.top * (t - 0.8f) / 0.2f;
     const float a = e.side + e.top * glow * (1 - e.side / 255.f);
-    const bool nearEdge = py - y0 < r + band || y1 - py < r + band;
+    const bool nearHoriz = (py - y0 < band) || (y1 - py < band);
+    const bool inCornerBand = !nearHoriz && ((py - y0 < r + band) || (y1 - py < r + band));
+    const float skipMargin = inCornerBand ? (r + band) : band;
     for (int col = left; col < right; ++col) {
       const float px = col + 0.5f;
-      if (!nearEdge && px - x0 > band && x1 - px > band) {
-        col = std::max(col, int(x1 - band) - 1);
+      if (!nearHoriz && px - x0 > skipMargin && x1 - px > skipMargin) {
+        col = std::max(col, int(x1 - skipMargin) - 1);
         continue;
       }
       const float dist = roundBox(px, py, x0, y0, x1, y1, r);
@@ -236,8 +258,8 @@ const Image &View::keyboardPanel(const GameKeyboard &keyboard) {
       keyboardImages.splice(keyboardImages.begin(), keyboardImages, it);
       return keyboardImages.front().second;
     }
-  // A few kept, so Shift on and off (or a page and back) is drawn once.
-  if (keyboardImages.size() >= 3)
+  // Keep all common pages and modifier states cached so Shift/page toggles never re-render.
+  if (keyboardImages.size() >= 12)
     keyboardImages.pop_back();
   keyboardImages.emplace_front(key, Image::blank(944, GameKeyboard::bottom - GameKeyboard::top));
   Image &image = keyboardImages.front().second;
