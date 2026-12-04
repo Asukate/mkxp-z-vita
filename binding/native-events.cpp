@@ -201,6 +201,7 @@ enum SlotId {
     S_SPR_set_zoom_x, S_SPR_set_zoom_y, S_SPR_set_mirror, S_SPR_set_angle,
     S_GE_update_npc, S_GE_npc_disabled, S_GE_cet_region, S_GE_cet_over, S_GE_trigger_in, S_SEX_uas, S_GCB_ucee,
     S_H_GCB_uapcs, S_GE_update_npc_stop, S_GCB_turn_based, S_GCB_finish_turn, S_GM_turn_based,
+    S_GE_szpr, S_GE_screen_z, S_GAS_aref, S_SS_aref, S_AS_get_stat, S_GBB_hidden, S_GBB_states, S_LS_refresh_xyh,
     /* Victor Engine Character Control: its attributes, resting_pose (checked) and wrapper aliases */
     S_GCB_pose_sufix, S_GCB_idle_stance, S_GCB_resting_pose, S_H_GCB_uac_vic, S_H_GCB_uap_vic,
     S_H_GCB_us_vic, S_H_SC_gc_vic,
@@ -2270,11 +2271,6 @@ static VALUE ge_update_npc_lona(VALUE self, int, const VALUE *, bool) {
     return callOrig(self, S_GE_update_npc, 0, nullptr);
 }
 /* Game_Event#npc_disabled?:  return false if @npc.nil? || @force_NpcAbleTrigger  (then the NPC checks) */
-static VALUE ge_npc_disabled_lona(VALUE self, int, const VALUE *, bool) {
-    if (NIL_P(IV(self, npc)) || RTEST(IV(self, force_NpcAbleTrigger)))
-        return Qfalse;
-    return callOrig(self, S_GE_npc_disabled, 0, nullptr);
-}
 /* Game_Event#trigger_in?(triggers):  triggers.include?(@trigger) */
 static VALUE ge_trigger_in_lona(VALUE self, int argc, const VALUE *argv, bool) {
     checkArity(argc, 1, 1);
@@ -3768,6 +3764,358 @@ struct NativeDef {
 };
 enum { KEEP = -2 };
 
+/* ------------------------------------------------------------------ */
+/* LonaRPG, second batch: the rest of its map frame (and stock texts it shares). */
+
+#define LID(n) ([]() { static const ID i_ = rb_intern(n); return i_; }())
+#define LIV(o, n) rb_ivar_get((o), LID(n))
+
+static inline bool lonaSymEq(VALUE v, const char *name, ID sid) {
+    (void)name;
+    VALUE s = ID2SYM(sid);
+    if (v == s) return true;
+    if (SYMBOL_P(v) || NIL_P(v) || v == Qtrue || v == Qfalse || FIXNUM_P(v)) return false;
+    return RTEST(rb_funcall(v, id_eq, 1, s));
+}
+
+/* Spriteset_Map#update_characters (LonaRPG):
+ *   refresh_characters if @map_id != $game_map.map_id || $ov
+ *   append_character if $game_map.added_ev_ids.length>0
+ *   @character_sprites.each{|sprite| sprite.dispose if sprite.character.nil? || (!sprite.character.nil? && sprite.character.deleted?) }
+ *   @character_sprites.reject!{|sprite| sprite.disposed?}
+ *   @character_sprites.each {|sprite| sprite.update }
+ * Character sprites far off screen are parked as in the default loop. */
+static VALUE sm_update_characters_lona(VALUE self, int, const VALUE *, bool) {
+    if (!plainArray(IV(self, character_sprites)))
+        return callOrig(self, S_SM_update_characters, 0, nullptr);
+    VALUE gm = gameMap();
+    if (nNe(IV(self, map_id), rb_funcall(gm, LID("map_id"), 0)) || RTEST(rb_gv_get("$ov")))
+        call0(self, S_SM_refresh_characters);
+    VALUE added = rb_funcall(gm, LID("added_ev_ids"), 0);
+    VALUE alen = plainArray(added) ? LONG2FIX(RARRAY_LEN(added)) : rb_funcall(added, LID("length"), 0);
+    if (nGt(alen, INT2FIX(0)))
+        rb_funcall(self, LID("append_character"), 0);
+    VALUE list = IV(self, character_sprites);
+    if (!plainArray(list))
+        return Qnil;
+    for (long i = 0; i < RARRAY_LEN(list); ++i) {
+        VALUE spr = RARRAY_AREF(list, i);
+        VALUE c = rb_funcall(spr, LID("character"), 0);
+        if (NIL_P(c) || RTEST(call0(c, S_GE_deleted)))
+            rb_funcall(spr, LID("dispose"), 0);
+    }
+    long j = 0;
+    const long n = RARRAY_LEN(list);
+    for (long i = 0; i < n && i < RARRAY_LEN(list); ++i) {
+        VALUE spr = RARRAY_AREF(list, i);
+        if (RTEST(rb_funcall(spr, LID("disposed?"), 0)))
+            continue;
+        if (i != j)
+            rb_ary_store(list, j, spr);
+        ++j;
+    }
+    if (j < RARRAY_LEN(list))
+        rb_ary_resize(list, j);
+    bool skip = g_offscreenSkip && !NIL_P(g_spriteCharacterClass);
+    double w = 0, h = 0;
+    if (skip) {
+        VALUE gw = gfxWidth(), gh = gfxHeight();
+        skip = FIXNUM_P(gw) && FIXNUM_P(gh);
+        if (skip) { w = FIX2LONG(gw); h = FIX2LONG(gh); }
+    }
+    for (long i = 0; i < RARRAY_LEN(list); ++i) {
+        VALUE spr = RARRAY_AREF(list, i);
+        if (skip && parkedOffscreen(spr, w, h))
+            continue;
+        call0(spr, S_SC_update);
+    }
+    return list;
+}
+
+/* Game_Map#update_events (LonaRPG): drops deleted events (foreign, not nappable or not reset
+ * strong), updates every event and common event, then places the summoned events. */
+static VALUE gm_update_events_lona(VALUE self, int, const VALUE *, bool) {
+    VALUE events = IV(self, events), common = IV(self, common_events), summ = LIV(self, "@summoned_evs");
+    if (!plainHash(events) || !plainArray(common) || !plainArray(summ))
+        return callOrig(self, S_GM_update_events, 0, nullptr);
+    VALUE keys = rb_funcall(events, LID("keys"), 0);
+    for (long i = 0; plainArray(keys) && i < RARRAY_LEN(keys); ++i) {
+        VALUE key = RARRAY_AREF(keys, i);
+        VALUE ev = rb_hash_aref(IV(self, events), key);
+        if (RTEST(rb_funcall(ev, LID("backgroundEvent"), 0)))
+            continue;
+        if (NIL_P(ev) || !RTEST(call0(ev, S_GE_deleted)))
+            continue;
+        if (RTEST(rb_funcall(ev, LID("npc?"), 0)))
+            rb_ivar_set(self, LID("@npc_changed"), Qtrue);
+        if (RTEST(rb_funcall(ev, LID("foreign_event"), 0)) || !RTEST(rb_funcall(ev, LID("nappable?"), 0)) ||
+            !RTEST(rb_funcall(ev, LID("reset_strong"), 0))) {
+            rb_funcall(self, LID("delete_event_from_pos_hash"), 1, ev);
+            if (RTEST(rb_funcall(ev, LID("npc"), 0)))
+                rb_funcall(self, LID("delete_npc"), 1, ev);
+            rb_funcall(IV(self, events), LID("[]="), 2, key, Qnil);
+            rb_funcall(IV(self, events), LID("delete"), 1, key);
+        }
+    }
+    events = IV(self, events);
+    if (plainHash(events))
+        rb_hash_foreach(events, updateEachEvent, Qnil);
+    else
+        return callOrig(self, S_GM_update_events, 0, nullptr);
+    common = IV(self, common_events);
+    for (long i = 0; plainArray(common) && i < RARRAY_LEN(common); ++i)
+        rb_funcall(RARRAY_AREF(common, i), id_update, 0);
+    for (;;) {
+        VALUE s = LIV(self, "@summoned_evs");
+        if (plainArray(s) ? RARRAY_LEN(s) == 0 : RTEST(rb_funcall(s, LID("empty?"), 0)))
+            break;
+        VALUE a = rb_funcall(s, LID("shift"), 0);
+        VALUE args = plainArray(a) ? a : rb_Array(a);
+        rb_funcallv(self, LID("summon_event"), (int)RARRAY_LEN(args), RARRAY_CONST_PTR(args));
+        RB_GC_GUARD(args);
+    }
+    return Qnil;
+}
+
+/* Game_Event#screen_z_PlusRate (LonaRPG):  (@priority_type * 10 +@y*3) */
+static VALUE ge_szpr_lona(VALUE self, int, const VALUE *, bool) {
+    return nAdd(nMul(LIV(self, "@priority_type"), INT2FIX(10)), nMul(LIV(self, "@y"), INT2FIX(3)));
+}
+/* Game_Event#screen_z (LonaRPG):  return @forced_z+screen_z_PlusRate if !sex_mode?  (rest in Ruby) */
+static VALUE ge_screen_z_lona(VALUE self, int, const VALUE *, bool) {
+    if (!RTEST(call0(self, S_GE_sex_mode)))
+        return nAdd(LIV(self, "@forced_z"), call0(self, S_GE_szpr));
+    return callOrig(self, S_GE_screen_z, 0, nullptr);
+}
+
+/* Game_Actors#[] (default):
+ *   return nil unless $data_actors[actor_id]
+ *   @data[actor_id] ||= Game_Actor.new(actor_id) */
+static VALUE gas_aref(VALUE self, int argc, const VALUE *argv, bool) {
+    checkArity(argc, 1, 1);
+    VALUE id = argv[0];
+    VALUE da = rb_gv_get("$data_actors");
+    VALUE data = LIV(self, "@data");
+    if (!FIXNUM_P(id) || !plainArray(da) || !plainArray(data) || !builtinOk(S_ARY_aref, da))
+        return callOrig(self, S_GAS_aref, argc, argv);
+    if (!RTEST(rb_ary_entry(da, FIX2LONG(id))))
+        return Qnil;
+    VALUE cur = rb_ary_entry(data, FIX2LONG(id));
+    if (RTEST(cur))
+        return cur;
+    return callOrig(self, S_GAS_aref, argc, argv); /* first use: Game_Actor.new in Ruby */
+}
+
+/* Story_Stats#[] (LonaRPG):  @data[key] || 0 */
+static VALUE ss_aref_lona(VALUE self, int argc, const VALUE *argv, bool) {
+    checkArity(argc, 1, 1);
+    VALUE d = LIV(self, "@data");
+    VALUE v = plainHash(d) && builtinOk(S_HSH_aref, d) ? rb_hash_aref(d, argv[0]) : rb_funcall(d, id_aref, 1, argv[0]);
+    return RTEST(v) ? v : INT2FIX(0);
+}
+
+/* ActorStat#get_stat(stat_name, type=CURRENT_STAT) (LonaRPG):
+ *   return 0 if @stat[stat_name].nil?
+ *   @stat[stat_name][type] */
+static VALUE as_get_stat_lona(VALUE self, int argc, const VALUE *argv, bool) {
+    checkArity(argc, 1, 2);
+    VALUE st = LIV(self, "@stat");
+    if (!plainHash(st) || !builtinOk(S_HSH_aref, st))
+        return callOrig(self, S_AS_get_stat, argc, argv);
+    VALUE e = rb_hash_aref(st, argv[0]);
+    if (NIL_P(e))
+        return INT2FIX(0);
+    VALUE type = argc > 1 ? argv[1] : rb_const_get(g_slots[S_AS_get_stat].owner, LID("CURRENT_STAT"));
+    if (plainArray(e) && FIXNUM_P(type) && builtinOk(S_ARY_aref, e))
+        return rb_ary_entry(e, FIX2LONG(type));
+    return rb_funcall(e, id_aref, 1, type);
+}
+
+/* Game_BattlerBase#hidden? (default):  @hidden */
+static VALUE gbb_hidden(VALUE self, int, const VALUE *, bool) { return LIV(self, "@hidden"); }
+/* Game_BattlerBase#states (default):  @states.collect {|id| $data_states[id] } */
+static VALUE gbb_states(VALUE self, int, const VALUE *, bool) {
+    VALUE st = LIV(self, "@states"), ds = rb_gv_get("$data_states");
+    if (!plainArray(st) || !plainArray(ds) || !builtinOk(S_ARY_aref, ds))
+        return callOrig(self, S_GBB_states, 0, nullptr);
+    const long n = RARRAY_LEN(st);
+    VALUE out = rb_ary_new_capa(n);
+    for (long i = 0; i < n && i < RARRAY_LEN(st); ++i) {
+        VALUE id = RARRAY_AREF(st, i);
+        rb_ary_push(out, FIXNUM_P(id) ? rb_ary_entry(ds, FIX2LONG(id)) : rb_funcall(ds, id_aref, 1, id));
+    }
+    return out;
+}
+
+/* Game_Event#npc_disabled? (LonaRPG):
+ *   return false if @npc.nil? || @force_NpcAbleTrigger
+ *   return false if $game_map.isOverMap
+ *   return true if @npc.action_state == :stun
+ *   return true if @npc.action_state == :sex
+ *   return false if (normal_move_type? && !@npc.target) || [nil,:none].include?(npc.ai_state)
+ *   return true */
+static VALUE ge_npc_disabled_lona(VALUE self, int, const VALUE *, bool) {
+    if (NIL_P(IV(self, npc)) || RTEST(IV(self, force_NpcAbleTrigger)))
+        return Qfalse;
+    if (RTEST(rb_funcall(gameMap(), LID("isOverMap"), 0)))
+        return Qfalse;
+    if (lonaSymEq(rb_funcall(IV(self, npc), LID("action_state"), 0), "stun", LID("stun")))
+        return Qtrue;
+    if (lonaSymEq(rb_funcall(IV(self, npc), LID("action_state"), 0), "sex", LID("sex")))
+        return Qtrue;
+    if (RTEST(rb_funcall(self, LID("normal_move_type?"), 0)) &&
+        !RTEST(rb_funcall(IV(self, npc), LID("target"), 0)))
+        return Qfalse;
+    VALUE ai = rb_funcall(rb_funcall(self, LID("npc"), 0), LID("ai_state"), 0);
+    if (NIL_P(ai) || ai == ID2SYM(LID("none")))
+        return Qfalse;
+    if (!SYMBOL_P(ai) && !FIXNUM_P(ai) && ai != Qtrue && ai != Qfalse &&
+        RTEST(rb_funcall(ID2SYM(LID("none")), id_eq, 1, ai)))
+        return Qfalse;
+    return Qtrue;
+}
+
+/* Light_Source#refresh_xyh (Khas lights, LonaRPG's copy):
+ *   @screen_x = $game_map.adjust_x(@char.real_x)*32-@width_offset + @offset[@char.direction][0] - $game_map.screen.shake
+ *   @screen_y = $game_map.adjust_y(@char.real_y)*32-@height_offset + @offset[@char.direction][1] */
+static VALUE lonaOffsetAt(VALUE self, VALUE c, long k) {
+    VALUE off = LIV(self, "@offset");
+    VALUE dir = rb_funcall(c, LID("direction"), 0);
+    VALUE od = plainHash(off) && builtinOk(S_HSH_aref, off) ? rb_hash_aref(off, dir) : rb_funcall(off, id_aref, 1, dir);
+    return plainArray(od) && builtinOk(S_ARY_aref, od) ? rb_ary_entry(od, k) : rb_funcall(od, id_aref, 1, LONG2FIX(k));
+}
+static VALUE ls_refresh_xyh(VALUE self, int, const VALUE *, bool) {
+    VALUE gm = gameMap();
+    VALUE c = LIV(self, "@char");
+    VALUE ax = call1(gm, S_GM_adjust_x, rb_funcall(c, LID("real_x"), 0));
+    VALUE sx = nAdd(nSub(nMul(ax, INT2FIX(32)), LIV(self, "@width_offset")), lonaOffsetAt(self, c, 0));
+    sx = nSub(sx, rb_funcall(rb_funcall(gm, LID("screen"), 0), LID("shake"), 0));
+    rb_ivar_set(self, LID("@screen_x"), sx);
+    VALUE ay = call1(gm, S_GM_adjust_y, rb_funcall(c, LID("real_y"), 0));
+    VALUE sy = nAdd(nSub(nMul(ay, INT2FIX(32)), LIV(self, "@height_offset")), lonaOffsetAt(self, c, 1));
+    rb_ivar_set(self, LID("@screen_y"), sy);
+    return sy;
+}
+
+/* LonaRPG's input chain, in one call. Input.press?/trigger? (its gamepad script):
+ *   if WolfPad.keyboard_key?(button) then vxa_press?(button)
+ *   elsif WolfPad.press?(button) then WolfPad.press?(button)   (key_holds(button, 0) > 0; trigger?: == 1)
+ *   else vxa_press?(button) end
+ * WolfPad.keyboard_key?(b) = !@keys.has_key?(b); key_holds(s, i) = 0 if keyboard_key? or @keys[s] < 0,
+ * else @holds[i, @keys[s]]. vxa_press?/vxa_trigger? are Hime's full-keyboard press?/trigger? over
+ * @pressed/@triggered (256 entries), SYM_KEYS and KEYMAP. Installed by vxace_map_speedups.rb only
+ * after every one of those method texts was checked; anything unusual takes the game's own methods. */
+static VALUE g_lonaInput = Qnil, g_lonaWolf = Qnil, g_lonaSymKeys = Qnil, g_lonaKeymap = Qnil;
+static ID g_lonaPressOrig, g_lonaTriggerOrig;
+static unsigned long g_lonaInputFast = 0, g_lonaInputSlow = 0;
+
+/* -1: not a plain case (caller falls back); else the hold count for pad 0. -2: a keyboard key. */
+static long lonaWolfHolds(VALUE button) {
+    VALUE keys = rb_ivar_get(g_lonaWolf, LID("@keys"));
+    if (!plainHash(keys))
+        return -1;
+    VALUE idx = rb_hash_lookup2(keys, button, Qundef);
+    if (idx == Qundef)
+        return -2;
+    if (!FIXNUM_P(idx))
+        return -1;
+    if (FIX2LONG(idx) < 0)
+        return 0;
+    VALUE holds = rb_ivar_get(g_lonaWolf, LID("@holds"));
+    VALUE v = rb_funcall(holds, id_aref, 2, INT2FIX(0), idx);
+    return FIXNUM_P(v) ? FIX2LONG(v) : -1;
+}
+static VALUE lonaInputCall(VALUE self, VALUE button, bool trigger, int depth);
+/* Hime's press?/trigger?; Qundef when the case is not a plain one. */
+static VALUE lonaHime(VALUE keys, bool trigger, int depth) {
+    VALUE pre = rb_ivar_get(g_lonaInput, LID("@pressed")), tri = rb_ivar_get(g_lonaInput, LID("@triggered"));
+    if (!plainArray(pre) || !plainArray(tri) || depth > 4)
+        return Qundef;
+    auto pressAt = [&](long k) -> VALUE {
+        VALUE p = rb_ary_entry(pre, k);
+        if (!RTEST(p)) return p;
+        return RTEST(rb_ary_entry(tri, k)) ? Qfalse : Qtrue;
+    };
+    if (FIXNUM_P(keys))
+        return trigger ? rb_ary_entry(tri, FIX2LONG(keys)) : pressAt(FIX2LONG(keys));
+    if (plainArray(keys)) {
+        for (long i = 0; i < RARRAY_LEN(keys); ++i) {
+            VALUE k = RARRAY_AREF(keys, i);
+            VALUE r;
+            if (trigger) {
+                if (!FIXNUM_P(k)) return Qundef;
+                r = rb_ary_entry(tri, FIX2LONG(k));
+            } else {
+                /* Hime's press? asks self.press? for each: the whole chain again */
+                r = lonaInputCall(g_lonaInput, k, false, depth + 1);
+            }
+            if (RTEST(r)) return Qtrue;
+        }
+        return Qfalse;
+    }
+    if (SYMBOL_P(keys)) {
+        if (!plainHash(g_lonaSymKeys) || !plainHash(g_lonaKeymap))
+            return Qundef;
+        VALUE list = rb_hash_lookup2(g_lonaSymKeys, keys, Qundef);
+        if (list != Qundef) {
+            if (!plainArray(list)) return Qundef;
+            for (long i = 0; i < RARRAY_LEN(list); ++i) {
+                VALUE k = RARRAY_AREF(list, i);
+                if (!FIXNUM_P(k)) return Qundef;
+                if (k == INT2FIX(0)) continue;
+                long n = FIX2LONG(k);
+                if (trigger ? RTEST(rb_ary_entry(tri, n)) : (RTEST(rb_ary_entry(pre, n)) && !RTEST(rb_ary_entry(tri, n))))
+                    return Qtrue;
+            }
+            return Qfalse;
+        }
+        VALUE k = rb_hash_lookup2(g_lonaKeymap, keys, Qundef);
+        if (k == Qundef) return Qfalse;
+        if (!FIXNUM_P(k)) return Qundef;
+        return trigger ? rb_ary_entry(tri, FIX2LONG(k)) : pressAt(FIX2LONG(k));
+    }
+    return Qundef;
+}
+static VALUE lonaInputCall(VALUE self, VALUE button, bool trigger, int depth) {
+    long h = lonaWolfHolds(button);
+    if (h != -1 && h != -2 && (trigger ? h == 1 : h > 0)) {
+        ++g_lonaInputFast;
+        return Qtrue;
+    }
+    if (h != -1) {
+        VALUE r = lonaHime(button, trigger, depth);
+        if (r != Qundef) {
+            ++g_lonaInputFast;
+            return r;
+        }
+    }
+    ++g_lonaInputSlow;
+    return rb_funcall(self, trigger ? g_lonaTriggerOrig : g_lonaPressOrig, 1, button);
+}
+static VALUE lona_input_press(VALUE self, VALUE button) { return lonaInputCall(self, button, false, 0); }
+static VALUE lona_input_trigger(VALUE self, VALUE button) { return lonaInputCall(self, button, true, 0); }
+/* HardRPGNative.lona_input_install(Input, WolfPad, press_alias, trigger_alias) */
+static VALUE nev_lona_input_install(VALUE, VALUE input, VALUE wolf, VALUE pressOrig, VALUE triggerOrig) {
+    g_lonaInput = input;
+    g_lonaWolf = wolf;
+    rb_gc_register_address(&g_lonaInput);
+    rb_gc_register_address(&g_lonaWolf);
+    g_lonaSymKeys = rb_const_get_at(input, LID("SYM_KEYS"));
+    g_lonaKeymap = rb_const_get_at(input, LID("KEYMAP"));
+    rb_gc_register_address(&g_lonaSymKeys);
+    rb_gc_register_address(&g_lonaKeymap);
+    g_lonaPressOrig = SYM2ID(pressOrig);
+    g_lonaTriggerOrig = SYM2ID(triggerOrig);
+    rb_define_singleton_method(input, "press?", RUBY_METHOD_FUNC(lona_input_press), 1);
+    rb_define_singleton_method(input, "trigger?", RUBY_METHOD_FUNC(lona_input_trigger), 1);
+    return Qtrue;
+}
+static VALUE nev_lona_input_stats(VALUE) {
+    char b[64];
+    snprintf(b, sizeof b, "fast=%lu slow=%lu", g_lonaInputFast, g_lonaInputSlow);
+    return rb_str_new_cstr(b);
+}
+
 #define ND(slot, var, fn, sup) {slot, var, fn, sup, -1, -1, 0, 0, -1, -1}
 #define NDS(slot, var, fn, sup, alt) {slot, var, fn, sup, alt, -1, 0, 0, -1, -1}
 #define ND3(slot, var, fn, sup, alt, alt2) {slot, var, fn, sup, alt, alt2, 0, 0, -1, -1}
@@ -3881,6 +4229,16 @@ static const NativeDef g_natives[] = {
     ND(S_GCB_turn_based, "lona", gcb_turn_based_lona, -1),
     ND(S_GCB_finish_turn, "lona", gcb_finish_turn_lona, -1),
     ND(S_GE_update_stop, "lona", ge_update_stop_lona, -1),
+    ND(S_SM_update_characters, "lona", sm_update_characters_lona, -1),
+    ND(S_GM_update_events, "lona", gm_update_events_lona, -1),
+    ND(S_GE_szpr, "lona", ge_szpr_lona, -1),
+    ND(S_GE_screen_z, "lona", ge_screen_z_lona, -1),
+    NDA(S_GAS_aref, "", gas_aref, -1, 1, 1),
+    NDA(S_SS_aref, "lona", ss_aref_lona, -1, 1, 1),
+    NDA(S_AS_get_stat, "lona", as_get_stat_lona, -1, 1, 2),
+    ND(S_GBB_hidden, "", gbb_hidden, -1),
+    ND(S_GBB_states, "", gbb_states, -1),
+    ND(S_LS_refresh_xyh, "khas", ls_refresh_xyh, -1),
     ND(S_SB_update, "", sb_update, S_SPR_update),
     ND(S_SB_animation, "", sb_animation, -1),
     ND(S_SB_update_animation, "", sb_update_animation, -1),
@@ -4559,6 +4917,14 @@ void nativeEventsInit(int rgssVersion) {
     slotDef(S_GCB_turn_based, "Game_CharacterBase", "turn_based?");
     slotDef(S_GCB_finish_turn, "Game_CharacterBase", "finish_turn");
     slotDef(S_GM_turn_based, "Game_Map", "turn_based?");
+    slotDef(S_GE_szpr, "Game_Event", "screen_z_PlusRate");
+    slotDef(S_GE_screen_z, "Game_Event", "screen_z");
+    slotDef(S_GAS_aref, "Game_Actors", "[]");
+    slotDef(S_SS_aref, "Story_Stats", "[]");
+    slotDef(S_AS_get_stat, "ActorStat", "get_stat");
+    slotDef(S_GBB_hidden, "Game_BattlerBase", "hidden?");
+    slotDef(S_GBB_states, "Game_BattlerBase", "states");
+    slotDef(S_LS_refresh_xyh, "Light_Source", "refresh_xyh");
     slotDef(S_GE_deleted, "Game_Event", "deleted?");
     slotDef(S_GCB_screen_y_common, "Game_CharacterBase", "screen_y_common");
     slotDef(S_GCB_screen_y_sample, "Game_CharacterBase", "screen_y_sample");
@@ -4859,6 +5225,8 @@ static VALUE initRuby(VALUE) {
     rb_define_singleton_method(g_module, "replace", RUBY_METHOD_FUNC(nev_replace), -1);
     rb_define_singleton_method(g_module, "attr", RUBY_METHOD_FUNC(nev_attr), 2);
     rb_define_singleton_method(g_module, "stats", RUBY_METHOD_FUNC(nev_stats), 0);
+    rb_define_singleton_method(g_module, "lona_input_install", RUBY_METHOD_FUNC(nev_lona_input_install), 4);
+    rb_define_singleton_method(g_module, "lona_input_stats", RUBY_METHOD_FUNC(nev_lona_input_stats), 0);
     rb_define_singleton_method(g_module, "reset_stats", RUBY_METHOD_FUNC(nev_reset_stats), 0);
     rb_define_singleton_method(g_module, "set_option", RUBY_METHOD_FUNC(nev_set_option), 2);
     rb_define_singleton_method(g_module, "steady_setup", RUBY_METHOD_FUNC(nev_steady_setup), 2);

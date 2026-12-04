@@ -3205,6 +3205,67 @@ module HardRPGLonaBitmapCheck
   end
 end
 
+# LonaRPG's input chain: Input.press?/trigger? (its gamepad script) ask WolfPad, then Hime's full-keyboard
+# press?/trigger?: six Ruby calls and a block per question, asked dozens of times a frame. When every one
+# of those method texts is the game's own, the engine answers both in C (HardRPGNative.lona_input_install);
+# anything unusual still goes to the game's methods, kept as __hrpg_lona_press / __hrpg_lona_trigger.
+module HardRPGLonaInput
+  CHECKS = [
+    [:Input, :press?, ['2000_GamePad.rb', 'Input.self#press?', '990555441:784349247:155']],
+    [:Input, :trigger?, ['2000_GamePad.rb', 'Input.self#trigger?', '1743433394:2331393058:165']],
+    [:Input, :vxa_press?, ['1000_Hime_AllKey.rb', 'Input.self#press?', '432212918:335514762:408']],
+    [:Input, :vxa_trigger?, ['1000_Hime_AllKey.rb', 'Input.self#trigger?', '3542781764:1005811359:334']],
+    [:WolfPad, :keyboard_key?, ['2000_GamePad.rb', 'WolfPad.self#keyboard_key?', '3576044329:555291570:54']],
+    [:WolfPad, :press?, ['2000_GamePad.rb', 'WolfPad.self#press?', '2281182920:2364676229:71']],
+    [:WolfPad, :trigger?, ['2000_GamePad.rb', 'WolfPad.self#trigger?', '1465587159:3736279433:74']]
+  ].freeze
+  # WolfPad.key_holds as 3000_InputMenu.rb redefines it (inside class << self), whitespace aside
+  HOLDS = ['def key_holds(symbol, pad_index)', 'return 0 if keyboard_key?(symbol)', 'return 0 if @keys[symbol]<0',
+           '@holds[pad_index, @keys[symbol]]', 'end'].map { |l| l.gsub(/\s+/, '') }.freeze
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    # The module's own singleton method (past anything prepended to it).
+    def own(mod, name)
+      sc = mod.singleton_class
+      um = (sc.instance_method(name) rescue nil)
+      um = um.super_method while um && !um.owner.equal?(sc)
+      um
+    end
+
+    def holds_ok?
+      um = own(WolfPad, :key_holds)
+      return false unless um && um.source_location && um.source_location[0].to_s.end_with?('3000_InputMenu.rb')
+      src = HardRPGLonaEquips.source(um) or return false
+      lines = src.lines[um.source_location[1] - 1, HOLDS.size] or return false
+      lines.map { |l| l.gsub(/\s+/, '') } == HOLDS
+    end
+
+    # Once the map runs (every script loaded), checked once.
+    def install
+      return if @status
+      return unless defined?(SceneManager) && defined?(Scene_Map) && (SceneManager.scene.is_a?(Scene_Map) rescue false)
+      @status = 'off'
+      return unless defined?(WolfPad) && defined?(HardRPGLonaEquips) && defined?(HardRPGNative::Norm) &&
+                    HardRPGNative.respond_to?(:lona_input_install)
+      bad = CHECKS.find do |m, n, t|
+        !HardRPGLonaEquips.text_ok?(own(Object.const_get(m), n), t)
+      end
+      return @status = "off (#{bad[0]}.#{bad[1]})" if bad
+      return @status = 'off (key_holds)' unless holds_ok?
+      # From the method objects: alias_method would find a module prepended to Input first.
+      Input.singleton_class.send(:define_method, :__hrpg_lona_press, own(Input, :press?))
+      Input.singleton_class.send(:define_method, :__hrpg_lona_trigger, own(Input, :trigger?))
+      HardRPGNative.lona_input_install(Input, WolfPad, :__hrpg_lona_press, :__hrpg_lona_trigger)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+end
+
 # rgss_main runs once every script section is defined, and loads the database first.
 # define_method, as in crash_rescue.rb: the engine runs postload scripts from inside rgss_main, and
 # a `def` inside `module Kernel` would give them Kernel as their namespace.
@@ -3226,6 +3287,7 @@ class << Graphics
     # The first save is loaded before any map frame (title or load screen): this one goes in at once.
     HardRPGLoadGC.install unless HardRPGLoadGC.status
     HardRPGLonaBitmapCheck.install unless HardRPGLonaBitmapCheck.status
+    HardRPGLonaInput.install unless HardRPGLonaInput.status
     if !HardRPGRefreshFilter.status && defined?(SceneManager) && defined?(Scene_Map) &&
        (SceneManager.scene.is_a?(Scene_Map) rescue false)
       HardRPGRefreshFilter.install

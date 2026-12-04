@@ -345,6 +345,18 @@ module HardRPGNative
     "Game_CharacterBase#moving?:1475832270:784076165:42" => "",
     "Game_CharacterBase#jumping?:429998353:2489452997:28" => "",
     "Game_CharacterBase#jumping?:3358866217:2652506597:29" => "ne0",
+    # Default texts LonaRPG also has (any VX Ace game with them gets these)
+    "Game_Actors#[]:2370844431:2066031969:102" => "",
+    "Game_BattlerBase#hidden?:559960794:1112802993:19" => "",
+    "Game_BattlerBase#states:3730567365:4013626153:51" => "",
+    # LonaRPG map frame, second batch; Khas lights as LonaRPG has them
+    "Spriteset_Map#update_characters:1159886681:260081861:366" => "lona",
+    "Game_Map#update_events:236913331:3235230549:483" => "lona",
+    "Game_Event#screen_z:2745887781:3563094888:364" => "lona",
+    "Game_Event#screen_z_PlusRate:3362000636:3282899106:49" => "lona",
+    "Story_Stats#[]:346527132:2100431087:27" => "lona",
+    "ActorStat#get_stat:116263479:3512279998:98" => "lona",
+    "Light_Source#refresh_xyh:3904606144:1521111048:225" => "khas",
     "Game_CharacterBase#stopping?:3763998028:3688958947:35" => "",
     "Game_CharacterBase#real_move_speed:577099305:3141996512:49" => "",
     "Game_CharacterBase#distance_per_frame:3179632792:3675001103:51" => "",
@@ -645,7 +657,8 @@ module HardRPGNative
 
   CLASSES = %w[Game_CharacterBase Game_Character Game_Event Game_Player Game_Map Game_Variables Game_Switches Game_Vehicle Game_Date
                Sprite_Base Sprite_Character Spriteset_Map Sprite StarAuraEffect Add_Light_Sprite Add_Game_Event_Light
-               Input.self Switch.self Game_Interpreter Sex].freeze
+               Input.self Switch.self Game_Interpreter Sex Game_Actors Game_BattlerBase Story_Stats ActorStat
+               Light_Source].freeze
   ATTRS = { 'Game_CharacterBase' => %i[tile_id character_name character_index pattern direction opacity blend_type
                                        bush_depth transparent animation_id balloon_id current_floor pose_sufix
                                        idle_stance battler zoom_x zoom_y mirror angle animation],
@@ -664,7 +677,7 @@ module HardRPGNative
   # next start skips reading its scripts again (BLACK SOULS II: about 2 s of every start on the Vita).
   # Only the methods of CLASSES are kept; what they mean (swapped or kept) is still decided each start.
   module SectionCache
-    VERSION = 8 # change it whenever Norm's output or CLASSES changes
+    VERSION = 9 # change it whenever Norm's output or CLASSES changes
     MAX = 4000  # sections; the ones this start used are kept first
 
     class << self
