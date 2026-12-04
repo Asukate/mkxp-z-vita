@@ -431,7 +431,9 @@ static VALUE callSlot(VALUE obj, int id, int argc, const VALUE *argv) {
             return s.native(obj, argc, argv, false);
         }
     }
-    if (argc == 0 && s.kind != SK_ATTR) {
+    /* Attribute slots too: a subclass may override a reader with a native of its own
+     * (LonaRPG's Game_Event#character_index, read by the sprite natives every frame). */
+    if (argc == 0) {
         int j = altSlot(id, klass);
         if (j >= 0) {
             Slot &t = g_slots[j];
@@ -663,6 +665,13 @@ static VALUE gcb_moving(VALUE self, int, const VALUE *, bool) {
 }
 static VALUE gcb_jumping(VALUE self, int, const VALUE *, bool) {
     return rbool(nGt(IV(self, jump_count), INT2FIX(0)));
+}
+/* The same with `@jump_count != 0` (LonaRPG). */
+static VALUE gcb_jumping_ne0(VALUE self, int, const VALUE *, bool) {
+    VALUE c = IV(self, jump_count);
+    if (FIXNUM_P(c))
+        return rbool(c != INT2FIX(0));
+    return rbool(RTEST(rb_funcall(c, id_neq, 1, INT2FIX(0))));
 }
 static VALUE gcb_stopping(VALUE self, int, const VALUE *, bool) {
     return rbool(!RTEST(call0(self, S_GCB_moving)) && !RTEST(call0(self, S_GCB_jumping)));
@@ -3768,6 +3777,7 @@ enum { KEEP = -2 };
 static const NativeDef g_natives[] = {
     ND(S_GCB_moving, "", gcb_moving, -1),
     ND(S_GCB_jumping, "", gcb_jumping, -1),
+    ND(S_GCB_jumping, "ne0", gcb_jumping_ne0, -1),
     ND(S_GCB_stopping, "", gcb_stopping, -1),
     ND(S_GCB_real_move_speed, "", gcb_real_move_speed, -1),
     ND(S_GCB_real_move_speed, "sw", gcb_real_move_speed_sw, -1),

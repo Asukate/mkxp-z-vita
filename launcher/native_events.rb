@@ -344,6 +344,7 @@ module HardRPGNative
   STOCK = {
     "Game_CharacterBase#moving?:1475832270:784076165:42" => "",
     "Game_CharacterBase#jumping?:429998353:2489452997:28" => "",
+    "Game_CharacterBase#jumping?:3358866217:2652506597:29" => "ne0",
     "Game_CharacterBase#stopping?:3763998028:3688958947:35" => "",
     "Game_CharacterBase#real_move_speed:577099305:3141996512:49" => "",
     "Game_CharacterBase#distance_per_frame:3179632792:3675001103:51" => "",
