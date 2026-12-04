@@ -3172,6 +3172,39 @@ module HardRPGLonaEquips
   end
 end
 
+# LonaRPG's "huge memory" mod (ModScripts/3_LonaBitmapChanger_hugememmonkeyfix.rb) follows Windows heap
+# pointers with two RtlMoveMemory calls after every Bitmap.new, to dodge a 32-bit Ruby crash on PCs with
+# Bitmaps above 1 GB. There is no such address on the Vita (the check always passes), but it cost about
+# a third of the script time of opening and closing the menu. When the method text is the mod's own,
+# Bitmap#initialize goes straight to the original constructor; last_row_address is unchanged.
+module HardRPGLonaBitmapCheck
+  INIT = ['3_LonaBitmapChanger_hugememmonkeyfix.rb', 'Bitmap#initialize', '990356516:2004550217:759']
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    # Every frame until the mod's alias exists (it loads with the game's scripts), then once.
+    def install
+      return if @status
+      return unless Bitmap.private_method_defined?(:initialize_pre_failsafe) ||
+                    Bitmap.method_defined?(:initialize_pre_failsafe)
+      @status = 'off'
+      return unless defined?(HardRPGLonaEquips) && defined?(HardRPGNative::Norm)
+      um = (Bitmap.instance_method(:initialize) rescue nil)
+      return @status = 'off (other initialize)' unless um && um.owner.equal?(Bitmap) &&
+                                                       HardRPGLonaEquips.text_ok?(um, INIT)
+      Bitmap.send(:define_method, :initialize) do |value1 = nil, value2 = nil|
+        value2.nil? ? initialize_pre_failsafe(value1) : initialize_pre_failsafe(value1, value2)
+      end
+      Bitmap.send(:private, :initialize)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+end
+
 # rgss_main runs once every script section is defined, and loads the database first.
 # define_method, as in crash_rescue.rb: the engine runs postload scripts from inside rgss_main, and
 # a `def` inside `module Kernel` would give them Kernel as their namespace.
@@ -3192,6 +3225,7 @@ class << Graphics
   def update(*args)
     # The first save is loaded before any map frame (title or load screen): this one goes in at once.
     HardRPGLoadGC.install unless HardRPGLoadGC.status
+    HardRPGLonaBitmapCheck.install unless HardRPGLonaBitmapCheck.status
     if !HardRPGRefreshFilter.status && defined?(SceneManager) && defined?(Scene_Map) &&
        (SceneManager.scene.is_a?(Scene_Map) rescue false)
       HardRPGRefreshFilter.install

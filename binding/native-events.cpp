@@ -197,6 +197,10 @@ enum SlotId {
     S_GE_cpc, S_GE_use_chs, S_GE_sex_mode, S_GE_character_index_lona, S_IN_update_lona, S_GI_running,
     S_PAGE_graphic, S_GRAPHIC_character_name, S_STR_include, S_SC_need_update, S_SC_update_tone, S_GE_deleted,
     S_GCB_screen_y_common, S_GCB_screen_y_sample, S_TONE_eq, S_GD_calculate_date,
+    S_SC_update_other_ex, S_GCB_zoom_x, S_GCB_zoom_y, S_GCB_mirror, S_GCB_angle, S_GCB_animation,
+    S_SPR_set_zoom_x, S_SPR_set_zoom_y, S_SPR_set_mirror, S_SPR_set_angle,
+    S_GE_update_npc, S_GE_npc_disabled, S_GE_cet_region, S_GE_cet_over, S_GE_trigger_in, S_SEX_uas, S_GCB_ucee,
+    S_H_GCB_uapcs, S_GE_update_npc_stop, S_GCB_turn_based, S_GCB_finish_turn, S_GM_turn_based,
     /* Victor Engine Character Control: its attributes, resting_pose (checked) and wrapper aliases */
     S_GCB_pose_sufix, S_GCB_idle_stance, S_GCB_resting_pose, S_H_GCB_uac_vic, S_H_GCB_uap_vic,
     S_H_GCB_us_vic, S_H_SC_gc_vic,
@@ -630,7 +634,10 @@ static ID id_update_symbol_reaction, id_update_symbol_movement, id_zero, id_trun
     iv_last_tone, iv_deleted, id_tone, id_chs_need_update, id_get_chs_sex_pose, id_chs_type, id_forced_x,
     id_forced_y, id_sex_cell_y_adjust, id_cell_y_adjust, gv_chs_data, iv_date, iv_year, iv_month, iv_day,
     iv_timeShift, id_getTime, id_DATE_START, id_DAY_START, id_MONTH_START, id_YEAR_START, id_DAY_LENGTH,
-    id_MONTH_LENGTH, id_YEAR_LENGTH;
+    id_MONTH_LENGTH, id_YEAR_LENGTH, iv_balloon_age, id_chs_need_update_set, id_char_block_height_set,
+    id_char_block_width_set, id_frame_data, iv_force_update, iv_over_trigger, iv_erased, iv_effects, iv_npc,
+    iv_force_NpcAbleTrigger, iv_npc_detached, iv_turn_based, iv_overmapFollower, id_interpreter, id_ev_x, id_ev_y,
+    id_sex_receiver, id_my_turn, gv_game_pause;
 static VALUE g_toneClass = Qnil;
 static VALUE g_str_sex_pos = Qnil, g_str_char = Qnil;
 static ID gv_game_map, gv_data_animations, gv_game_variables, gv_game_system, gv_game_temp,
@@ -2083,6 +2090,7 @@ static VALUE sc_update_tone_lona(VALUE self, int, const VALUE *, bool) {
     }
     return callOrig(self, S_SC_update_tone, 0, nullptr);
 }
+
 /* LonaRPG Game_Date#calculateDate(debug=false) (123_Game_Date.rb). Its three loops take one
  * DAY_LENGTH, MONTH_LENGTH, YEAR_LENGTH off per pass, and every Game_Date#date read runs it
  * (thousands a frame in the pause menu). Same loops as divisions, on Integers:
@@ -2167,6 +2175,168 @@ static VALUE gcb_screen_y_lona(VALUE self, int, const VALUE *, bool) {
     return nAdd(rb_funcall(d, id_cell_y_adjust, 0), call0(self, S_GCB_screen_y_common));
 }
 
+/* -- LonaRPG event update chain (39_Game_Event, 33_Game_CharacterBase, 220_MOG_CharacterEffect,
+ *    206_DB_Animation, Modules/Sex). Each native takes the usual case (a still, plain event) itself
+ *    and runs the game's own body (callOrig) for anything else. The checks it skips first
+ *    (Game_Interpreter#running?, Game_Message#busy?, Game_Map#turn_based?) only read state. -- */
+
+/* Game_Event#update:
+ *   return if ($game_map.interpreter.running? || $game_pause) && !@force_update
+ *   update_npc; super
+ *   tmpNpc_disabled = npc_disabled?
+ *   check_event_trigger_auto if !tmpNpc_disabled; check_event_trigger_region if !tmpNpc_disabled
+ *   check_event_trigger_over(self.x,self.y) if !npc_disabled? || @over_trigger==1
+ *   update_animation_synced
+ *   return unless @interpreter
+ *   @interpreter.setup(@list, @event.id) unless @interpreter.running?
+ *   @interpreter.update */
+static VALUE ge_update_lona(VALUE self, int, const VALUE *, bool fromRuby) {
+    if (!RTEST(IV(self, force_update))) {
+        VALUE gi = rb_funcall(gameMap(), id_interpreter, 0);
+        if (RTEST(call0(gi, S_GI_running)) || RTEST(rb_gvar_get(gv_game_pause)))
+            return Qnil;
+    }
+    call0(self, S_GE_update_npc);
+    callSuper(self, S_GE_update, 0, nullptr, fromRuby);
+    if (!RTEST(call0(self, S_GE_npc_disabled))) {
+        call0(self, S_GE_check_event_trigger_auto);
+        call0(self, S_GE_cet_region);
+    }
+    if (!RTEST(call0(self, S_GE_npc_disabled)) || nEq(IV(self, over_trigger), INT2FIX(1))) {
+        Slot &o = g_slots[S_GE_cet_over];
+        if (slotOk(o, rb_class_of(self)) && o.kind == SK_NATIVE && !RTEST(IV(self, over_trigger)))
+            o.direct++; /* its first check returns at once; self.x/self.y are plain reads */
+        else
+            call2(self, S_GE_cet_over, rb_funcall(self, id_ev_x, 0), rb_funcall(self, id_ev_y, 0));
+    }
+    call0(self, S_SEX_uas);
+    VALUE interp = IV(self, interpreter);
+    if (!RTEST(interp))
+        return Qnil;
+    if (!RTEST(call0(interp, S_GI_running)))
+        rb_funcall(interp, id_setup, 2, IV(self, list), call0(IV(self, event), S_EVENT_id));
+    return rb_funcall(interp, id_update, 0);
+}
+/* Game_CharacterBase#update:
+ *   update_character_ex_effects; update_animation
+ *   return update_jump if jumping?; return update_move if moving?; return update_stop */
+static VALUE gcb_update_lona(VALUE self, int, const VALUE *, bool) {
+    call0(self, S_GCB_ucee);
+    call0(self, S_GCB_update_animation);
+    if (RTEST(call0(self, S_GCB_jumping)))
+        return call0(self, S_GCB_update_jump);
+    if (RTEST(call0(self, S_GCB_moving)))
+        return call0(self, S_GCB_update_move);
+    return call0(self, S_GCB_update_stop);
+}
+/* MOG Character EX update_character_ex_effects:
+ *   return if @erased or @effects[0] == ""   (then its effect case) */
+static VALUE gcb_ucee_lona(VALUE self, int, const VALUE *, bool) {
+    if (RTEST(IV(self, erased)))
+        return Qnil;
+    VALUE e = IV(self, effects);
+    if (RB_TYPE_P(e, T_ARRAY) && rb_class_of(e) == rb_cArray && RARRAY_LEN(e) > 0) {
+        VALUE n = RARRAY_AREF(e, 0);
+        if (RB_TYPE_P(n, T_STRING) && rb_class_of(n) == rb_cString && RSTRING_LEN(n) == 0)
+            return Qnil;
+    }
+    return callOrig(self, S_GCB_ucee, 0, nullptr);
+}
+/* DB charset animation, update_animation (aliased update_animation_pre_charset_system):
+ *   return if sex_mode? && !sex_receiver?
+ *   if @animation ... end      (the game's body)
+ *   update_animation_pre_charset_system */
+static VALUE gcb_update_animation_lona(VALUE self, int, const VALUE *, bool) {
+    if (RTEST(IV(self, animation)))
+        return callOrig(self, S_H_GCB_uapcs, 0, nullptr);
+    if (RTEST(call0(self, S_GE_sex_mode)) && !RTEST(rb_funcall(self, id_sex_receiver, 0)))
+        return Qnil;
+    return call0(self, S_H_GCB_uapcs);
+}
+/* Game_Event#update_npc:  return if $game_map.interpreter.running? || $game_message.busy?
+ *                         return if !@npc || erased?   (then the NPC's update) */
+static VALUE ge_update_npc_lona(VALUE self, int, const VALUE *, bool) {
+    if (!RTEST(IV(self, npc)))
+        return Qnil;
+    return callOrig(self, S_GE_update_npc, 0, nullptr);
+}
+/* Game_Event#npc_disabled?:  return false if @npc.nil? || @force_NpcAbleTrigger  (then the NPC checks) */
+static VALUE ge_npc_disabled_lona(VALUE self, int, const VALUE *, bool) {
+    if (NIL_P(IV(self, npc)) || RTEST(IV(self, force_NpcAbleTrigger)))
+        return Qfalse;
+    return callOrig(self, S_GE_npc_disabled, 0, nullptr);
+}
+/* Game_Event#trigger_in?(triggers):  triggers.include?(@trigger) */
+static VALUE ge_trigger_in_lona(VALUE self, int argc, const VALUE *argv, bool) {
+    checkArity(argc, 1, 1);
+    return rb_funcall(argv[0], id_include, 1, IV(self, trigger));
+}
+/* Game_Event#check_event_trigger_region:
+ *   return unless trigger_in?([1,2])   (then the region check) */
+static VALUE ge_cet_region_lona(VALUE self, int, const VALUE *, bool) {
+    VALUE t = IV(self, trigger);
+    Slot &ti = g_slots[S_GE_trigger_in];
+    if (FIXNUM_P(t) && t != INT2FIX(1) && t != INT2FIX(2) && slotOk(ti, rb_class_of(self)) && ti.kind == SK_NATIVE) {
+        ti.direct++;
+        return Qnil;
+    }
+    return callOrig(self, S_GE_cet_region, 0, nullptr);
+}
+/* Game_Event#check_event_trigger_over(x,y):
+ *   return if $game_map.interpreter.running?
+ *   if @over_trigger && ... end */
+static VALUE ge_cet_over_lona(VALUE self, int argc, const VALUE *argv, bool) {
+    checkArity(argc, 2, 2);
+    if (!RTEST(IV(self, over_trigger)))
+        return Qnil;
+    return callOrig(self, S_GE_cet_over, argc, argv);
+}
+/* Sex#update_animation_synced:  return if !sex_mode? || !sex_receiver?  (then the partners' frames) */
+static VALUE sex_uas_lona(VALUE self, int, const VALUE *, bool) {
+    if (!RTEST(call0(self, S_GE_sex_mode)))
+        return Qnil;
+    return callOrig(self, S_SEX_uas, 0, nullptr);
+}
+/* Game_Event#update_npc_stop:  return if !@npc || @npc_detached  (then the NPC's fatigue pose) */
+static VALUE ge_update_npc_stop_lona(VALUE self, int, const VALUE *, bool) {
+    if (!RTEST(IV(self, npc)) || RTEST(IV(self, npc_detached)))
+        return Qnil;
+    return callOrig(self, S_GE_update_npc_stop, 0, nullptr);
+}
+/* Game_Event#update_self_movement:  return if @move_type == 0  (then its move types) */
+static VALUE ge_update_self_movement_lona(VALUE self, int, const VALUE *, bool) {
+    if (IV(self, move_type) == INT2FIX(0))
+        return Qnil;
+    return callOrig(self, S_GE_update_self_movement, 0, nullptr);
+}
+/* Game_Map#turn_based?:  @turn_based */
+static VALUE gm_turn_based_lona(VALUE self, int, const VALUE *, bool) { return IV(self, turn_based); }
+/* Game_CharacterBase#turn_based?:  $game_map.turn_based? */
+static VALUE gcb_turn_based_lona(VALUE, int, const VALUE *, bool) { return call0(gameMap(), S_GM_turn_based); }
+/* Game_CharacterBase#finish_turn:  return unless turn_based?  (then the turn hand-over) */
+static VALUE gcb_finish_turn_lona(VALUE self, int, const VALUE *, bool) {
+    if (!RTEST(call0(self, S_GCB_turn_based)))
+        return Qnil;
+    return callOrig(self, S_GCB_finish_turn, 0, nullptr);
+}
+/* Game_Event#update_stop:
+ *   if !turn_based? || my_turn? || @overmapFollower
+ *     update_npc_stop; @stop_count += 1 unless @locked
+ *     update_routine_move if @move_route_forcing; update_self_movement; finish_turn
+ *   end */
+static VALUE ge_update_stop_lona(VALUE self, int, const VALUE *, bool) {
+    if (RTEST(call0(self, S_GCB_turn_based)) && !RTEST(rb_funcall(self, id_my_turn, 0)) &&
+        !RTEST(IV(self, overmapFollower)))
+        return Qnil;
+    call0(self, S_GE_update_npc_stop);
+    if (!RTEST(IV(self, locked)))
+        SETIV(self, stop_count, nAdd(IV(self, stop_count), INT2FIX(1)));
+    if (RTEST(IV(self, move_route_forcing)))
+        call0(self, S_GC_update_routine_move);
+    call0(self, S_GE_update_self_movement);
+    return call0(self, S_GCB_finish_turn);
+}
+
 /* Zale's Keyboard Manager, Input.update (class << self):
  *   zale_keyman_input_update_CIO223cjcivoa
  *   Keys.each_value{ |key|
@@ -2232,6 +2402,14 @@ static void clearArray(VALUE a) {
     else
         rb_funcall(a, id_clear, 0);
 }
+/* The class whose @@ani_checker the default Sprite_Base#update clears: Sprite_Base, as the swapped
+ * method's owner (games that eval their scripts never set g_spriteBase from a section hook). */
+static VALUE spriteBaseClass() {
+    if (NIL_P(g_spriteBase))
+        g_spriteBase = NIL_P(g_slots[S_SB_update].owner) ? rb_const_get(rb_cObject, rb_intern("Sprite_Base"))
+                                                         : g_slots[S_SB_update].owner;
+    return g_spriteBase;
+}
 static VALUE sb_animation(VALUE self, int, const VALUE *, bool) {
     return rbool(!NIL_P(IV(self, animation)));
 }
@@ -2243,8 +2421,9 @@ static VALUE sb_update_animation(VALUE self, int, const VALUE *, bool) {
 static VALUE sb_update(VALUE self, int, const VALUE *, bool fromRuby) {
     callSuper(self, S_SB_update, 0, nullptr, fromRuby);
     call0(self, S_SB_update_animation);
-    clearArray(rb_cvar_get(g_spriteBase, cv_ani_checker));
-    VALUE b = rb_cvar_get(g_spriteBase, cv_ani_spr_checker);
+    VALUE k = spriteBaseClass();
+    clearArray(rb_cvar_get(k, cv_ani_checker));
+    VALUE b = rb_cvar_get(k, cv_ani_spr_checker);
     clearArray(b);
     return b;
 }
@@ -2265,6 +2444,7 @@ static VALUE sc_update_bitmap(VALUE self, int, const VALUE *, bool) {
         return call0(self, S_SC_set_tile_bitmap);
     return call0(self, S_SC_set_character_bitmap);
 }
+static VALUE setSrcRect(VALUE self, VALUE *args);
 static VALUE sc_update_src_rect(VALUE self, int, const VALUE *, bool) {
     if (!nEq(IV(self, tile_id), INT2FIX(0)))
         return Qnil;
@@ -2276,8 +2456,11 @@ static VALUE sc_update_src_rect(VALUE self, int, const VALUE *, bool) {
                          nDiv(nSub(call0(c, S_GCB_direction), INT2FIX(2)), INT2FIX(2))),
                     IV(self, ch));
     VALUE args[4] = {sx, sy, IV(self, cw), IV(self, ch)};
-    /* Sprite#src_rect and Rect#set as the engine does them: the sprite's hidden src_rect
-     * object, then Rect::set with the four Integers (the binding's "iiii" conversion). */
+    return setSrcRect(self, args);
+}
+/* self.src_rect.set(*args). Sprite#src_rect and Rect#set as the engine does them: the sprite's
+ * hidden src_rect object, then Rect::set with the four Integers (the binding's "iiii" conversion). */
+static VALUE setSrcRect(VALUE self, VALUE *args) {
     Slot &g = g_slots[S_SPR_src_rect], &st = g_slots[S_RECT_set];
     Sprite *sp = getPrivateDataNoRaise<Sprite>(self);
     if (sp && !sp->isDisposed() && slotOk(g, rb_class_of(self)) && g.kind == SK_ENGINE) {
@@ -2403,6 +2586,136 @@ static VALUE sc_update(VALUE self, int, const VALUE *, bool fromRuby) {
     call0(self, S_SC_update_position);
     call0(self, S_SC_update_other);
     call0(self, S_SC_update_balloon);
+    return call0(self, S_SC_setup_new_effect);
+}
+/* ---- LonaRPG's Sprite_Character (44_Sprite_Character.rb) and Sprite_Base#update (43_Sprite_Base.rb) ----
+ * Sprite_Base#update (Teravisor: no super, the sprites use no flash or wave):
+ *   update_animation; @@ani_checker.clear; @@ani_spr_checker.clear */
+static VALUE sb_update_lona(VALUE self, int, const VALUE *, bool) {
+    call0(self, S_SB_update_animation);
+    VALUE k = spriteBaseClass();
+    clearArray(rb_cvar_get(k, cv_ani_checker));
+    VALUE b = rb_cvar_get(k, cv_ani_spr_checker);
+    clearArray(b);
+    return b;
+}
+/* update_bitmap:
+ *   if graphic_changed? (the default body) end
+ *   @character.chs_need_update=false */
+static VALUE sc_update_bitmap_lona(VALUE self, int, const VALUE *, bool) {
+    if (RTEST(call0(self, S_SC_graphic_changed))) {
+        VALUE c = IV(self, character);
+        SETIV(self, tile_id, call0(c, S_GCB_tile_id));
+        SETIV(self, character_name, call0(c, S_GCB_character_name));
+        SETIV(self, character_index, call0(c, S_GCB_character_index));
+        if (nGt(IV(self, tile_id), INT2FIX(0)))
+            call0(self, S_SC_set_tile_bitmap);
+        else
+            call0(self, S_SC_set_character_bitmap);
+    }
+    rb_funcall(IV(self, character), id_chs_need_update_set, 1, Qfalse);
+    return Qfalse;
+}
+/* update_src_rect:
+ *   if @character.animation: (frame cells) -> the script's own body
+ *   elsif @tile_id == 0: the default sx/sy; @character.char_block_height=@ch; ...width=@cw;
+ *     self.src_rect.set(sx, sy, @cw, @ch) */
+static VALUE sc_update_src_rect_lona(VALUE self, int, const VALUE *, bool) {
+    VALUE c = IV(self, character);
+    if (RTEST(call0(c, S_GCB_animation)))
+        return callOrig(self, S_SC_update_src_rect, 0, nullptr);
+    if (!nEq(IV(self, tile_id), INT2FIX(0)))
+        return Qnil;
+    VALUE index = call0(c, S_GCB_character_index);
+    VALUE pattern = nLt(call0(c, S_GCB_pattern), INT2FIX(3)) ? call0(c, S_GCB_pattern) : INT2FIX(1);
+    VALUE sx = nMul(nAdd(nMul(nMod(index, INT2FIX(4)), INT2FIX(3)), pattern), IV(self, cw));
+    VALUE sy = nMul(nAdd(nMul(nDiv(index, INT2FIX(4)), INT2FIX(4)),
+                         nDiv(nSub(call0(c, S_GCB_direction), INT2FIX(2)), INT2FIX(2))),
+                    IV(self, ch));
+    rb_funcall(c, id_char_block_height_set, 1, IV(self, ch));
+    rb_funcall(c, id_char_block_width_set, 1, IV(self, cw));
+    VALUE args[4] = {sx, sy, IV(self, cw), IV(self, ch)};
+    return setSrcRect(self, args);
+}
+/* update_position:
+ *   self.x = @sx; self.y = @sy; self.z = @character.screen_z
+ *   if @character.animation: self.x += frame_data[3] || 0; self.y += frame_data[4] || 0 */
+static VALUE sc_update_position_lona(VALUE self, int, const VALUE *, bool) {
+    VALUE c = IV(self, character);
+    call1(self, S_SPR_set_x, IV(self, sx));
+    call1(self, S_SPR_set_y, IV(self, sy));
+    call1(self, S_SPR_set_z, call0(c, S_GCB_screen_z));
+    VALUE anim = call0(IV(self, character), S_GCB_animation);
+    if (!RTEST(anim))
+        return Qnil;
+    VALUE x = call0(self, S_SPR_x);
+    VALUE dx = rb_funcall(rb_funcall(anim, id_frame_data, 0), id_aref, 1, INT2FIX(3));
+    call1(self, S_SPR_set_x, nAdd(x, RTEST(dx) ? dx : INT2FIX(0)));
+    VALUE y = call0(self, S_SPR_y);
+    anim = call0(IV(self, character), S_GCB_animation);
+    VALUE dy = rb_funcall(rb_funcall(anim, id_frame_data, 0), id_aref, 1, INT2FIX(4));
+    VALUE ny = nAdd(y, RTEST(dy) ? dy : INT2FIX(0));
+    call1(self, S_SPR_set_y, ny);
+    return ny;
+}
+/* update_other_ex (with MOG Character Effects' attributes):
+ *   self.zoom_x = @character.zoom_x; zoom_y; mirror; angle */
+static VALUE sc_update_other_ex_lona(VALUE self, int, const VALUE *, bool) {
+    VALUE c = IV(self, character);
+    call1(self, S_SPR_set_zoom_x, call0(c, S_GCB_zoom_x));
+    c = IV(self, character);
+    call1(self, S_SPR_set_zoom_y, call0(c, S_GCB_zoom_y));
+    c = IV(self, character);
+    call1(self, S_SPR_set_mirror, call0(c, S_GCB_mirror));
+    c = IV(self, character);
+    VALUE a = call0(c, S_GCB_angle);
+    call1(self, S_SPR_set_angle, a);
+    return a;
+}
+/* update_other: the default four lines, then update_other_ex */
+static VALUE sc_update_other_lona(VALUE self, int, const VALUE *, bool) {
+    VALUE c = IV(self, character);
+    call1(self, S_SPR_set_opacity, call0(c, S_GCB_opacity));
+    call1(self, S_SPR_set_blend_type, call0(c, S_GCB_blend_type));
+    call1(self, S_SPR_set_bush_depth, call0(c, S_GCB_bush_depth));
+    call1(self, S_SPR_set_visible, rbool(!RTEST(call0(c, S_GCB_transparent))));
+    return call0(self, S_SC_update_other_ex);
+}
+/* update_balloon: return if @balloon_age < 0 || @character.nil?  (then the script's body) */
+static VALUE sc_update_balloon_lona(VALUE self, int, const VALUE *, bool) {
+    if (nLt(IV(self, balloon_age), INT2FIX(0)) || NIL_P(IV(self, character)))
+        return Qnil;
+    return callOrig(self, S_SC_update_balloon, 0, nullptr);
+}
+/* setup_new_effect: if !@balloon_sprite && @character.balloon_id > 0 (then the script's body) */
+static VALUE sc_setup_new_effect_lona(VALUE self, int, const VALUE *, bool) {
+    if (RTEST(IV(self, balloon_sprite)) || !nGt(call0(IV(self, character), S_GCB_balloon_id), INT2FIX(0)))
+        return Qnil;
+    return callOrig(self, S_SC_setup_new_effect, 0, nullptr);
+}
+/* update:
+ *   return if @character.nil?
+ *   @sx = @character.screen_x; @sy = @character.screen_y
+ *   if !need_update?: self.visible = false; return
+ *   super; update_bitmap; update_src_rect; update_position; update_other; update_balloon;
+ *   update_tone; setup_new_effect */
+static VALUE sc_update_lona(VALUE self, int, const VALUE *, bool fromRuby) {
+    VALUE c = IV(self, character);
+    if (NIL_P(c))
+        return Qnil;
+    SETIV(self, sx, call0(c, S_GCB_screen_x));
+    SETIV(self, sy, call0(IV(self, character), S_GCB_screen_y));
+    if (!RTEST(call0(self, S_SC_need_update))) {
+        call1(self, S_SPR_set_visible, Qfalse);
+        return Qnil;
+    }
+    callSuper(self, S_SC_update, 0, nullptr, fromRuby);
+    call0(self, S_SC_update_bitmap);
+    call0(self, S_SC_update_src_rect);
+    call0(self, S_SC_update_position);
+    call0(self, S_SC_update_other);
+    call0(self, S_SC_update_balloon);
+    call0(self, S_SC_update_tone);
     return call0(self, S_SC_setup_new_effect);
 }
 /* Off-screen character sprites (option offscreen_skip, set by vxace_map_speedups.rb when the game
@@ -2709,8 +3022,8 @@ static void steadyUpdate(VALUE spr) {
         if (it != g_steady.end() && it->second.chr == c && it->second.w == pre) {
             g_steadySkipped++;
             getPrivateDataNoRaise<Sprite>(spr)->update();
-            clearArray(rb_cvar_get(g_spriteBase, cv_ani_checker));
-            clearArray(rb_cvar_get(g_spriteBase, cv_ani_spr_checker));
+            clearArray(rb_cvar_get(spriteBaseClass(), cv_ani_checker));
+            clearArray(rb_cvar_get(spriteBaseClass(), cv_ani_spr_checker));
             return;
         }
     }
@@ -2817,8 +3130,8 @@ static bool parkShadow(VALUE spr) {
     if (!sp || sp->isDisposed())
         return false;
     sp->update();
-    clearArray(rb_cvar_get(g_spriteBase, cv_ani_checker));
-    clearArray(rb_cvar_get(g_spriteBase, cv_ani_spr_checker));
+    clearArray(rb_cvar_get(spriteBaseClass(), cv_ani_checker));
+    clearArray(rb_cvar_get(spriteBaseClass(), cv_ani_spr_checker));
     return true;
 }
 static VALUE sm_update_characters(VALUE self, int, const VALUE *, bool) {
@@ -3533,6 +3846,31 @@ static const NativeDef g_natives[] = {
     ND(S_GCB_screen_y_common, "lona", gcb_screen_y_common_lona, -1),
     ND(S_GCB_screen_y_sample, "lona", gcb_screen_y_sample_lona, -1),
     NDA(S_GD_calculate_date, "lona", gd_calculate_date_lona, -1, 0, 1),
+    ND(S_SB_update, "lona", sb_update_lona, -1),
+    ND(S_SC_update, "lona", sc_update_lona, S_SB_update),
+    ND(S_SC_update_bitmap, "lona", sc_update_bitmap_lona, -1),
+    ND(S_SC_update_src_rect, "lona", sc_update_src_rect_lona, -1),
+    ND(S_SC_update_position, "lona", sc_update_position_lona, -1),
+    ND(S_SC_update_other, "lona", sc_update_other_lona, -1),
+    ND(S_SC_update_other_ex, "lona", sc_update_other_ex_lona, -1),
+    ND(S_SC_update_balloon, "lona", sc_update_balloon_lona, -1),
+    ND(S_SC_setup_new_effect, "lona", sc_setup_new_effect_lona, -1),
+    ND(S_GE_update, "lona", ge_update_lona, S_GCB_update),
+    ND(S_GCB_update, "lona", gcb_update_lona, -1),
+    ND(S_GCB_ucee, "lona", gcb_ucee_lona, -1),
+    NDW(S_GCB_update_animation, "lona", gcb_update_animation_lona, S_H_GCB_uapcs, S_GCB_update_animation),
+    ND(S_GE_update_npc, "lona", ge_update_npc_lona, -1),
+    ND(S_GE_npc_disabled, "lona", ge_npc_disabled_lona, -1),
+    NDA(S_GE_trigger_in, "lona", ge_trigger_in_lona, -1, 1, 1),
+    ND(S_GE_cet_region, "lona", ge_cet_region_lona, -1),
+    NDA(S_GE_cet_over, "lona", ge_cet_over_lona, -1, 2, 2),
+    ND(S_SEX_uas, "lona", sex_uas_lona, -1),
+    ND(S_GE_update_npc_stop, "lona", ge_update_npc_stop_lona, -1),
+    ND(S_GE_update_self_movement, "lona", ge_update_self_movement_lona, -1),
+    ND(S_GM_turn_based, "lona", gm_turn_based_lona, -1),
+    ND(S_GCB_turn_based, "lona", gcb_turn_based_lona, -1),
+    ND(S_GCB_finish_turn, "lona", gcb_finish_turn_lona, -1),
+    ND(S_GE_update_stop, "lona", ge_update_stop_lona, -1),
     ND(S_SB_update, "", sb_update, S_SPR_update),
     ND(S_SB_animation, "", sb_animation, -1),
     ND(S_SB_update_animation, "", sb_update_animation, -1),
@@ -4004,6 +4342,13 @@ void nativeEventsInit(int rgssVersion) {
     I(iv_date, "@date"); I(iv_year, "@year"); I(iv_month, "@month"); I(iv_day, "@day"); I(iv_timeShift, "@timeShift");
     I(id_getTime, "getTime"); I(id_DATE_START, "DATE_START"); I(id_DAY_START, "DAY_START"); I(id_MONTH_START, "MONTH_START");
     I(id_YEAR_START, "YEAR_START"); I(id_DAY_LENGTH, "DAY_LENGTH"); I(id_MONTH_LENGTH, "MONTH_LENGTH"); I(id_YEAR_LENGTH, "YEAR_LENGTH");
+    I(iv_balloon_age, "@balloon_age"); I(id_chs_need_update_set, "chs_need_update=");
+    I(id_char_block_height_set, "char_block_height="); I(id_char_block_width_set, "char_block_width=");
+    I(id_frame_data, "frame_data"); I(iv_force_update, "@force_update"); I(iv_over_trigger, "@over_trigger");
+    I(iv_erased, "@erased"); I(iv_effects, "@effects"); I(iv_npc, "@npc"); I(iv_force_NpcAbleTrigger, "@force_NpcAbleTrigger");
+    I(iv_npc_detached, "@npc_detached"); I(iv_turn_based, "@turn_based"); I(iv_overmapFollower, "@overmapFollower");
+    I(id_interpreter, "interpreter"); I(id_ev_x, "x"); I(id_ev_y, "y"); I(id_sex_receiver, "sex_receiver?");
+    I(id_my_turn, "my_turn?"); I(gv_game_pause, "$game_pause");
     I(iv_sx, "@sx"); I(iv_sy, "@sy"); I(iv_last_tone, "@last_tone"); I(iv_deleted, "@deleted");
     I(id_tone, "tone"); I(id_chs_need_update, "chs_need_update"); I(id_get_chs_sex_pose, "get_chs_sex_pose");
     I(id_chs_type, "chs_type"); I(id_forced_x, "forced_x"); I(id_forced_y, "forced_y");
@@ -4182,6 +4527,28 @@ void nativeEventsInit(int rgssVersion) {
     slotDef(S_STR_include, "String", "include?");
     slotDef(S_SC_need_update, "Sprite_Character", "need_update?");
     slotDef(S_SC_update_tone, "Sprite_Character", "update_tone");
+    slotDef(S_SC_update_other_ex, "Sprite_Character", "update_other_ex");
+    slotDef(S_GCB_zoom_x, "Game_CharacterBase", "zoom_x");
+    slotDef(S_GCB_zoom_y, "Game_CharacterBase", "zoom_y");
+    slotDef(S_GCB_mirror, "Game_CharacterBase", "mirror");
+    slotDef(S_GCB_angle, "Game_CharacterBase", "angle");
+    slotDef(S_GCB_animation, "Game_CharacterBase", "animation");
+    slotDef(S_SPR_set_zoom_x, "Sprite", "zoom_x=");
+    slotDef(S_SPR_set_zoom_y, "Sprite", "zoom_y=");
+    slotDef(S_SPR_set_mirror, "Sprite", "mirror=");
+    slotDef(S_SPR_set_angle, "Sprite", "angle=");
+    slotDef(S_GE_update_npc, "Game_Event", "update_npc");
+    slotDef(S_GE_npc_disabled, "Game_Event", "npc_disabled?");
+    slotDef(S_GE_cet_region, "Game_Event", "check_event_trigger_region");
+    slotDef(S_GE_cet_over, "Game_Event", "check_event_trigger_over");
+    slotDef(S_GE_trigger_in, "Game_Event", "trigger_in?");
+    slotDef(S_SEX_uas, "Sex", "update_animation_synced");
+    slotDef(S_GCB_ucee, "Game_CharacterBase", "update_character_ex_effects");
+    slotDef(S_H_GCB_uapcs, "alias", "update_animation_pre_charset_system");
+    slotDef(S_GE_update_npc_stop, "Game_Event", "update_npc_stop");
+    slotDef(S_GCB_turn_based, "Game_CharacterBase", "turn_based?");
+    slotDef(S_GCB_finish_turn, "Game_CharacterBase", "finish_turn");
+    slotDef(S_GM_turn_based, "Game_Map", "turn_based?");
     slotDef(S_GE_deleted, "Game_Event", "deleted?");
     slotDef(S_GCB_screen_y_common, "Game_CharacterBase", "screen_y_common");
     slotDef(S_GCB_screen_y_sample, "Game_CharacterBase", "screen_y_sample");
@@ -4520,7 +4887,8 @@ static VALUE initRuby(VALUE) {
     VALUE sprite = rb_path2class("Sprite");
     for (int id : {S_SPR_update, S_SPR_x, S_SPR_y, S_SPR_set_x, S_SPR_set_y, S_SPR_set_z,
                    S_SPR_set_opacity, S_SPR_set_blend_type, S_SPR_set_bush_depth, S_SPR_set_visible,
-                   S_SPR_src_rect, S_SPR_visible, S_SPR_set_ox, S_SPR_set_oy, S_SPR_set_viewport, S_SPR_opacity})
+                   S_SPR_src_rect, S_SPR_visible, S_SPR_set_ox, S_SPR_set_oy, S_SPR_set_viewport, S_SPR_opacity,
+                   S_SPR_set_zoom_x, S_SPR_set_zoom_y, S_SPR_set_mirror, S_SPR_set_angle})
         engineSlot(id, sprite);
     engineSlot(S_RECT_set, rb_path2class("Rect"));
     g_graphics = rb_path2class("Graphics");

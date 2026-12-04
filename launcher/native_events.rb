@@ -500,6 +500,32 @@ module HardRPGNative
     "Game_CharacterBase#screen_y_common:323832725:2766346733:70" => "lona",
     "Game_CharacterBase#screen_y_sample:2629794460:1624052523:57" => "lona",
     "Game_Date#calculateDate:1233930202:3332621470:573" => "lona",
+    # LonaRPG: Sprite_Character#update and the methods it calls, Sprite_Base#update without super
+    "Sprite_Base#update:228099021:3076004489:71" => "lona",
+    "Sprite_Character#update:3442265021:3375258372:246" => "lona",
+    "Sprite_Character#update_bitmap:2788907031:3832110565:256" => "lona",
+    "Sprite_Character#update_src_rect:4034004961:512335881:479" => "lona",
+    "Sprite_Character#update_position:1255473259:625559253:202" => "lona",
+    "Sprite_Character#update_other:1602057602:3563799761:185" => "lona",
+    "Sprite_Character#update_other_ex:3062123553:1210266926:145" => "lona",
+    "Sprite_Character#update_balloon:3078429925:4121900632:905" => "lona",
+    "Sprite_Character#setup_new_effect:1609732429:3046648924:123" => "lona",
+    "Game_Event#update:3449829995:1647617248:442" => "lona",
+    "Game_CharacterBase#update:2045015535:3503109110:135" => "lona",
+    "Game_CharacterBase#update_character_ex_effects:1550893760:3369774791:1893" => "lona",
+    "Game_CharacterBase#update_animation:4210345360:1036808023:312" => "lona",
+    "Game_Event#update_npc:1782897054:2433494960:814" => "lona",
+    "Game_Event#npc_disabled?:1262692510:3928188833:289" => "lona",
+    "Game_Event#trigger_in?:322958278:425595832:53" => "lona",
+    "Game_Event#check_event_trigger_region:256606950:2064401245:183" => "lona",
+    "Game_Event#check_event_trigger_over:2723090775:4005640208:158" => "lona",
+    "Sex#update_animation_synced:1433672777:526079598:236" => "lona",
+    "Game_Event#update_npc_stop:944081486:25737803:519" => "lona",
+    "Game_Event#update_self_movement:2610176822:2779968039:1323" => "lona",
+    "Game_Map#turn_based?:3439538658:2366704167:27" => "lona",
+    "Game_CharacterBase#turn_based?:3671214921:38866351:37" => "lona",
+    "Game_CharacterBase#finish_turn:2966285143:2274042564:94" => "lona",
+    "Game_Event#update_stop:2158683679:3444787263:191" => "lona",
     # Victor Engine Character Control (poses; LISA: The Joyful)
     "Game_CharacterBase#update_animation:1015179229:4226047143:272" => "vic",
     "Game_CharacterBase#update_anime_count:1699064850:2066622519:108" => "vic",
@@ -613,14 +639,15 @@ module HardRPGNative
     "Sprite_Character#update/aura" => :update_star_aura_effect,
     "Sprite_Base#animation?/rand_ani" => :animation_random_add_animation?,
     "Sprite_Base#update/mog_dmg" => :mog_damage_popup_sprite_update,
+    "Game_CharacterBase#update_animation/lona" => :update_animation_pre_charset_system,
   }.freeze
 
   CLASSES = %w[Game_CharacterBase Game_Character Game_Event Game_Player Game_Map Game_Variables Game_Switches Game_Vehicle Game_Date
                Sprite_Base Sprite_Character Spriteset_Map Sprite StarAuraEffect Add_Light_Sprite Add_Game_Event_Light
-               Input.self Switch.self Game_Interpreter].freeze
+               Input.self Switch.self Game_Interpreter Sex].freeze
   ATTRS = { 'Game_CharacterBase' => %i[tile_id character_name character_index pattern direction opacity blend_type
                                        bush_depth transparent animation_id balloon_id current_floor pose_sufix
-                                       idle_stance battler],
+                                       idle_stance battler zoom_x zoom_y mirror angle animation],
             'Game_Map' => %i[display_x display_y],
             'Game_Vehicle' => %i[altitude],
             'Game_Event' => %i[can_update],
@@ -636,7 +663,7 @@ module HardRPGNative
   # next start skips reading its scripts again (BLACK SOULS II: about 2 s of every start on the Vita).
   # Only the methods of CLASSES are kept; what they mean (swapped or kept) is still decided each start.
   module SectionCache
-    VERSION = 6 # change it whenever Norm's output or CLASSES changes
+    VERSION = 8 # change it whenever Norm's output or CLASSES changes
     MAX = 4000  # sections; the ones this start used are kept first
 
     class << self
