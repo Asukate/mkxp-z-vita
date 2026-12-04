@@ -226,6 +226,9 @@ public:
 	/* Frees kept images, oldest first, until this much graphics memory is
 	 * free or none are left; true if any were freed. Under GFX_LOCK. */
 	static bool trimReusedImages(size_t wantFree);
+	/* Parks idle file images (kept in RAM, restored on next use) until this
+	 * much graphics memory is free; returns the bytes parked. Under GFX_LOCK. */
+	static size_t parkForRoom(size_t wantFree, unsigned minIdleFrames);
 	/* Lets go of kept images of 8 MB or more while kernel memory is short (Vita). */
 	static void trimReusedForKernel();
 	static void frameTick();

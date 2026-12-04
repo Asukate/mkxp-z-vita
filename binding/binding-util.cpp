@@ -102,6 +102,19 @@ extern "C" uint32_t vitaPixelBlockBytes(void); /* SDL shim, lock-free */
 /* Pokemon Essentials games only (essentials-natives.cpp); other games keep Ruby's own pacing. */
 extern "C" volatile int vitaEssentialsMemory;
 static unsigned long long g_bitmapBytesPending = 0;
+#include <psp2/kernel/processmgr.h>
+/* Why the pressure check collected, and what it cost (stats line, probes). */
+static struct { unsigned low, deep, cpu, block, minor, parkSaved, deepWhy; double lowMs, deepMs, cpuMs, blockMs, minorMs; } g_pgc;
+const char *vitaPressureGcStats()
+{
+  static char line[256];
+  snprintf(line, sizeof line,
+           "pgc_low=%u/%.0fms pgc_deep=%u/%.0fms pgc_cpu=%u/%.0fms pgc_block=%u/%.0fms pgc_minor=%u/%.0fms pgc_park_saved=%u pgc_deep_why=%u",
+           g_pgc.low, g_pgc.lowMs, g_pgc.deep, g_pgc.deepMs, g_pgc.cpu, g_pgc.cpuMs, g_pgc.block, g_pgc.blockMs,
+           g_pgc.minor, g_pgc.minorMs, g_pgc.parkSaved, g_pgc.deepWhy);
+  return line;
+}
+static double pgcMs(uint64_t t0) { return (sceKernelGetProcessTimeWide() - t0) / 1000.0; }
 void vitaNoteBitmapBytes(unsigned long long bytes) { g_bitmapBytesPending += bytes; }
 static VALUE vitaReportBitmapBytesBody(VALUE bytes)
 {
@@ -198,7 +211,11 @@ void vitaGpuPressureSafePoint(const char *phase)
       const size_t used = static_cast<size_t>(heap.uordblks);
       if (used < heapUsedAfterDeep)
         heapUsedAfterDeep = used;
+      /* Used alone is not pressure: LonaRPG runs at 78 MB used with 36 MB of
+       * the heap still free, and releasing its image cache there cost a
+       * one-second collection plus two seconds of reloads on menu close. */
       heapPressure = used >= 76u * 1024 * 1024 &&
+                     static_cast<size_t>(heap.fordblks) < 24u * 1024 * 1024 &&
                      (lastDeepUs == 0 || used >= heapUsedAfterDeep + 8u * 1024 * 1024);
     }
     const uint64_t nowUs = sceKernelGetProcessTimeWide();
@@ -206,11 +223,27 @@ void vitaGpuPressureSafePoint(const char *phase)
       deepIntervalUs = 10000000;
     if (skipped || ((poolFree < cacheFloor || blockPressure || heapPressure) &&
                     nowUs - lastDeepUs >= deepIntervalUs)) {
+      /* Pools low only: idle file images can be parked (kept in RAM,
+       * restored on use) in milliseconds; a full collection of a large game
+       * takes about a second and releasing the game's cache reloads every
+       * image it shows next. */
+      if (!skipped && !blockPressure && !heapPressure && poolFree < cacheFloor) {
+        GFX_LOCK;
+        Bitmap::parkForRoom(cacheFloor + step, 30);
+        GFX_UNLOCK;
+        if (vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM) >= cacheFloor) {
+          ++g_pgc.parkSaved;
+          return;
+        }
+      }
       if (!skipped && lastDeepUs && deepIntervalUs < 80000000)
         deepIntervalUs *= 2;
       collecting = true;
       int state = 0;
+      const uint64_t t0 = sceKernelGetProcessTimeWide();
       rb_protect(vitaPressureCollectDeep, Qnil, &state);
+      g_pgc.deepWhy |= (skipped ? 1 : 0) | (poolFree < cacheFloor ? 2 : 0) | (blockPressure ? 4 : 0) | (heapPressure ? 8 : 0);
+      ++g_pgc.deep; g_pgc.deepMs += pgcMs(t0);
       Bitmap::suspendImageReuse(false);
       collecting = false;
       lastDeepUs = lastUs = sceKernelGetProcessTimeWide();
@@ -247,9 +280,13 @@ void vitaGpuPressureSafePoint(const char *phase)
       static uint64_t lastFullUs = 0;
       collecting = true;
       int state = 0;
+      uint64_t t0 = sceKernelGetProcessTimeWide();
       rb_protect(vitaMinorCollect, Qnil, &state);
+      ++g_pgc.minor; g_pgc.minorMs += pgcMs(t0);
       if (!state && vitaPixelBlockBytes() >= 40u * 1024 * 1024 && nowUs - lastFullUs >= 1000000) {
+        t0 = sceKernelGetProcessTimeWide();
         rb_protect(vitaPressureCollect, Qnil, &state);
+        ++g_pgc.block; g_pgc.blockMs += pgcMs(t0);
         lastFullUs = sceKernelGetProcessTimeWide();
       }
       collecting = false;
@@ -262,7 +299,9 @@ void vitaGpuPressureSafePoint(const char *phase)
         nowUs - lastMinorUs >= 250000) {
       collecting = true;
       int state = 0;
+      const uint64_t t0 = sceKernelGetProcessTimeWide();
       rb_protect(vitaMinorCollect, Qnil, &state);
+      ++g_pgc.minor; g_pgc.minorMs += pgcMs(t0);
       collecting = false;
       cpuAfterMinor = Bitmap::cpuPixelBytes();
       lastMinorUs = sceKernelGetProcessTimeWide();
@@ -275,7 +314,9 @@ void vitaGpuPressureSafePoint(const char *phase)
         sceKernelGetProcessTimeWide() - lastUs >= 2000000) {
       collecting = true;
       int state = 0;
+      const uint64_t t0 = sceKernelGetProcessTimeWide();
       rb_protect(vitaPressureCollect, Qnil, &state);
+      ++g_pgc.cpu; g_pgc.cpuMs += pgcMs(t0);
       collecting = false;
       cpuAfterCollect = Bitmap::cpuPixelBytes();
       creations = 0;
@@ -293,10 +334,21 @@ void vitaGpuPressureSafePoint(const char *phase)
   if (freeBytes < lowWater) {
     /* Kept images for reuse go before any collection. */
     GFX_LOCK;
-    const bool trimmed = Bitmap::trimReusedImages(lowWater + step);
+    bool trimmed = Bitmap::trimReusedImages(lowWater + step);
+    /* Then idle file images are parked: milliseconds, where a full
+     * collection of a large game costs about a second. */
+    if (vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM) < lowWater &&
+        Bitmap::parkForRoom(lowWater + step, 30))
+      trimmed = true;
+    /* Still short: images idle a few frames too; restoring one costs a few
+     * milliseconds against about a second for the collection. */
+    if (vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM) < lowWater &&
+        Bitmap::parkForRoom(lowWater, 3))
+      trimmed = true;
     GFX_UNLOCK;
     if (trimmed)
       freeBytes = vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM);
+    if (freeBytes >= lowWater) ++g_pgc.parkSaved;
   }
   if (freeBytes > ceiling) ceiling = freeBytes;
   if (freeBytes >= lowWater) return;
@@ -311,7 +363,9 @@ void vitaGpuPressureSafePoint(const char *phase)
   if (!collect) return;
   collecting = true;
   int state = 0;
+  const uint64_t t0 = sceKernelGetProcessTimeWide();
   rb_protect(vitaPressureCollect, Qnil, &state);
+  ++g_pgc.low; g_pgc.lowMs += pgcMs(t0);
   collecting = false;
   /* Released storage returns over the next few frames; measure from here. */
   ceiling = vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM);

@@ -90,6 +90,7 @@ extern "C" {
 #include <physfs.h>
 #ifdef __vita__
 #include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/clib.h>
 #endif
 }
 
@@ -2146,6 +2147,9 @@ struct Stats
     unsigned copies = 0, copyRefused = 0, copyRestores = 0, copyRaw = 0;
     uint64_t copyRawBytes = 0, copyPackedBytes = 0;
     double copyMs = 0, maxCopyMs = 0, fileRestoreMs = 0, maxFileRestoreMs = 0;
+    /* Part of copyMs spent reading the texture out of graphics memory. */
+    double copyReadMs = 0;
+    unsigned copyBulk = 0, copySkippedCode = 0, poolDrops = 0;
 };
 static Stats stats;
 static unsigned logged = 0;
@@ -2209,7 +2213,7 @@ static bool keepRaw(BitmapPrivate *p, const uint16_t *tex, size_t pitch)
                 *o++ = uint16_t(left - 1);
             }
             const size_t n = std::min(left, size_t(w - x));
-            memcpy(o, row + x, n * 2);
+            sceClibMemcpy(o, row + x, n * 2);
             o += n;
             x += int(n);
             left -= n;
@@ -2222,6 +2226,34 @@ static bool keepRaw(BitmapPrivate *p, const uint16_t *tex, size_t pitch)
  * into p->parkCopy. Word h: bit 15 set = (h & 0x7fff) + 1 copies of the
  * next word; clear = the next h + 1 words as they are. Gives up when the
  * code grows past the ratio limit or the budget. */
+/* Words the run-length code of one row would take on its own (an estimate:
+ * runs and literal groups that cross rows are counted per row). */
+static size_t rowCodeWords(const uint16_t *r, int w)
+{
+    size_t words = 0;
+    bool inLit = false;
+    int x = 0;
+    while (x < w)
+    {
+        const uint16_t v = r[x];
+        int e = x + 1;
+        while (e < w && r[e] == v)
+            ++e;
+        if (e - x >= 2)
+        {
+            words += 2;
+            inLit = false;
+        }
+        else
+        {
+            words += inLit ? 1 : 2;
+            inLit = true;
+        }
+        x = e;
+    }
+    return words;
+}
+
 static void keepCopy(BitmapPrivate *p)
 {
     const int w = p->gl.width, h = p->gl.height;
@@ -2235,14 +2267,40 @@ static void keepCopy(BitmapPrivate *p)
     }
     const Uint64 t0 = SDL_GetPerformanceCounter();
     const size_t pitch = size_t((w + 7) & ~7);
-    std::vector<uint16_t> row(w);
+    /* Graphics memory is not cached, so reading it pixel by pixel is slow.
+     * Rows are taken into ordinary RAM in 64 KiB chunks with the system
+     * memcpy vitaGL uses for such memory. A fixed small buffer, never one
+     * the size of the image: parking runs when memory is shortest, and a
+     * large block then could come from the kernel pages the texture
+     * fallback needs. Sixteen sample rows tell first whether the image will
+     * code at all; opaque ones (tilesets, painted sheets) go straight to
+     * the raw copy instead of coding a third of the image first. */
+    const size_t chunkRows = std::max<size_t>(1, 32768 / pitch);
+    std::vector<uint16_t> chunk(chunkRows * pitch);
+    bool tryCode = true;
+    if (h >= 32)
+    {
+        size_t est = 0;
+        for (int k = 0; k < 16; ++k)
+        {
+            sceClibMemcpy(chunk.data(), tex + pitch * size_t((2 * k + 1) * h / 32), pitch * 2);
+            est += rowCodeWords(chunk.data(), w);
+        }
+        if (est * size_t(h) / 16 > limit + limit / 4)
+        {
+            tryCode = false;
+            ++stats.copySkippedCode;
+        }
+    }
+    stats.copyReadMs += double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
     std::vector<uint16_t> &out = p->parkCopy;
     out.clear();
-    out.reserve(std::min(limit, size_t(4096)));
+    if (tryCode)
+        out.reserve(std::min(limit, size_t(4096)));
     size_t litAt = SIZE_MAX; /* index of the open literal header */
     uint16_t prev = 0;
     size_t runLen = 0;
-    bool ok = true;
+    bool ok = tryCode;
     auto flushRun = [&]()
     {
         while (runLen)
@@ -2266,20 +2324,35 @@ static void keepCopy(BitmapPrivate *p)
             runLen -= n;
         }
     };
+    size_t chunkAt = 0, chunkEnd = 0; /* rows held in chunk: [chunkAt, chunkEnd) */
     for (int y = 0; y < h && ok; ++y)
     {
-        memcpy(row.data(), tex + pitch * y, size_t(w) * 2);
-        for (int x = 0; x < w; ++x)
+        if (size_t(y) >= chunkEnd)
         {
-            const uint16_t v = row[x];
+            chunkAt = size_t(y);
+            chunkEnd = std::min(size_t(h), chunkAt + chunkRows);
+            const Uint64 r0 = SDL_GetPerformanceCounter();
+            sceClibMemcpy(chunk.data(), tex + pitch * chunkAt, (chunkEnd - chunkAt) * pitch * 2);
+            stats.copyReadMs += double(SDL_GetPerformanceCounter() - r0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+            ++stats.copyBulk;
+        }
+        const uint16_t *r = chunk.data() + pitch * (size_t(y) - chunkAt);
+        int x = 0;
+        while (x < w)
+        {
+            const uint16_t v = r[x];
+            int e = x + 1;
+            while (e < w && r[e] == v)
+                ++e;
             if (runLen && v == prev)
+                runLen += size_t(e - x);
+            else
             {
-                ++runLen;
-                continue;
+                flushRun();
+                prev = v;
+                runLen = size_t(e - x);
             }
-            flushRun();
-            prev = v;
-            runLen = 1;
+            x = e;
         }
         if (out.size() > limit)
             ok = false;
@@ -2477,6 +2550,7 @@ static void ensureResident(BitmapPrivate *p)
 #endif
 }
 
+const char *vitaPressureGcStats();
 size_t vitaParkStats(char *out, size_t capacity)
 {
     const Park::Stats &t = Park::stats;
@@ -2484,11 +2558,16 @@ size_t vitaParkStats(char *out, size_t capacity)
         "parked_now=%u parked_now_bytes=%u parked=%u parked_bytes=%llu restored=%u restored_bytes=%llu "
         "failed=%u restore_ms=%.1f max_restore_ms=%.1f copies=%u copy_refused=%u copy_restores=%u "
         "copy_kept_raw=%u copy_raw=%llu copy_packed=%llu copy_now=%u copy_ms=%.1f max_copy_ms=%.1f file_restore_ms=%.1f "
-        "max_file_restore_ms=%.1f",
+        "max_file_restore_ms=%.1f copy_read_ms=%.1f copy_bulk=%u copy_skip_code=%u pool_drops=%u",
         parkedCount, unsigned(parkedBytes), t.parked, (unsigned long long)t.parkedBytes, t.restored,
         (unsigned long long)t.restoredBytes, t.failed, t.restoreMs, t.maxRestoreMs, t.copies, t.copyRefused,
         t.copyRestores, t.copyRaw, (unsigned long long)t.copyRawBytes, (unsigned long long)t.copyPackedBytes,
-        unsigned(parkCopyBytes), t.copyMs, t.maxCopyMs, t.fileRestoreMs, t.maxFileRestoreMs);
+        unsigned(parkCopyBytes), t.copyMs, t.maxCopyMs, t.fileRestoreMs, t.maxFileRestoreMs, t.copyReadMs, t.copyBulk, t.copySkippedCode, t.poolDrops);
+    if (n > 0 && size_t(n) < capacity)
+    {
+        const int m = snprintf(out + n, capacity - n, " %s", vitaPressureGcStats());
+        if (m > 0) return std::min(size_t(n + m), capacity - 1);
+    }
     return n > 0 ? std::min(size_t(n), capacity - 1) : 0;
 }
 
@@ -2648,6 +2727,16 @@ void Bitmap::releaseReusedImages()
         dropReused(reusedImages.begin());
 }
 
+size_t Bitmap::parkForRoom(size_t wantFree, unsigned minIdleFrames)
+{
+#ifdef __vita__
+    return Park::parkIdle(vitaGraphicsFreeBytes(), wantFree, minIdleFrames, minIdleFrames);
+#else
+    (void)wantFree; (void)minIdleFrames;
+    return 0;
+#endif
+}
+
 bool Bitmap::trimReusedImages(size_t wantFree)
 {
     bool dropped = false;
@@ -2704,7 +2793,18 @@ void texMakeRoom(size_t bytes)
      * images"); the pool figure lags frees, so count what was parked. */
     const size_t freeNow = vitaGraphicsFreeBytes();
     if (freeNow < bytes + (8u << 20))
-        Park::parkIdle(freeNow, bytes + (16u << 20), 2, 2);
+    {
+        const size_t parked = Park::parkIdle(freeNow, bytes + (16u << 20), 2, 2);
+        /* Still short of what this texture needs plus a margin: the spare
+         * render targets the pool keeps for reuse go too (as the out-of-memory
+         * retry does), so the texture does not go to the fallback pages with
+         * the graphics pools at nothing. */
+        if (freeNow + parked < bytes + (4u << 20))
+        {
+            ++Park::stats.poolDrops;
+            shState->texPool().clearCache();
+        }
+    }
 #else
     (void)bytes;
 #endif
