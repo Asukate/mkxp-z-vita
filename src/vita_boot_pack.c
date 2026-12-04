@@ -19,7 +19,15 @@
  * longer matches is read from the card, and the pack is dropped so the next
  * start records a fresh one.
  *
- * ux0:/data/hardrpg/bootpack_off.flag turns it off. */
+ * Files first opened after that (LonaRPG's 4209 portrait parts load in
+ * play, and every open in such a big folder costs ~380 ms) go to a second,
+ * append-only "late pack" next to it: <game>.late holds the bytes and
+ * <game>.lidx one index record per file, written in batches once the game
+ * has been quiet for a moment. Every later session serves them from there,
+ * checked by size and modification time like the boot pack; a file that
+ * changed is recorded again and its newer record wins.
+ *
+ * ux0:/data/hardrpg/bootpack_off.flag turns both off. */
 #include <errno.h>
 #include <fcntl.h>
 #include <reent.h>
@@ -31,6 +39,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <psp2/io/devctl.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
@@ -51,6 +60,12 @@ extern int __real__fstat_r(struct _reent *, int, struct stat *);
 #define MAX_FDS 256
 #define MAGIC 0x50425248u /* "HRBP" */
 #define VERSION 1
+#define LATE_MAGIC 0x4c425248u /* "HRBL" */
+#define LATE_VERSION 1
+#define LATE_BUDGET (48u * 1024 * 1024)
+#define LATE_PENDING_MAX (1024 * 1024)
+#define LATE_QUIET_US 2000000ull
+#define CARD_KEEP_FREE (64ull * 1024 * 1024)
 
 typedef struct
 {
@@ -58,6 +73,9 @@ typedef struct
     uint32_t hash;
     uint32_t size, offset;
     int32_t atime, mtime, ctime;
+    uint8_t late;    /* bytes are in the late pack */
+    uint8_t pending; /* late bytes not on the card yet */
+    uint8_t dead;    /* the file changed: record it again */
 } Member;
 
 enum { FD_NONE, FD_SERVED, FD_RECORD };
@@ -65,8 +83,8 @@ enum { FD_NONE, FD_SERVED, FD_RECORD };
 typedef struct
 {
     int kind;
-    /* served */
-    Member *m;
+    /* served: size, times and late come from the member at open */
+    uint32_t off;
     int64_t pos;
     /* recording */
     char *path;
@@ -75,6 +93,7 @@ typedef struct
     uint8_t *buf;
     uint32_t len;
     int64_t rpos;
+    int late;
 } FdState;
 
 static atomic_flag lockFlag = ATOMIC_FLAG_INIT;
@@ -102,6 +121,22 @@ static uint8_t *window;
 static uint32_t winStart, winLen;
 static uint32_t served, stale, missed;
 static int reported;
+
+/* late pack */
+static char latePath[620], lidxPath[620];
+static SceUID lateUid = -1, lidxUid = -1;
+static int lateFd = -1;
+static int lateOn;
+static uint32_t lateBytes, lateFiles, lateServed, lateAdded;
+static uint32_t lateLimit; /* LATE_BUDGET, or less when the card is nearly full */
+typedef struct
+{
+    uint32_t idx; /* into members, which may move when it grows */
+    uint8_t *buf;
+} Pending;
+static Pending *pend;
+static uint32_t pendCount, pendCap, pendBytes;
+static uint64_t lastLateCommit;
 
 static void lock(void)
 {
@@ -263,6 +298,7 @@ static int loadPack(void)
         m.atime = (int32_t)rec[2];
         m.mtime = (int32_t)rec[3];
         m.ctime = (int32_t)rec[4];
+        m.late = m.pending = m.dead = 0;
         m.hash = hashStr(m.path);
         if (!addMember(&m))
         {
@@ -284,6 +320,262 @@ static int loadPack(void)
         return 0;
     }
     return 1;
+}
+
+/* ------------------------------------------------------- late pack -- */
+
+static void lateReset(void)
+{
+    if (lateUid >= 0)
+        sceIoClose(lateUid);
+    if (lidxUid >= 0)
+        sceIoClose(lidxUid);
+    lateUid = lidxUid = -1;
+    sceIoRemove(latePath);
+    sceIoRemove(lidxPath);
+}
+
+/* Lock held. Reads the late index into the member table (newer records of a
+ * path replace older ones) and opens both files for appending. */
+static void lateOpen(void)
+{
+    SceUID d = sceIoOpen(latePath, SCE_O_RDWR | SCE_O_CREAT, 0777);
+    SceUID x = sceIoOpen(lidxPath, SCE_O_RDWR | SCE_O_CREAT, 0777);
+    if (d < 0 || x < 0)
+    {
+        if (d >= 0)
+            sceIoClose(d);
+        if (x >= 0)
+            sceIoClose(x);
+        return;
+    }
+    SceOff dsize = sceIoLseek(d, 0, SCE_SEEK_END);
+    SceOff xsize = sceIoLseek(x, 0, SCE_SEEK_END);
+    uint32_t head[3] = {LATE_MAGIC, LATE_VERSION, hashStr(gameRoot)};
+    int fresh = xsize < (SceOff)sizeof(head) || dsize < 0 || dsize > LATE_BUDGET + MEMBER_MAX || xsize > 8 * 1024 * 1024;
+    uint8_t *index = NULL;
+    if (!fresh)
+    {
+        index = malloc((size_t)xsize);
+        uint32_t got[3];
+        fresh = !index || !readAll(x, 0, index, (uint32_t)xsize);
+        if (!fresh)
+        {
+            memcpy(got, index, sizeof(got));
+            fresh = memcmp(got, head, sizeof(head)) != 0;
+        }
+    }
+    if (!fresh)
+    {
+        /* Path strings stay in this buffer for good (members point into it). */
+        uint8_t *p = index + sizeof(head), *e = index + xsize;
+        int broken = 0;
+        while (p < e)
+        {
+            uint32_t plen, rec[6];
+            if (p + 4 > e)
+            {
+                broken = 1;
+                break;
+            }
+            memcpy(&plen, p, 4);
+            if (plen == 0 || plen > 1024 || p + 4 + plen + 1 + sizeof(rec) > e)
+            {
+                broken = 1;
+                break;
+            }
+            char *path = (char *)p + 4;
+            memcpy(rec, p + 4 + plen + 1, sizeof(rec));
+            p += 4 + plen + 1 + sizeof(rec);
+            if (path[plen] != 0 || rec[5] != (rec[0] ^ rec[1] ^ hashStr(path)) ||
+                (uint64_t)rec[1] + rec[0] > (uint64_t)dsize)
+            {
+                broken = 1;
+                break;
+            }
+            uint32_t h = hashStr(path);
+            Member *m = findMember(path, h);
+            if (!m)
+            {
+                Member n = {0};
+                n.path = path;
+                n.hash = h;
+                if (!addMember(&n))
+                    break;
+                m = &members[memberCount - 1];
+            }
+            m->size = rec[0];
+            m->offset = rec[1];
+            m->atime = (int32_t)rec[2];
+            m->mtime = (int32_t)rec[3];
+            m->ctime = (int32_t)rec[4];
+            m->late = 1;
+            m->pending = m->dead = 0;
+            lateFiles++;
+        }
+        /* A record cut short (the app was closed mid-write): appending after
+         * it would hide every later record, so start over. */
+        if (broken)
+        {
+            for (uint32_t k = 0; k < memberCount; ++k)
+                if (members[k].late)
+                    members[k].dead = 1;
+            fresh = 1;
+            lateFiles = 0;
+        }
+    }
+    else
+        free(index), index = NULL;
+    if (fresh)
+    {
+        sceIoClose(d);
+        sceIoClose(x);
+        sceIoRemove(latePath);
+        sceIoRemove(lidxPath);
+        d = sceIoOpen(latePath, SCE_O_RDWR | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+        x = sceIoOpen(lidxPath, SCE_O_RDWR | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+        if (d < 0 || x < 0 || sceIoWrite(x, head, sizeof(head)) != (int)sizeof(head))
+        {
+            lateUid = d;
+            lidxUid = x;
+            lateReset();
+            return;
+        }
+        dsize = 0;
+    }
+    lateUid = d;
+    lidxUid = x;
+    lateBytes = (uint32_t)dsize;
+    lateFd = open(latePath, O_RDONLY);
+    if (lateFd < 0)
+    {
+        sceIoClose(lateUid);
+        sceIoClose(lidxUid);
+        lateUid = lidxUid = -1;
+        return;
+    }
+    /* Never fill the memory card: record only into space beyond what stays free. */
+    SceIoDevInfo info;
+    memset(&info, 0, sizeof(info));
+    lateLimit = LATE_BUDGET;
+    if (sceIoDevctl("ux0:", 0x3001, NULL, 0, &info, sizeof(info)) >= 0)
+    {
+        uint64_t room = (uint64_t)info.free_size > CARD_KEEP_FREE ? (uint64_t)info.free_size - CARD_KEEP_FREE : 0;
+        if ((uint64_t)lateBytes + room < lateLimit)
+            lateLimit = lateBytes + (uint32_t)room;
+    }
+    lateOn = 1;
+}
+
+/* Lock held. Writes pending files, then their index records. */
+static void lateFlush(void)
+{
+    if (!pendCount)
+        return;
+    int ok = lateOn;
+    SceOff xend = ok ? sceIoLseek(lidxUid, 0, SCE_SEEK_END) : -1;
+    ok = ok && xend >= 0;
+    for (uint32_t k = 0; k < pendCount && ok; ++k)
+    {
+        Member *m = &members[pend[k].idx];
+        ok = sceIoPwrite(lateUid, pend[k].buf, m->size, m->offset) == (int)m->size;
+    }
+    uint8_t *rbuf = NULL;
+    uint32_t rlen = 0;
+    if (ok)
+    {
+        uint32_t need = 0;
+        for (uint32_t k = 0; k < pendCount; ++k)
+            need += 4 + strlen(members[pend[k].idx].path) + 1 + 24;
+        rbuf = malloc(need);
+        ok = rbuf != NULL;
+        for (uint32_t k = 0; k < pendCount && ok; ++k)
+        {
+            Member *m = &members[pend[k].idx];
+            uint32_t plen = strlen(m->path);
+            uint32_t rec[6] = {m->size, m->offset, (uint32_t)m->atime, (uint32_t)m->mtime, (uint32_t)m->ctime,
+                               m->size ^ m->offset ^ m->hash};
+            memcpy(rbuf + rlen, &plen, 4);
+            memcpy(rbuf + rlen + 4, m->path, plen + 1);
+            memcpy(rbuf + rlen + 4 + plen + 1, rec, sizeof(rec));
+            rlen += 4 + plen + 1 + sizeof(rec);
+        }
+        ok = ok && sceIoPwrite(lidxUid, rbuf, rlen, xend) == (int)rlen;
+    }
+    free(rbuf);
+    for (uint32_t k = 0; k < pendCount; ++k)
+    {
+        Member *m = &members[pend[k].idx];
+        m->pending = 0;
+        if (ok)
+        {
+            m->late = 1;
+            m->dead = 0;
+            lateAdded++;
+        }
+        else
+            m->dead = 1;
+        free(pend[k].buf);
+    }
+    pendCount = pendBytes = 0;
+    if (!ok && lateOn)
+    {
+        /* The card is full or failing: stop recording, keep serving. */
+        fprintf(stderr, "Boot pack: late pack write failed, recording stopped\n");
+        lateOn = 0;
+    }
+}
+
+/* Lock held. A file read through in play: queue it for the late pack. */
+static void lateCommit(FdState *f)
+{
+    uint32_t h = hashStr(f->path);
+    Member *m = findMember(f->path, h);
+    int ok = lateOn && (!m || m->dead) && lateBytes + f->size <= lateLimit && memberCount < MEMBERS_MAX;
+    if (ok && pendCount == pendCap)
+    {
+        uint32_t ncap = pendCap ? pendCap * 2 : 64;
+        Pending *n = realloc(pend, ncap * sizeof(Pending));
+        if (n)
+            pend = n, pendCap = ncap;
+        else
+            ok = 0;
+    }
+    if (ok && !m)
+    {
+        Member n = {0};
+        n.path = f->path;
+        n.hash = h;
+        if (addMember(&n))
+        {
+            m = &members[memberCount - 1];
+            f->path = NULL; /* now owned by the member */
+        }
+        else
+            ok = 0;
+    }
+    if (ok)
+    {
+        m->size = f->size;
+        m->offset = lateBytes;
+        m->atime = f->atime;
+        m->mtime = f->mtime;
+        m->ctime = f->ctime;
+        m->pending = 1;
+        m->dead = 0;
+        lateBytes += f->size;
+        pend[pendCount].idx = (uint32_t)(m - members);
+        pend[pendCount].buf = f->buf;
+        pendCount++;
+        pendBytes += f->size;
+        f->buf = NULL;
+        lastLateCommit = sceKernelGetProcessTimeWide();
+        if (pendBytes >= LATE_PENDING_MAX)
+            lateFlush();
+    }
+    free(f->path);
+    free(f->buf);
+    memset(f, 0, sizeof(*f));
 }
 
 void vitaBootPackStart(const char *gameFolder)
@@ -309,6 +601,8 @@ void vitaBootPackStart(const char *gameFolder)
     gameRootLen = n;
     snprintf(packPath, sizeof(packPath), PACK_DIR "/%08x.pack", (unsigned)hashStr(gameRoot));
     snprintf(partPath, sizeof(partPath), "%s.part", packPath);
+    snprintf(latePath, sizeof(latePath), PACK_DIR "/%08x.late", (unsigned)hashStr(gameRoot));
+    snprintf(lidxPath, sizeof(lidxPath), PACK_DIR "/%08x.lidx", (unsigned)hashStr(gameRoot));
     sceIoMkdir("ux0:/data/hardrpg/cache", 0777);
     sceIoMkdir(PACK_DIR, 0777);
 
@@ -338,6 +632,9 @@ void vitaBootPackStart(const char *gameFolder)
             wbuf = NULL;
         }
     }
+    lateOpen();
+    if (lateOn)
+        fprintf(stderr, "Boot pack: late pack %u files, %u KB\n", (unsigned)lateFiles, (unsigned)(lateBytes / 1024));
     unlock();
 }
 
@@ -364,6 +661,7 @@ static void commit(FdState *f)
     m.atime = f->atime;
     m.mtime = f->mtime;
     m.ctime = f->ctime;
+    m.late = m.pending = m.dead = 0;
     int ok = !findMember(m.path, m.hash) && memberCount < MEMBERS_MAX && packBytes + f->size <= PACK_BUDGET;
     if (ok)
     {
@@ -396,7 +694,7 @@ static void commit(FdState *f)
 static void stopRecording(int keep)
 {
     for (int i = 0; i < MAX_FDS; ++i)
-        if (fds[i].kind == FD_RECORD)
+        if (fds[i].kind == FD_RECORD && !fds[i].late)
         {
             free(fds[i].path);
             free(fds[i].buf);
@@ -453,28 +751,45 @@ static int readOnly(int flags)
 /* Before a real open: a descriptor answered from the pack, or -1. */
 int vitaBootPackOpen(struct _reent *r, const char *path, int flags)
 {
-    if (mode != 2 || !readOnly(flags))
+    if ((mode != 2 && lateFd < 0) || !readOnly(flags))
         return -1;
     char *lpath = gamePath(path);
     if (!lpath)
         return -1;
     lock();
-    Member *m = mode == 2 ? findMember(lpath, hashStr(lpath)) : NULL;
+    Member *m = findMember(lpath, hashStr(lpath));
+    if (m && (m->dead || m->pending || (!m->late && mode != 2)))
+        m = NULL;
+    /* members may move (realloc) once the lock is dropped: copy what we need */
+    Member snap = m ? *m : (Member){0};
+    uint32_t msize = snap.size;
+    int32_t mmtime = snap.mtime;
+    int mlate = snap.late;
+    uint32_t mi = m ? (uint32_t)(m - members) : 0;
     unlock();
     int fd = -1;
     if (m)
     {
         struct stat st;
-        if (stat(path, &st) == 0 && (uint32_t)st.st_size == m->size && (int32_t)st.st_mtime == m->mtime)
+        if (stat(path, &st) == 0 && (uint32_t)st.st_size == msize && (int32_t)st.st_mtime == mmtime)
         {
-            fd = dup(packFd);
+            fd = dup(mlate ? lateFd : packFd);
             if (fd >= 0 && fd < MAX_FDS)
             {
                 lock();
+                memset(&fds[fd], 0, sizeof(fds[fd]));
                 fds[fd].kind = FD_SERVED;
-                fds[fd].m = m;
+                fds[fd].off = snap.offset;
+                fds[fd].size = snap.size;
+                fds[fd].atime = snap.atime;
+                fds[fd].mtime = snap.mtime;
+                fds[fd].ctime = snap.ctime;
+                fds[fd].late = mlate;
                 fds[fd].pos = 0;
-                served++;
+                if (mlate)
+                    lateServed++;
+                else
+                    served++;
                 lastActivity = sceKernelGetProcessTimeWide();
                 unlock();
                 r->_errno = 0;
@@ -486,7 +801,12 @@ int vitaBootPackOpen(struct _reent *r, const char *path, int flags)
             }
         }
         else
+        {
             stale++;
+            lock();
+            members[mi].dead = 1; /* record the new version */
+            unlock();
+        }
     }
     else
         missed++;
@@ -497,7 +817,8 @@ int vitaBootPackOpen(struct _reent *r, const char *path, int flags)
 /* After a real open: start recording a file the pack may want. */
 void vitaBootPackOpened(const char *path, int flags, int fd)
 {
-    if (mode != 1 || fd < 0 || fd >= MAX_FDS || !readOnly(flags))
+    int late = mode != 1;
+    if ((late && !lateOn) || fd < 0 || fd >= MAX_FDS || !readOnly(flags))
         return;
     char *lpath = gamePath(path);
     if (!lpath)
@@ -510,7 +831,8 @@ void vitaBootPackOpened(const char *path, int flags, int fd)
         return;
     }
     lock();
-    if (mode == 1 && !findMember(lpath, hashStr(lpath)))
+    Member *have = findMember(lpath, hashStr(lpath));
+    if (late ? (lateOn && (!have || have->dead)) : (mode == 1 && !have))
     {
         FdState *f = &fds[fd];
         if (f->kind == FD_RECORD)
@@ -526,6 +848,7 @@ void vitaBootPackOpened(const char *path, int flags, int fd)
         f->atime = (int32_t)st.st_atime;
         f->mtime = (int32_t)st.st_mtime;
         f->ctime = (int32_t)st.st_ctime;
+        f->late = late;
     }
     unlock();
     free(lpath);
@@ -562,9 +885,10 @@ int __wrap__read_r(struct _reent *r, int fd, void *buf, size_t n)
         FdState *f = &fds[fd];
         if (f->kind == FD_SERVED)
         {
-            int64_t left = (int64_t)f->m->size - f->pos;
+            int64_t left = (int64_t)f->size - f->pos;
             size_t k = left <= 0 ? 0 : (left < (int64_t)n ? (size_t)left : n);
-            int ok = !k || copyFromPack(f->m->offset + (uint32_t)f->pos, buf, (uint32_t)k);
+            int ok = !k || (f->late ? readAll(lateUid, f->off + (uint32_t)f->pos, buf, (uint32_t)k)
+                                    : copyFromPack(f->off + (uint32_t)f->pos, buf, (uint32_t)k));
             if (ok)
                 f->pos += k;
             unlock();
@@ -595,8 +919,13 @@ int __wrap__read_r(struct _reent *r, int fd, void *buf, size_t n)
                 }
             }
             f->rpos += res;
-            if (f->buf && f->len == f->size && mode == 1)
-                commit(f);
+            if (f->buf && f->len == f->size)
+            {
+                if (f->late)
+                    lateCommit(f);
+                else if (mode == 1)
+                    commit(f);
+            }
         }
         unlock();
     }
@@ -611,7 +940,7 @@ _off_t __wrap__lseek_r(struct _reent *r, int fd, _off_t off, int whence)
         FdState *f = &fds[fd];
         if (f->kind == FD_SERVED)
         {
-            int64_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? f->pos : (int64_t)f->m->size;
+            int64_t base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? f->pos : (int64_t)f->size;
             int64_t np = base + off;
             if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END)
                 np = -1;
@@ -648,10 +977,10 @@ int __wrap__fstat_r(struct _reent *r, int fd, struct stat *st)
         {
             memset(st, 0, sizeof(*st));
             st->st_mode = S_IFREG;
-            st->st_size = f->m->size;
-            st->st_atime = f->m->atime;
-            st->st_mtime = f->m->mtime;
-            st->st_ctime = f->m->ctime;
+            st->st_size = f->size;
+            st->st_atime = f->atime;
+            st->st_mtime = f->mtime;
+            st->st_ctime = f->ctime;
             unlock();
             r->_errno = 0;
             return 0;
@@ -681,9 +1010,15 @@ void vitaBootPackClosed(int fd)
  * files; drop a pack that no longer matches the game. */
 void vitaBootPackTick(void)
 {
+    uint64_t now = sceKernelGetProcessTimeWide();
+    if (pendCount && now - lastLateCommit >= LATE_QUIET_US)
+    {
+        lock();
+        lateFlush();
+        unlock();
+    }
     if (!mode || reported)
         return;
-    uint64_t now = sceKernelGetProcessTimeWide();
     if (now - lastActivity < IDLE_US)
         return;
     lock();
@@ -704,7 +1039,10 @@ void vitaBootPackTick(void)
 
 int vitaBootPackStats(char *buf, int size)
 {
-    return snprintf(buf, size, "mode=%d members=%u bytes=%u served=%u stale=%u missed=%u", mode,
-                    (unsigned)memberCount, (unsigned)packBytes, (unsigned)served, (unsigned)stale,
-                    (unsigned)missed);
+    return snprintf(buf, size,
+                    "mode=%d members=%u bytes=%u served=%u stale=%u missed=%u late_on=%d late_files=%u "
+                    "late_kb=%u late_served=%u late_added=%u late_pending=%u",
+                    mode, (unsigned)memberCount, (unsigned)packBytes, (unsigned)served, (unsigned)stale,
+                    (unsigned)missed, lateOn, (unsigned)lateFiles, (unsigned)(lateBytes / 1024),
+                    (unsigned)lateServed, (unsigned)lateAdded, (unsigned)pendCount);
 }
