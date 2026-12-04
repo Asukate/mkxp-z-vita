@@ -18,8 +18,8 @@ the PC-98's 56 fps.
 
 ## RPG Maker XP, VX and VX Ace
 
-Of these, Ao Oni and Hello Charlotte EP1, EP2 and EP3 have been played from start
-to finish on the Vita. The others have been played for a while but not end to
+Of these, Ao Oni, Exit Fate and Hello Charlotte EP1, EP2 and EP3 have been played
+from start to finish on the Vita. The others have been played for a while but not end to
 end, so problems later in those games are still possible.
 
 | Game | Engine | Status | Notes |
@@ -50,10 +50,10 @@ end, so problems later in those games are still possible.
 | Get Violated By EVERY Girl You Encounter RPG ~MAX Volume!~ | VX Ace | 🟡 Partial | The CG Gallery no longer stops with "incomplete format specifier" (0.6.1, [#32](https://github.com/Asukate/mkxp-z-vita/issues/32)); not played further. |
 | The Last Sovereign 1.2.2 (itch.io) | VX Ace | 🟡 Partial | Starts since 0.6.2 ([#39](https://github.com/Asukate/mkxp-z-vita/issues/39)); it stopped with a SyntaxError before. Title and New Game checked; about 45 fps on maps with many characters. |
 | Desecration of Wings 1.0.1 | VX | 🟡 Partial | Starts since 0.6.2 ([#38](https://github.com/Asukate/mkxp-z-vita/issues/38)); it stopped with a SyntaxError before. Title, New Game, its message choices and the first map checked, at 60 fps. |
-| Exit Fate | XP | 🟡 Partial | Change Party screen crash fixed in 0.5.0 ([#15](https://github.com/Asukate/mkxp-z-vita/issues/15)), checked with a community save. Fonts, sky and sea noise, a stray box after some lines and a music stall fixed in 0.5.2 ([#22](https://github.com/Asukate/mkxp-z-vita/issues/22)–[#25](https://github.com/Asukate/mkxp-z-vita/issues/25)). The world map no longer turns invisible or ends the game after long sessions (0.6.0, [#31](https://github.com/Asukate/mkxp-z-vita/issues/31)). Busy maps no longer pause briefly every few seconds (0.6.1). Lava glows on every tile (0.6.2, [#37](https://github.com/Asukate/mkxp-z-vita/issues/37)). |
 | Mysta's Vore RPG | XP | 🟡 Partial | Name entry, text cut off at window edges and slow maps (18–37 fps, now the game's own 36–40) fixed in 0.5.3. Lines sized as on Windows, and the Enter that ends name entry no longer loads a save (0.6.0). Later progression untested. |
 | Person of Courage | VX | 🟡 Partial | Starts since 0.5.3 ([#27](https://github.com/Asukate/mkxp-z-vita/issues/27)); it stopped with "not a PNG" before. Opening, a busy map and a battle checked; battles pause for about 2 s at the start and at the victory music. Later progression untested. |
 | Finding Paradise (Steam) | XP | ✅ Runs | Starts since 0.5.0 ([#17](https://github.com/Asukate/mkxp-z-vita/issues/17)). Intro 39–40 fps, first town map 35–37 fps (XP games run at up to 40); later progression untested. |
+| Exit Fate | XP | ✅ Runs | Played start to finish on the Vita, postgame bosses included (about 31 hours, 0.6.2, [#40](https://github.com/Asukate/mkxp-z-vita/issues/40)); saving, loading, controls and audio all work. Change Party screen crash fixed in 0.5.0 ([#15](https://github.com/Asukate/mkxp-z-vita/issues/15)), checked with a community save. Fonts, sky and sea noise, a stray box after some lines and a music stall fixed in 0.5.2 ([#22](https://github.com/Asukate/mkxp-z-vita/issues/22)–[#25](https://github.com/Asukate/mkxp-z-vita/issues/25)). The world map no longer turns invisible or ends the game after long sessions (0.6.0, [#31](https://github.com/Asukate/mkxp-z-vita/issues/31)). Busy maps no longer pause briefly every few seconds (0.6.1). Lava glows on every tile (0.6.2, [#37](https://github.com/Asukate/mkxp-z-vita/issues/37)). |
 | Orc Strike (trial) | VX | 🟡 Partial | Starts and its first battle plays through since 0.6.0 ([#29](https://github.com/Asukate/mkxp-z-vita/issues/29)); it stopped with a NoMethodError before. Later progression untested. |
 | A New Game (RJ273807, Chinese translation) | VX Ace | 🟡 Partial | Starts since 0.4.9 (it stopped with "class variable access from toplevel" before). Later progression untested. |
 

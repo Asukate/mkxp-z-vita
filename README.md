@@ -430,7 +430,7 @@ run at the PC-98's **56 fps**.
 | Red Hood's Woods | VX Ace | ✅ Yes |
 | Shin Megami Tensei VX: The Genesis | VX | ✅ Yes |
 | N.P.C. Dreams | VX Ace | ✅ Yes |
-| Exit Fate | XP | 🟡 Plays (world map fixed in 0.6.0) |
+| Exit Fate | XP | ✅ Yes, played start to finish |
 | The Music Box (Mario) | XP | 🟡 Plays, later parts untested |
 | OFF, Ib, Yume Nikki, Flow | 2000/2003 | ✅ Yes, through the built-in EasyRPG Player |
 | Peret em Heru: For the Prisoners | Dante 98 | ✅ Yes, natively (OpenDT) |
