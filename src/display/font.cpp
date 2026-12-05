@@ -157,6 +157,12 @@ struct FontSet
 	/* Any other styles obtained via SFNT */
 	std::string sfnt_other;
 
+	/* Face inside a collection (.ttc) for the path of the same name. */
+	long regular_index = 0;
+	long other_index = 0;
+	long sfnt_regular_index = 0;
+	long sfnt_other_index = 0;
+
 	const std::string *operator->() const noexcept
 	{
 		if (!sfnt_regular.empty())
@@ -166,6 +172,18 @@ struct FontSet
 		if (!regular.empty())
 			return &regular;
 		return &other;
+	}
+
+	/* Face index of the file operator-> picks. */
+	long faceIndex() const noexcept
+	{
+		if (!sfnt_regular.empty())
+			return sfnt_regular_index;
+		if (!sfnt_other.empty())
+			return sfnt_other_index;
+		if (!regular.empty())
+			return regular_index;
+		return other_index;
 	}
 };
 
@@ -393,9 +411,115 @@ static bool readSfntFamilyStyle(SDL_RWops &ops,
     return true;
 }
 
+static bool isRegularStyle(const char *style)
+{
+	if (!style || !*style)
+		return true;
+	std::string s(style);
+	std::transform(s.begin(), s.end(), s.begin(),
+		[](unsigned char c){ return std::tolower(c); });
+	return s == "regular" || s == "normal" || s == "book" || s == "roman" || s == "medium";
+}
+
+/* FreeType stream over the game file: FreeType reads only the tables it
+ * needs to describe a face (name, head, cmap...), never the whole file. */
+static unsigned long rwopsStreamRead(FT_Stream stream, unsigned long offset,
+                                     unsigned char *buffer, unsigned long count)
+{
+	SDL_RWops *ops = static_cast<SDL_RWops *>(stream->descriptor.pointer);
+	if (SDL_RWseek(ops, (Sint64)offset, RW_SEEK_SET) < 0)
+		return count ? 0 : 1; /* count 0 = seek only: nonzero means error */
+	if (!count)
+		return 0;
+	return (unsigned long)SDL_RWread(ops, buffer, 1, count);
+}
+
+static void rwopsStreamClose(FT_Stream) {}
+
+/* Every face of a game font file, including each face of a collection
+ * (.ttc / .otc), under every family name it carries: English and localized
+ * ("MS Gothic" and "ＭＳ ゴシック"), as the user fonts folder does. Games ask
+ * for either name, and Windows answers both. */
+bool SharedFontState::registerGameFontFaces(SDL_RWops &ops,
+                                            const std::string &filename)
+{
+	const Sint64 size = SDL_RWsize(&ops);
+	if (size < 12)
+		return false;
+	FT_Library lib;
+	if (FT_Init_FreeType(&lib))
+		return false;
+
+	FT_StreamRec stream = {};
+	stream.size = (unsigned long)size;
+	stream.descriptor.pointer = &ops;
+	stream.read = rwopsStreamRead;
+	stream.close = rwopsStreamClose;
+	FT_Open_Args args = {};
+	args.flags = FT_OPEN_STREAM;
+	args.stream = &stream;
+
+	long count = 0;
+	FT_Face face;
+	if (FT_Open_Face(lib, &args, -1, &face) == 0)
+	{
+		count = std::min<long>(face->num_faces, 64);
+		FT_Done_Face(face);
+	}
+
+	int registered = 0;
+	for (long i = 0; i < count; ++i)
+	{
+		if (FT_Open_Face(lib, &args, i, &face))
+			continue;
+		std::vector<std::string> families;
+		if (face->family_name)
+			families.push_back(face->family_name);
+		if (FT_IS_SFNT(face))
+		{
+			for (FT_UInt n = 0, total = FT_Get_Sfnt_Name_Count(face); n < total; ++n)
+			{
+				FT_SfntName aname;
+				if (FT_Get_Sfnt_Name(face, n, &aname) == 0 &&
+				    (aname.name_id == TT_NAME_ID_FONT_FAMILY ||
+				     aname.name_id == TT_NAME_ID_TYPOGRAPHIC_FAMILY))
+					families.push_back(decodeSfntName(aname));
+			}
+		}
+		const bool regular = isRegularStyle(face->style_name);
+		for (std::string family : families)
+		{
+			std::transform(family.begin(), family.end(), family.begin(),
+				[](unsigned char c){ return std::tolower(c); });
+			if (family.empty())
+				continue;
+			FontSet &set = p->sets[family];
+			if (regular && set.sfnt_regular.empty())
+			{
+				set.sfnt_regular = filename;
+				set.sfnt_regular_index = i;
+			}
+			else if (!regular && set.sfnt_other.empty())
+			{
+				set.sfnt_other = filename;
+				set.sfnt_other_index = i;
+			}
+			vitaDiagLog("FONT", "scan_register family=%s file=%s index=%ld regular=%d",
+			            family.c_str(), filename.c_str(), i, (int)regular);
+		}
+		FT_Done_Face(face);
+		++registered;
+	}
+	FT_Done_FreeType(lib);
+	return registered > 0;
+}
+
 void SharedFontState::initFontSetCB(SDL_RWops &ops,
                                     const std::string &filename)
 {
+	if (registerGameFontFaces(ops, filename))
+		return;
+
 	std::string familyRaw, styleRaw;
 	if (readSfntFamilyStyle(ops, familyRaw, styleRaw))
 	{
@@ -990,6 +1114,7 @@ TTF_Font *SharedFontState::getFont(std::string family,
 		/* Use 'other' path as alternative in case
 		 * we have no 'regular' styled font asset */
 		const char *path = req->c_str();
+		faceIndex = req.faceIndex();
 
 		ops = SDL_AllocRW();
 		try{
@@ -1126,16 +1251,6 @@ std::string SharedFontState::userFontDir()
 	const char *dir = getenv("HARDRPG_FONTS_DIR");
 	return dir ? dir : "";
 #endif
-}
-
-static bool isRegularStyle(const char *style)
-{
-	if (!style || !*style)
-		return true;
-	std::string s(style);
-	std::transform(s.begin(), s.end(), s.begin(),
-		[](unsigned char c){ return std::tolower(c); });
-	return s == "regular" || s == "normal" || s == "book" || s == "roman" || s == "medium";
 }
 
 /* HardRPG user fonts. HardRPG ships no licensed fonts; a player who owns

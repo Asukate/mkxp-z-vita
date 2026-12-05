@@ -32,8 +32,12 @@ PREAMBLE = r'''
 #include <SDL.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_TRUETYPE_TABLES_H
+#include FT_TRUETYPE_TAGS_H
+#include FT_ADVANCES_H
 #include FT_GLYPH_H
 #include FT_STROKER_H
+#include FT_BITMAP_H
 #include <algorithm>
 #include <vector>
 #include <list>

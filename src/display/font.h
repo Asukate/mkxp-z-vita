@@ -47,6 +47,11 @@ public:
 	void initFontSetCB(SDL_RWops &ops,
 	                   const std::string &filename);
 
+	/* Registers each face of a game font file under all of its family
+	 * names; false when FreeType cannot read the file. */
+	bool registerGameFontFaces(SDL_RWops &ops,
+	                           const std::string &filename);
+
 	TTF_Font *getFont(std::string family,
 	                   int size, float hiresMult, int outline_size = 0);
 

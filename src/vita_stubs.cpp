@@ -42,6 +42,7 @@
 #include FT_TRUETYPE_TABLES_H
 #include FT_TRUETYPE_TAGS_H
 #include FT_ADVANCES_H
+#include FT_BITMAP_H
 #include "vita_diagnostic.h"
 #include <malloc.h>
 #include <psp2/kernel/sysmem.h>
@@ -676,6 +677,77 @@ static void vita_ttf_remember_glyph(const VitaTtfCachedGlyph &glyph)
     } catch (const std::bad_alloc &) { /* Caching is optional. */ }
 }
 
+/* RGSS draws text antialiased through GDI, which ignores a font's embedded
+ * bitmap strikes: MS Gothic at 12-22 px comes out smooth on Windows, not as
+ * its 1-bit strike (checked with RPG Maker VX Ace in Windows 11, issue 41).
+ * Draw the outlines too; only a font that has no outlines uses its strikes. */
+static FT_Int32 vita_ttf_load_flags(FT_Face face)
+{
+    return FT_IS_SCALABLE(face) ? FT_LOAD_NO_BITMAP : FT_LOAD_DEFAULT;
+}
+
+/* Glyph pixels as one coverage byte per pixel. Outline glyphs render to
+ * 8-bit gray; bitmap glyphs come as FreeType stores them, usually 1 bit per
+ * pixel. Reading those rows as bytes drew striped garbage and read past the
+ * end of the glyph (issue 41). */
+static void vita_ttf_copy_coverage(const FT_Bitmap &bitmap,
+                                   std::vector<unsigned char> &coverage)
+{
+    const unsigned int width = bitmap.width;
+    const unsigned int rows = bitmap.rows;
+    coverage.clear();
+    if (!width || !rows || !bitmap.buffer)
+        return;
+    coverage.assign(static_cast<size_t>(rows) * width, 0);
+    const int pitch = std::abs(bitmap.pitch);
+    switch (bitmap.pixel_mode)
+    {
+    case FT_PIXEL_MODE_GRAY:
+    {
+        const unsigned int grays = bitmap.num_grays > 1 ? bitmap.num_grays - 1 : 255;
+        for (unsigned int y = 0; y < rows; ++y)
+        {
+            const unsigned char *row = bitmap.buffer + y * pitch;
+            for (unsigned int x = 0; x < width; ++x)
+                coverage[y * width + x] = grays == 255 ? row[x] :
+                    static_cast<unsigned char>(std::min(255U, row[x] * 255U / grays));
+        }
+        return;
+    }
+    case FT_PIXEL_MODE_MONO:
+        for (unsigned int y = 0; y < rows; ++y)
+        {
+            const unsigned char *row = bitmap.buffer + y * pitch;
+            for (unsigned int x = 0; x < width; ++x)
+                coverage[y * width + x] =
+                    (row[x >> 3] & (0x80 >> (x & 7))) ? 255 : 0;
+        }
+        return;
+    case FT_PIXEL_MODE_BGRA:
+        /* Color strike (emoji): text is drawn in one color, keep the alpha. */
+        for (unsigned int y = 0; y < rows; ++y)
+        {
+            const unsigned char *row = bitmap.buffer + y * pitch;
+            for (unsigned int x = 0; x < width; ++x)
+                coverage[y * width + x] = row[x * 4 + 3];
+        }
+        return;
+    default:
+    {
+        /* GRAY2 / GRAY4 and anything else FreeType can convert. */
+        FT_Bitmap converted;
+        FT_Bitmap_Init(&converted);
+        if (FT_Bitmap_Convert(vita_ttf_library, &bitmap, &converted, 1) == 0 &&
+            converted.pixel_mode == FT_PIXEL_MODE_GRAY)
+            vita_ttf_copy_coverage(converted, coverage);
+        else
+            coverage.clear();
+        FT_Bitmap_Done(vita_ttf_library, &converted);
+        return;
+    }
+    }
+}
+
 static bool vita_ttf_layout(TTF_Font *font,
                             const std::vector<uint32_t> &codepoints,
                             bool rasterize, VitaTtfLayout *layout)
@@ -743,7 +815,8 @@ static bool vita_ttf_layout(TTF_Font *font,
             m_width = cached->m_width; m_rows = cached->m_rows;
             advance = cached->advance;
             coverage = cached->coverage;
-        } else if (FT_Load_Glyph(font->face, glyph, FT_LOAD_DEFAULT) == 0) {
+        } else if (FT_Load_Glyph(font->face, glyph,
+                                 vita_ttf_load_flags(font->face)) == 0) {
             loaded = true;
             advance = font->face->glyph->advance.x;
             if (rasterize)
@@ -784,18 +857,7 @@ static bool vita_ttf_layout(TTF_Font *font,
                     m_top = top;
                     m_width = width;
                     m_rows = rows;
-                    if (width && rows && bitmap->buffer)
-                    {
-                        coverage.assign(static_cast<size_t>(rows) *
-                                        static_cast<size_t>(width), 0);
-                        for (unsigned int y = 0; y < rows; ++y)
-                        {
-                            const unsigned char *row = bitmap->buffer +
-                                y * std::abs(bitmap->pitch);
-                            for (unsigned int x = 0; x < width; ++x)
-                                coverage[y * width + x] = row[x];
-                        }
-                    }
+                    vita_ttf_copy_coverage(*bitmap, coverage);
                 }
 
                 if (outline_copy)
@@ -820,25 +882,8 @@ static bool vita_ttf_layout(TTF_Font *font,
                             width = bitmap_glyph->bitmap.width;
                             rows = bitmap_glyph->bitmap.rows;
                             pitch = std::abs(bitmap_glyph->bitmap.pitch);
-                            if (width && rows &&
-                                bitmap_glyph->bitmap.buffer)
-                            {
-                                coverage.assign(
-                                    static_cast<size_t>(rows) *
-                                    static_cast<size_t>(width), 0);
-                                for (unsigned int y = 0; y < rows; ++y)
-                                {
-                                    const unsigned char *row =
-                                        bitmap_glyph->bitmap.buffer +
-                                        y * std::abs(bitmap_glyph->bitmap.pitch);
-                                    for (unsigned int x = 0; x < width; ++x)
-                                        coverage[y * width + x] = row[x];
-                                }
-                            }
-                            else
-                            {
-                                coverage.clear();
-                            }
+                            vita_ttf_copy_coverage(bitmap_glyph->bitmap,
+                                                   coverage);
                             stroked = true;
                         }
                         FT_Stroker_Done(stroker);
@@ -1336,7 +1381,7 @@ void TTF_SetFontHinting(TTF_Font *font, int hinting)
 int TTF_GlyphMetrics(TTF_Font *font, Uint16 ch, int *minx, int *maxx,
                      int *miny, int *maxy, int *advance)
 {
-    if (!font || !font->face || FT_Load_Char(font->face, ch, FT_LOAD_DEFAULT) != 0)
+    if (!font || !font->face || FT_Load_Char(font->face, ch, vita_ttf_load_flags(font->face)) != 0)
         return -1;
     const FT_Glyph_Metrics &metrics = font->face->glyph->metrics;
     const int outline = font->outline > 0 ? font->outline : 0;
