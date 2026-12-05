@@ -57,6 +57,7 @@ PREAMBLE = r'''
 #include FT_TRUETYPE_TAGS_H
 #include FT_ADVANCES_H
 #include FT_BITMAP_H
+#include FT_SIZES_H
 #include <algorithm>
 #include <vector>
 #include <list>

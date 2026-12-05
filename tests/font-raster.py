@@ -22,6 +22,7 @@ PREAMBLE = r'''
 #include FT_GLYPH_H
 #include FT_STROKER_H
 #include FT_BITMAP_H
+#include FT_SIZES_H
 #include <algorithm>
 #include <vector>
 #include <list>

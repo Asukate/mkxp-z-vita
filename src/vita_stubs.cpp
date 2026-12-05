@@ -43,6 +43,7 @@
 #include FT_TRUETYPE_TAGS_H
 #include FT_ADVANCES_H
 #include FT_BITMAP_H
+#include FT_SIZES_H
 #include "vita_diagnostic.h"
 #include <malloc.h>
 #include <psp2/kernel/sysmem.h>
@@ -334,6 +335,10 @@ struct TTF_Font
     const uint8_t *win_cp_widths;
     const uint16_t *win_cps;
     int win_ncps;
+    /* Characters this face lacks (kana, kanji...) come from the bundled
+     * CJK font at the same pixel size; created on first need. */
+    TTF_Font *fallback;
+    FT_Size fallback_size;
 };
 
 static FT_Library vita_ttf_library = NULL;
@@ -453,10 +458,14 @@ static std::vector<uint32_t> vita_ttf_decode_utf8(const char *text)
     return codepoints;
 }
 
+static void vita_ttf_close_fallback(TTF_Font *font);
+
 static int vita_ttf_set_size(TTF_Font *font, int ptsize)
 {
     if (!font || !font->face || ptsize <= 0)
         return -1;
+    /* The fallback follows the new size when next needed. */
+    vita_ttf_close_fallback(font);
     if (FT_Set_Pixel_Sizes(font->face, 0, static_cast<FT_UInt>(ptsize)) != 0)
         return -1;
     font->ptsize = ptsize;
@@ -748,6 +757,96 @@ static void vita_ttf_copy_coverage(const FT_Bitmap &bitmap,
     }
 }
 
+/* Glyph fallback. Windows draws characters a font lacks with a linked font
+ * (Japanese in Arial, or in the default face when a game names a font that
+ * is not installed, comes out in a Japanese font, not as boxes). HardRPG's
+ * default faces are Latin-only, so a Japanese game whose font is missing drew
+ * every kana and kanji as a box. Missing characters now come from the CJK
+ * font every package already carries for the launcher (WenQuanYi Micro Hei,
+ * app0:font-cjk.ttf). One face is opened from the file on first need and
+ * shared; each requesting font gets its own FT_Size at its pixel size. */
+static FT_Face vita_ttf_fallback_face = NULL;
+static bool vita_ttf_fallback_tried = false;
+
+static const char *vita_ttf_fallback_path()
+{
+    const char *env = getenv("HARDRPG_CJK_FALLBACK_FONT");
+    return env ? env : "app0:font-cjk.ttf";
+}
+
+static TTF_Font *vita_ttf_fallback_for(TTF_Font *font)
+{
+    if (font->fallback)
+        return font->fallback;
+    if (!vita_ttf_fallback_tried)
+    {
+        vita_ttf_fallback_tried = true;
+        if (FT_New_Face(vita_ttf_library, vita_ttf_fallback_path(), 0,
+                        &vita_ttf_fallback_face) != 0)
+            vita_ttf_fallback_face = NULL;
+        vitaDiagLog("TTF", "glyph_fallback_open path=%s face=%p",
+                    vita_ttf_fallback_path(), (void *)vita_ttf_fallback_face);
+    }
+    if (!vita_ttf_fallback_face || !font->face || !font->face->size)
+        return NULL;
+    FT_Size size = NULL;
+    if (FT_New_Size(vita_ttf_fallback_face, &size) != 0)
+        return NULL;
+    FT_Activate_Size(size);
+    const FT_UInt ppem = font->face->size->metrics.y_ppem;
+    if (FT_Set_Pixel_Sizes(vita_ttf_fallback_face, 0, ppem ? ppem : 1) != 0)
+    {
+        FT_Done_Size(size);
+        return NULL;
+    }
+    TTF_Font *fb = new (std::nothrow) TTF_Font();
+    if (!fb)
+    {
+        FT_Done_Size(size);
+        return NULL;
+    }
+    fb->face = vita_ttf_fallback_face;
+    fb->library = vita_ttf_library;
+    fb->ptsize = font->ptsize;
+    fb->kerning = 0;
+    font->fallback = fb;
+    font->fallback_size = size;
+    return fb;
+}
+
+/* The face to draw `codepoint` with: the font's own, or the fallback when
+ * the font has no glyph for it. */
+static TTF_Font *vita_ttf_glyph_source(TTF_Font *font, uint32_t codepoint,
+                                       FT_UInt *glyph)
+{
+    *glyph = FT_Get_Char_Index(font->face, codepoint);
+    if (*glyph || codepoint < 0x80)
+        return font;
+    TTF_Font *fb = vita_ttf_fallback_for(font);
+    if (!fb)
+        return font;
+    const FT_UInt fbGlyph = FT_Get_Char_Index(fb->face, codepoint);
+    if (!fbGlyph)
+        return font;
+    FT_Activate_Size(font->fallback_size);
+    fb->style = font->style;
+    fb->hinting = font->hinting;
+    fb->outline = font->outline;
+    *glyph = fbGlyph;
+    return fb;
+}
+
+static void vita_ttf_close_fallback(TTF_Font *font)
+{
+    if (!font->fallback)
+        return;
+    vita_ttf_forget_glyphs(font->fallback);
+    delete font->fallback;
+    font->fallback = NULL;
+    FT_Done_Size(font->fallback_size);
+    font->fallback_size = NULL;
+}
+
 static bool vita_ttf_layout(TTF_Font *font,
                             const std::vector<uint32_t> &codepoints,
                             bool rasterize, VitaTtfLayout *layout)
@@ -773,12 +872,15 @@ static bool vita_ttf_layout(TTF_Font *font,
 
     FT_Pos pen = 0;
     FT_UInt previous = 0;
+    TTF_Font *previous_src = NULL;
     bool first_box = true;
 
     for (uint32_t codepoint : codepoints)
     {
-        FT_UInt glyph = FT_Get_Char_Index(font->face, codepoint);
-        if (font->kerning && !font->win_advances && previous && glyph)
+        FT_UInt glyph = 0;
+        TTF_Font *src = vita_ttf_glyph_source(font, codepoint, &glyph);
+        if (font->kerning && !font->win_advances && previous && glyph &&
+            src == font && previous_src == font)
         {
             FT_Vector kerning = {};
             if (FT_Get_Kerning(font->face, previous, glyph,
@@ -800,9 +902,9 @@ static bool vita_ttf_layout(TTF_Font *font,
         unsigned int m_rows = 0;
         std::vector<unsigned char> coverage;
 
-        const VitaTtfGlyphKey key{font, glyph,
-            font->face->size ? font->face->size->metrics.x_ppem : 0U,
-            font->face->size ? font->face->size->metrics.y_ppem : 0U,
+        const VitaTtfGlyphKey key{src, glyph,
+            src->face->size ? src->face->size->metrics.x_ppem : 0U,
+            src->face->size ? src->face->size->metrics.y_ppem : 0U,
             font->style, font->hinting, outline, rasterize};
         const VitaTtfCachedGlyph *cached = vita_ttf_find_glyph(key);
         FT_Pos advance = 0;
@@ -815,10 +917,10 @@ static bool vita_ttf_layout(TTF_Font *font,
             m_width = cached->m_width; m_rows = cached->m_rows;
             advance = cached->advance;
             coverage = cached->coverage;
-        } else if (FT_Load_Glyph(font->face, glyph,
-                                 vita_ttf_load_flags(font->face)) == 0) {
+        } else if (FT_Load_Glyph(src->face, glyph,
+                                 vita_ttf_load_flags(src->face)) == 0) {
             loaded = true;
-            advance = font->face->glyph->advance.x;
+            advance = src->face->glyph->advance.x;
             if (rasterize)
             {
                 /* Measure from the UNSTROKED raster; the surface then grows
@@ -828,22 +930,22 @@ static bool vita_ttf_layout(TTF_Font *font,
                  * the stroked raster cut the bottom outline row. */
                 const bool want_stroke =
                     outline > 0 &&
-                    font->face->glyph->format == FT_GLYPH_FORMAT_OUTLINE;
+                    src->face->glyph->format == FT_GLYPH_FORMAT_OUTLINE;
                 FT_Glyph outline_copy = NULL;
                 if (want_stroke)
                 {
-                    if (FT_Get_Glyph(font->face->glyph, &outline_copy) != 0)
+                    if (FT_Get_Glyph(src->face->glyph, &outline_copy) != 0)
                         outline_copy = NULL;
                 }
 
                 bool have_bitmap = false;
                 FT_Bitmap *bitmap = NULL;
-                if (FT_Render_Glyph(font->face->glyph,
+                if (FT_Render_Glyph(src->face->glyph,
                                     FT_RENDER_MODE_NORMAL) == 0)
                 {
-                    bitmap = &font->face->glyph->bitmap;
-                    left = font->face->glyph->bitmap_left;
-                    top = font->face->glyph->bitmap_top;
+                    bitmap = &src->face->glyph->bitmap;
+                    left = src->face->glyph->bitmap_left;
+                    top = src->face->glyph->bitmap_top;
                     have_bitmap = true;
                     cacheable = !want_stroke;
                 }
@@ -895,7 +997,7 @@ static bool vita_ttf_layout(TTF_Font *font,
             else
             {
                 const FT_Glyph_Metrics &metrics =
-                    font->face->glyph->metrics;
+                    src->face->glyph->metrics;
                 left = static_cast<int>(metrics.horiBearingX >> 6);
                 top = static_cast<int>(metrics.horiBearingY >> 6);
                 width = static_cast<unsigned int>(
@@ -917,7 +1019,8 @@ static bool vita_ttf_layout(TTF_Font *font,
             }
         }
         if (loaded) {
-            const FT_Pos win_advance = vita_ttf_win_advance(font, glyph, codepoint);
+            const FT_Pos win_advance = src == font
+                ? vita_ttf_win_advance(font, glyph, codepoint) : -1;
             if (win_advance >= 0)
                 advance = win_advance;
             if (m_width && m_rows)
@@ -946,6 +1049,7 @@ static bool vita_ttf_layout(TTF_Font *font,
 
             pen += advance;
             previous = glyph;
+            previous_src = src;
         }
 
         if (rasterize)
@@ -1317,6 +1421,7 @@ void TTF_CloseFont(TTF_Font *font)
 {
     if (!font)
         return;
+    vita_ttf_close_fallback(font);
     vita_ttf_forget_glyphs(font);
     if (font->face)
         FT_Done_Face(font->face);
