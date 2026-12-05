@@ -973,6 +973,7 @@ int runNativeLauncher(bool returning) {
       std::atomic<bool> done{false};
       bool hasBenchQueue = false;
       void work() {
+        uint32_t from = SDL_GetTicks();
         try {
           if (fresh)
             fresh->refresh();
@@ -984,6 +985,8 @@ int runNativeLauncher(bool returning) {
         struct stat st{};
         hasBenchQueue = stat("ux0:/data/hardrpg-bench/queue.txt", &st) == 0;
         vitaStartupTimerMark("launcher_scan_done");
+        std::fprintf(stderr, "Launcher library scan: %u ms (%s)\n", unsigned(SDL_GetTicks() - from),
+                     fresh ? "behind the saved library" : "before the home screen");
         done = true;
       }
       static int run(SceSize, void *argument) {
@@ -1027,6 +1030,12 @@ int runNativeLauncher(bool returning) {
       if (scanThread >= 0) {
         if (!wait && !scan.done)
           return false;
+        if (!scan.done) {
+          // Logged: a press that has to wait for the library shows as a stall.
+          uint32_t waitFrom = SDL_GetTicks();
+          sceKernelWaitThreadEnd(scanThread, nullptr, nullptr);
+          std::fprintf(stderr, "Launcher waited %u ms for the library scan\n", unsigned(SDL_GetTicks() - waitFrom));
+        }
         sceKernelWaitThreadEnd(scanThread, nullptr, nullptr);
         sceKernelDeleteThread(scanThread);
         scanThread = -1;
@@ -1372,9 +1381,13 @@ int runNativeLauncher(bool returning) {
           // saved one; anything else waits for the scan (a second at most).
           bool libraryChanged = false;
           if (scanThread >= 0 || fresh) {
+            // Opening and closing the details panel or a menu reads nothing
+            // from the library either: waiting for the whole rescan there was
+            // the stall after returning from a game.
             bool moving = button == Button::None || button == Button::Up || button == Button::Down ||
                           button == Button::Left || button == Button::Right || button == Button::L ||
-                          button == Button::R;
+                          button == Button::R || button == Button::Circle || button == Button::Square ||
+                          button == Button::Triangle || (button == Button::Cross && ui.crossOpensDetails());
             libraryChanged = finishScan(!moving || touchDown());
           }
 #ifdef HARDRPG_LAUNCHER_BENCH

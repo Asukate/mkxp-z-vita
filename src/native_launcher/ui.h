@@ -148,6 +148,8 @@ public:
   std::vector<size_t> homeList() const;
   // The entry shown in the middle of the carousel, or null on the Add card.
   const Entry *homeEntry() const;
+  // Cross on the shelf would only open the focused game's details panel.
+  bool crossOpensDetails() const;
   const GameAchievements &detailsAchievements(const Entry &, bool allowSync = true) const;
   void openDetailsAchievements(const Entry &);
   // Achievement summaries loaded asynchronously by ArtLoader (keyed by entryKey).

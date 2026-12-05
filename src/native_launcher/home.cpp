@@ -428,6 +428,13 @@ const Entry *UI::homeEntry() const {
   return &model.list[list[home.target]];
 }
 
+bool UI::crossOpensDetails() const {
+  if (!homeActive() || home.panel != Home::NoPanel || home.zone != Home::Shelf || home.list() || home.details)
+    return false;
+  auto *e = homeEntry();
+  return e && e->kind != Kind::Folder;
+}
+
 const GameAchievements &UI::detailsAchievements(const Entry &source, bool allowSync) const {
   auto k = entryKey(source);
   auto cached = cachedAchievements.find(k);
