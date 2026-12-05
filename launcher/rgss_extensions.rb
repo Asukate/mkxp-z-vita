@@ -484,7 +484,14 @@ HardRPGCompat.add('Langscore CSV and sequential load') do
         $ls_troop_tr     ||= LSCSV.to_hash('Troops')
         $ls_common_event ||= LSCSV.to_hash('CommonEvents')
         GC.start
-        Langscore.changeLanguage($langscore_current_language, true) if Langscore.respond_to?(:changeLanguage)
+        if Langscore.respond_to?(:changeLanguage)
+          # CoreScript 1.0.x has changeLanguage(lang) (King Exit 3.0.0j); 1.1+ adds force_update.
+          if Langscore.method(:changeLanguage).arity == 1
+            Langscore.changeLanguage($langscore_current_language)
+          else
+            Langscore.changeLanguage($langscore_current_language, true)
+          end
+        end
       end
     end
   end
