@@ -1,7 +1,7 @@
 # mkxp-z-vita · HardRPG
 
 <p align="center">
-  <img src="docs/images/readme-header.gif" width="900" alt="HardRPG on a PS Vita: the launcher, then To the Moon, LISA, Hylics and other games">
+  <img src="docs/images/readme-header.gif" width="900" alt="HardRPG on a PS Vita: the launcher, MV and MZ games such as Fear &amp; Hunger 2: Termina, Look Outside and The Coffin of Andy and Leyley, then To the Moon, LISA, Hylics and other games">
 </p>
 
 <p align="center"><b>Play your RPG Maker games on PlayStation Vita</b><br>XP · VX · VX Ace · 2000 · 2003 · Dante 98 · MV / MZ (alpha)</p>
@@ -667,7 +667,39 @@ Please [report it](#something-went-wrong), with your save if you can.
 
 ## Screenshots
 
-The launcher, on a PS Vita running HardRPG 0.4.0:
+MV and MZ games (alpha), on a PS Vita running HardRPG 0.7.0:
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/screenshots/fear-and-hunger.png"><img src="docs/images/screenshots/fear-and-hunger.png" width="420" alt="Fear & Hunger on PS Vita"></a><br>
+      <b>Fear & Hunger</b>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/screenshots/fear-hunger-2-termina.png"><img src="docs/images/screenshots/fear-hunger-2-termina.png" width="420" alt="Fear & Hunger 2: Termina on PS Vita"></a><br>
+      <b>Fear & Hunger 2: Termina</b>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/screenshots/look-outside.png"><img src="docs/images/screenshots/look-outside.png" width="420" alt="Look Outside on PS Vita"></a><br>
+      <b>Look Outside</b>
+    </td>
+    <td align="center" width="50%">
+      <a href="docs/images/screenshots/the-coffin-of-andy-and-leyley.png"><img src="docs/images/screenshots/the-coffin-of-andy-and-leyley.png" width="420" alt="The Coffin of Andy and Leyley on PS Vita"></a><br>
+      <b>The Coffin of Andy and Leyley</b>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <a href="docs/images/screenshots/saihate-station.png"><img src="docs/images/screenshots/saihate-station.png" width="420" alt="Saihate Station on PS Vita"></a><br>
+      <b>Saihate Station</b>
+    </td>
+    <td></td>
+  </tr>
+</table>
+
+The launcher, on a PS Vita running HardRPG 0.7.0:
 
 <table>
   <tr>
@@ -677,17 +709,47 @@ The launcher, on a PS Vita running HardRPG 0.4.0:
     </td>
     <td align="center">
       <a href="docs/images/screenshots/launcher-details.png"><img src="docs/images/screenshots/launcher-details.png" width="420" alt="A game's details page in HardRPG"></a><br>
-      <sub>A game's details</sub>
+      <sub>A game's details, with its screenshots</sub>
     </td>
   </tr>
   <tr>
     <td align="center">
+      <a href="docs/images/screenshots/launcher-mv-tab.png"><img src="docs/images/screenshots/launcher-mv-tab.png" width="420" alt="The MV tab of the HardRPG library"></a><br>
+      <sub>A tab for each engine, MV and MZ included</sub>
+    </td>
+    <td align="center">
+      <a href="docs/images/screenshots/launcher-filter.png"><img src="docs/images/screenshots/launcher-filter.png" width="420" alt="The filter panel in HardRPG"></a><br>
+      <sub>Sort and filter the library</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="docs/images/screenshots/launcher-options.png"><img src="docs/images/screenshots/launcher-options.png" width="420" alt="The options menu of a game in HardRPG"></a><br>
+      <sub>Options for a game</sub>
+    </td>
+    <td align="center">
       <a href="docs/images/screenshots/launcher-game-settings.png"><img src="docs/images/screenshots/launcher-game-settings.png" width="420" alt="Per-game settings in HardRPG"></a><br>
       <sub>Settings for each game</sub>
     </td>
+  </tr>
+  <tr>
     <td align="center">
       <a href="docs/images/screenshots/launcher-controls.png"><img src="docs/images/screenshots/launcher-controls.png" width="420" alt="The controls map in HardRPG"></a><br>
       <sub>Controls on a picture of the Vita</sub>
+    </td>
+    <td align="center">
+      <a href="docs/images/screenshots/launcher-resume.png"><img src="docs/images/screenshots/launcher-resume.png" width="420" alt="The Resume screen in HardRPG"></a><br>
+      <sub>Pick up where you left off, even after a crash</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <a href="docs/images/screenshots/launcher-settings.png"><img src="docs/images/screenshots/launcher-settings.png" width="420" alt="HardRPG settings"></a><br>
+      <sub>Settings</sub>
+    </td>
+    <td align="center">
+      <a href="docs/images/screenshots/launcher-whats-new.png"><img src="docs/images/screenshots/launcher-whats-new.png" width="420" alt="The What's new screen in HardRPG 0.7.0"></a><br>
+      <sub>What's new, shown once after an update</sub>
     </td>
   </tr>
   <tr>
@@ -695,11 +757,14 @@ The launcher, on a PS Vita running HardRPG 0.4.0:
       <a href="docs/images/screenshots/in-game-keyboard.png"><img src="docs/images/screenshots/in-game-keyboard.png" width="420" alt="The in-game keyboard over Ao Oni R"></a><br>
       <sub>The in-game keyboard, for games that need typing</sub>
     </td>
-    <td></td>
+    <td align="center">
+      <a href="docs/images/screenshots/launcher-about.png"><img src="docs/images/screenshots/launcher-about.png" width="420" alt="The About page in HardRPG"></a><br>
+      <sub>Release notes in About</sub>
+    </td>
   </tr>
 </table>
 
-Games, captured on a PS Vita running HardRPG 0.3.0:
+More games, captured on a PS Vita running HardRPG 0.3.0:
 
 <table>
   <tr>
