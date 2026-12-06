@@ -133,6 +133,9 @@ private:
   std::unordered_map<int, int> ascenderCache;
   int ascenderFor(int size, bool alt);
   std::string assets;
+  // The picture above the "What's new" text (ui/news-banner.png), loaded once.
+  Image newsBanner;
+  bool newsBannerTried = false;
   // Everything draws into this surface: the frame, or a cover being built.
   uint8_t *surface = nullptr;
   int surfaceW = width, surfaceH = height;

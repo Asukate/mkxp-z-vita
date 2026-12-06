@@ -503,6 +503,19 @@ void View::buildSheet(const UI &u) {
     title = u.releaseIsNews ? std::string("HardRPG ") + HARDRPG_VERSION : "HardRPG " + u.releaseNotice.tag;
     subtitle = u.releaseIsNews ? tr(releaseNewsHeadline) : tr("A newer release is out");
     body = releaseLayout(u.releaseNotice);
+    // The news opens with a picture: blank lines it is drawn over, so it
+    // scrolls away with the text.
+    if (u.releaseIsNews) {
+      if (!newsBannerTried) {
+        newsBannerTried = true;
+        newsBanner = Image::load(assets + "ui/news-banner.png");
+      }
+      if (!newsBanner.empty()) {
+        body.insert(body.begin(), newsBannerLines + 1, "S");
+        for (int i = 0; i < newsBannerLines; ++i)
+          body[i] = "I";
+      }
+    }
     styledBody = true;
     bodyLines = 13;
     u.releaseLaidOut = int(body.size());
@@ -1421,6 +1434,16 @@ void View::buildSheet(const UI &u) {
         endLayer();
       }
       place(layer.image, G.x, y + i * lineH);
+    }
+    if (!body.empty() && body[0] == "I" && !newsBanner.empty()) {
+      const double scale = std::min(double(G.w) / newsBanner.width, double(newsBannerLines * lineH) / newsBanner.height);
+      Quad q;
+      q.image = &newsBanner;
+      q.w = float(newsBanner.width * scale), q.h = float(newsBanner.height * scale);
+      q.x = float(G.x + (G.w - q.w) / 2), q.y = float(y + (newsBannerLines * lineH - q.h) / 2 - bodyFirst * lineH);
+      q.clipTop = y, q.clipBottom = y + bodyLines * lineH;
+      if (q.y + q.h > y)
+        scene.push_back(q);
     }
     if (int(body.size()) > bodyLines) {
       int trackH = bodyLines * lineH, thumb = std::max(24, trackH * bodyLines / int(body.size()));

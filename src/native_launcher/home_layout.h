@@ -68,6 +68,8 @@ constexpr int wideRtpRowH = 56, keysRowsShown = 5;
 // is one line just above the hint bar.
 constexpr int inGameMenuRowH = 56, inGameMenuFooterY = hintsY - 26;
 constexpr int rescueRowW = 520, rescuePreviewGap = 24, rescuePreviewH = 288;
+// The "What's new" picture: text lines it covers (25 px each).
+constexpr int newsBannerLines = 8;
 // Seven rows (with Cheats) are a little shorter, so they still end above the help.
 inline int inGameMenuRowHeight(int rows) { return rows > 6 ? 49 : inGameMenuRowH; }
 inline SheetGeom sheetGeom(bool wide) {
