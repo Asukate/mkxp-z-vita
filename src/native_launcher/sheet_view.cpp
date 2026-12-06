@@ -273,8 +273,10 @@ void View::buildSheet(const UI &u) {
   const int bodyIndent = 22;
   auto releaseLayout = [&](const ReleaseNotice &n) {
     std::vector<std::string> out;
-    out.push_back(std::string("M") + HARDRPG_VERSION_TAG + "\x1f" + n.tag);
-    out.push_back("S");
+    if (!u.releaseIsNews) { // the news is this version: no installed/available line
+      out.push_back(std::string("M") + HARDRPG_VERSION_TAG + "\x1f" + n.tag);
+      out.push_back("S");
+    }
     bool known = false;
     std::string item, para;
     auto emitPara = [&] {
@@ -497,9 +499,9 @@ void View::buildSheet(const UI &u) {
   };
 
   if (!u.releaseReport.empty()) {
-    section = tr("Update");
-    title = "HardRPG " + u.releaseNotice.tag;
-    subtitle = tr("A newer release is out");
+    section = tr(u.releaseIsNews ? "What's new" : "Update");
+    title = u.releaseIsNews ? std::string("HardRPG ") + HARDRPG_VERSION : "HardRPG " + u.releaseNotice.tag;
+    subtitle = u.releaseIsNews ? tr(releaseNewsHeadline) : tr("A newer release is out");
     body = releaseLayout(u.releaseNotice);
     styledBody = true;
     bodyLines = 13;

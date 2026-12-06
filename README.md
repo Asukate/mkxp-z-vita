@@ -4,25 +4,28 @@
   <img src="docs/images/readme-header.gif" width="900" alt="HardRPG on a PS Vita: the launcher, then To the Moon, LISA, Hylics and other games">
 </p>
 
-<p align="center"><b>Play your RPG Maker games on PlayStation Vita</b><br>XP · VX · VX Ace · 2000 · 2003 · Dante 98</p>
+<p align="center"><b>Play your RPG Maker games on PlayStation Vita</b><br>XP · VX · VX Ace · 2000 · 2003 · Dante 98 · MV / MZ (alpha)</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-PS%20Vita-0070d1?style=for-the-badge" alt="Platform: PS Vita">
   <a href="#status"><img src="https://img.shields.io/badge/Status-Alpha-orange?style=for-the-badge" alt="Status: Alpha"></a>
-  <a href="docs/COMPATIBILITY.md"><img src="https://img.shields.io/badge/RPG%20Maker-XP%20%2F%20VX%20%2F%20Ace%20%2F%202000%20%2F%202003%20%2F%20Dante%2098-5865f2?style=for-the-badge" alt="RPG Maker: XP, VX, VX Ace, 2000, 2003, Dante 98"></a>
+  <a href="docs/COMPATIBILITY.md"><img src="https://img.shields.io/badge/RPG%20Maker-XP%20%2F%20VX%20%2F%20Ace%20%2F%202000%20%2F%202003%20%2F%20Dante%2098%20%2F%20MV%20%2F%20MZ-5865f2?style=for-the-badge" alt="RPG Maker: XP, VX, VX Ace, 2000, 2003, Dante 98, MV, MZ"></a>
   <a href="https://github.com/Asukate/mkxp-z-vita/stargazers"><img src="https://img.shields.io/github/stars/Asukate/mkxp-z-vita?style=for-the-badge&logo=github&label=Star%20HardRPG&color=f5c542" alt="Star HardRPG on GitHub"></a>
 </p>
 
 <p align="center"><a href="#install">Install</a> · <a href="#add-your-games">Add games</a> · <a href="#what-hardrpg-can-do">Features</a> · <a href="#using-hardrpg">Use</a> · <a href="#per-game-settings-and-controls">Controls</a> · <a href="#artwork-game-info-and-title-music">Artwork</a> · <a href="#compatibility">Compatibility</a> · <a href="#something-went-wrong">Help</a> · <a href="#faq">FAQ</a> · <a href="#building">Build</a> · <a href="#support-hardrpg">Support</a></p>
 
 
-**HardRPG** plays RPG Maker XP, VX, VX Ace, 2000, 2003 and Dante 98 games on the PS Vita.
+**HardRPG** plays RPG Maker XP, VX, VX Ace, 2000, 2003, Dante 98, MV and MZ
+games on the PS Vita (MV and MZ in early alpha).
 Copy your games to the Vita and play them from a game library with covers.
 XP, VX and VX Ace games run natively on mkxp-z-vita, this repository's Vita
 port of [mkxp-z](https://github.com/mkxp-z/mkxp-z). RPG Maker 2000 and 2003
 games run on the [EasyRPG Player](https://easyrpg.org/) that comes built in.
 RPG Maker Dante 98 and Dante 98 II games (the PC-98 RPG Makers) run natively
 on a built-in port of [OpenDT](https://github.com/MaxSignal/OpenDT).
+MV and MZ games run on a built-in JavaScript runtime built on
+[V8](https://v8.dev/).
 It is free, open source homebrew for any Vita with HENkaku or Ensō.
 
 ## Install
@@ -59,8 +62,17 @@ which installs it for you. You can also follow
 > No games are included. Use games you own.
 
 Copy each game's folder into `ux0:/data/hardrpg/games/`.
-Keep the folder exactly as the game ships: the folder with `Game.ini` (or
-`RPG_RT.ini` for 2000/2003) inside it.
+Keep the folder exactly as the game ships: the folder with `Game.ini` (for XP,
+VX and VX Ace), `RPG_RT.ini` (for 2000/2003), or `index.html` / `www/` (for MV
+and MZ) inside it.
+
+**MV and MZ games** do not need an RTP. Copy the game's folder with `www/`
+(desktop MV builds) or `js/rpg_core.js` / `js/rmmz_core.js` (MV web and MZ
+builds). If a game was packed into an Electron `app.asar` archive, unpack its
+game files first so `index.html` and `js/` are visible in the folder.
+For example: `ux0:/data/hardrpg/games/Fear & Hunger/www/` (MV) or
+`ux0:/data/hardrpg/games/Look Outside/index.html` (MZ). They need no MV or MZ
+subfolder: the library sorts them into its MV and MZ tabs.
 
 **Dante 98 games** come as a PC-98 disk image (`.hdi`, `.nhd`, `.fdi`, `.d88`
 and similar) or as the game's own files (`PLAYER.DAT` and its `DAT_` files).
@@ -203,16 +215,18 @@ A font included in the game's own `Fonts` folder always comes first.
 > HardRPG is in alpha. Many games play well, some have problems, and a few do
 > not start. Check the [compatibility list](docs/COMPATIBILITY.md) for your game.
 
-**0.6.2 Alpha** is the current release. New in 0.6.2:
+**0.7.0 Alpha** is the current release. New in 0.7.0:
 
-- **Games that now start:** The Last Sovereign and Desecration of Wings ([#39](https://github.com/Asukate/mkxp-z-vita/issues/39), [#38](https://github.com/Asukate/mkxp-z-vita/issues/38)), and VX / VX Ace games with screen-size scripts such as Sheryl, Queen Diary and Servant Valkyrie.
-- **Exit Fate:** every lava tile now glows ([#37](https://github.com/Asukate/mkxp-z-vita/issues/37)).
-- **King Exit** and other Langscore-translated games no longer run out of memory at the start.
-- **Launcher:** holds 60 fps in every view.
+- **RPG Maker MV and MZ games (early alpha):** they start from the same library, with the in-game menu, cheats, controls, keyboard, crash rescue and fast forward. Expect slowdowns and loading pauses. Tried one? [Report it](https://github.com/Asukate/mkxp-z-vita/issues/new?template=00-mv-mz-game.yml), even when it runs well: every report helps get more games working.
+- **Japanese text:** fonts with bitmap strikes no longer draw striped text, a game's own `.ttc` fonts load, and Japanese text in a font without Japanese still shows ([#41](https://github.com/Asukate/mkxp-z-vita/issues/41)).
+- **King Exit 3.0.0j** and other games with an older Langscore translation start ([#42](https://github.com/Asukate/mkxp-z-vita/issues/42)).
+- **Smoother battles** in BLACK SOULS II, N.P.C. Dreams and other VX Ace games with ATB or many phases.
+- **Resume from crash** shows a picture of the moment it returns to.
+- **Exit Fate** has been played start to finish on the Vita ([#40](https://github.com/Asukate/mkxp-z-vita/issues/40)).
 
-Full list: [0.6.2 release notes](docs/RELEASE-NOTES-0.6.2.md).
+Full list: [0.7.0 release notes](docs/RELEASE-NOTES-0.7.0.md).
 
-Older versions: [0.6.1](docs/RELEASE-NOTES-0.6.1.md) · [0.6.0](docs/RELEASE-NOTES-0.6.0.md) · [0.5.3](docs/RELEASE-NOTES-0.5.3.md) · [0.5.2](docs/RELEASE-NOTES-0.5.2.md) ·
+Older versions: [0.6.2](docs/RELEASE-NOTES-0.6.2.md) · [0.6.1](docs/RELEASE-NOTES-0.6.1.md) · [0.6.0](docs/RELEASE-NOTES-0.6.0.md) · [0.5.3](docs/RELEASE-NOTES-0.5.3.md) · [0.5.2](docs/RELEASE-NOTES-0.5.2.md) ·
 [0.5.1](docs/RELEASE-NOTES-0.5.1.md) · [0.5.0](docs/RELEASE-NOTES-0.5.0.md) ·
 [0.4.9](docs/RELEASE-NOTES-0.4.9.md) · [0.4.8](docs/RELEASE-NOTES-0.4.8.md) ·
 [0.4.7](docs/RELEASE-NOTES-0.4.7.md) · [0.4.6](docs/RELEASE-NOTES-0.4.6.md) ·
@@ -231,6 +245,10 @@ Older versions: [0.6.1](docs/RELEASE-NOTES-0.6.1.md) · [0.6.0](docs/RELEASE-NOT
   See [HardRPG achievements](docs/ACHIEVEMENTS.md) for catalogs and game-script integration.
 - RPG Maker **2000 and 2003** games run on the built-in EasyRPG Player, from the
   same library.
+- RPG Maker **MV and MZ** games (early alpha) run natively on a built-in V8
+  JavaScript and vitaGL runtime, from the same library, with the in-game menu,
+  cheats, controls, on-screen keyboard, crash rescue, fast forward and volume
+  boost. Performance drops, loading stalls and untested plugins are still common.
 - RPG Maker **Dante 98 and Dante 98 II** games (PC-98) run natively on the
   built-in OpenDT port, straight from their disk image, with the same in-game
   menu, controls, screen filters, fast forward and play time as other games.
@@ -268,13 +286,13 @@ Older versions: [0.6.1](docs/RELEASE-NOTES-0.6.1.md) · [0.6.0](docs/RELEASE-NOT
 
 **While playing**
 
-- **In-game menu:** tap the ☰ icon in the screen's border, or hold
-  L + R + Start, to change controls, display, audio and speed without leaving
-  the game. It fills the 16:9 screen over the paused game. The keyboard icon
-  is right below it.
-- **Cheats** (XP, VX, VX Ace and Pokémon Essentials games), in the in-game
-  menu: gold, items, weapons and armor, party levels and stats, god mode and
-  healing, win or leave a battle, movement speed, teleport with saved spots,
+- **In-game menu:** tap the ☰ icon in the screen's border (or the auto-hiding
+  dock on fullscreen MV/MZ games), or hold L + R + Start, to change controls,
+  display, audio and speed without leaving the game. It fills the 16:9 screen
+  over the paused game. The keyboard icon is right below it.
+- **Cheats** (XP, VX, VX Ace, MV, MZ and Pokémon Essentials games), in the
+  in-game menu: gold, items, weapons and armor, party levels and stats, god mode
+  and healing, win or leave a battle, movement speed, teleport with saved spots,
   switches and variables. The basic cheats work in almost every game; games
   that change RPG Maker's own code may not support some of the others.
 - **Fast forward** (L + R), up to twice the game's speed.
@@ -308,7 +326,7 @@ Older versions: [0.6.1](docs/RELEASE-NOTES-0.6.1.md) · [0.6.0](docs/RELEASE-NOT
 | Square | Show or hide the details |
 | Down (in details) | Screenshots; Cross shows one full screen |
 | Up | Toolbar: view (carousel, grid or list), engine tabs, search, sort and filter |
-| L / R | Show only one engine (XP, VX, Ace, 2000/2003, Dante 98) |
+| L / R | Show only one engine (XP, VX, Ace, 2000/2003, MV, MZ, Dante 98) |
 | Select | Search by name |
 | Start | Open the folder browser |
 | Touch | Drag to scroll, tap to select, tap again to play |
@@ -319,8 +337,11 @@ Older versions: [0.6.1](docs/RELEASE-NOTES-0.6.1.md) · [0.6.0](docs/RELEASE-NOT
 | **L + R** | Fast forward on and off |
 | **L + R + Select** (hold) | Back to the library; with crash rescue on, **Resume where you left** returns to that moment |
 
-The in-game menu also opens from the small icon in the screen's empty border.
-It pauses the game, and changes apply at once. For RPG Maker 2000/2003
+The in-game menu also opens from the small icon in the screen's empty border
+(or from the draggable auto-hiding edge dock on fullscreen MV/MZ games).
+It pauses the game, and changes apply at once. MV and MZ games share the same
+in-game menu, on-screen keyboard, cheats, custom controls, crash rescue and
+button chords as XP, VX and VX Ace games. For RPG Maker 2000/2003
 games (EasyRPG), L + R + Select returns to the library; EasyRPG's own menu
 is on Start. Dante 98 games have the same in-game menu and buttons as XP, VX
 and VX Ace games (crash rescue excepted).
@@ -401,13 +422,15 @@ Sound**.
 
 ## Compatibility
 
-HardRPG runs RPG Maker XP, VX, VX Ace, 2000, 2003 and Dante 98 games. Some games stop
-with a script error, and very demanding games can run slowly.
+HardRPG runs RPG Maker XP, VX, VX Ace, 2000, 2003, Dante 98, and (in early
+alpha) MV and MZ games. Some games stop with a script error, and very demanding
+games can run slowly.
 
 **Frame rates:** each RPG Maker version has its own speed limit. XP games run
 at up to **40 fps**, so 40 fps is full speed for an XP game; a few set their
-own limit (Pokémon Uranium runs at up to 50). VX and VX Ace games run at up
-to **60 fps**. RPG Maker 2000 and 2003 games run at 60 fps. Dante 98 games
+own limit (Pokémon Uranium runs at up to 50). VX, VX Ace, 2000, 2003, MV and MZ
+games target up to **60 fps** (demanding MV and MZ games often run below 60 fps
+on the Vita or pause briefly when loading heavy maps and assets). Dante 98 games
 run at the PC-98's **56 fps**.
 
 **Can I play … on the Vita?** Popular games, as tested on a real PS Vita:
@@ -437,13 +460,25 @@ run at the PC-98's **56 fps**.
 | Corpse Party (1996, PC-98 original) | Dante 98 | 🟡 Plays at full speed with sound and saving, later parts untested |
 | Pokémon Uranium, Pokémon Insurgence | XP (Pokémon Essentials) | 🟡 Plays, progression untested |
 | Pokémon Infinite Fusion | XP (Pokémon Essentials) | ⛔ No: needs more memory than the Vita gives the game |
-| OMORI, Fear & Hunger, Look Outside | MV / MZ | 🛠️ Not yet: MV and MZ support is in development |
+| Fear & Hunger | MV | 🟡 Plays (early alpha; slowdowns in heavy areas and battles, later parts untested) |
+| Fear & Hunger 2: Termina | MV | 🟡 Plays (early alpha; slow loads and frame drops on busy maps, later parts untested) |
+| The Coffin of Andy and Leyley | MV | 🟡 Plays (early alpha; occasional stalls, later parts untested) |
+| Felvidek | MV | 🟡 Plays (early alpha; movies and maps work, later parts untested) |
+| Trench Face | MV | 🟡 Plays (early alpha; brief stalls on map changes, later parts untested) |
+| Look Outside | MZ | 🟡 Plays (early alpha; later parts untested) |
+| Saihate Station | MZ | 🟡 Plays (early alpha; frame drops in heavy scenes, later parts untested) |
 
 A game that is not listed has not been tested yet. Most XP, VX, VX Ace, 2000
 and 2003 games start, so try it. The full
 [compatibility list](docs/COMPATIBILITY.md) has notes for each game. Played a
 game that is not on the list? [Tell us](docs/COMPATIBILITY.md#tested-a-game),
 even if it runs fine.
+
+> [!NOTE]
+> **RPG Maker MV and MZ support is in early alpha testing.** Tested games start
+> and play, but none have been played from start to finish yet, and frame drops,
+> loading stalls, memory limits and plugin incompatibilities are still common.
+> Reports and saves from MV/MZ testing are very welcome.
 
 > [!NOTE]
 > **Pokémon Essentials games** are new and only partly supported: Pokémon
@@ -457,7 +492,7 @@ When a game stops with an error, HardRPG shows the error when you return to the
 library. You can find it again in **Settings → Game error history**, and press
 **Square** to export it as a file.
 
-With **crash rescue** on (the default for XP, VX and VX Ace games), starting
+With **crash rescue** on (the default for XP, VX, VX Ace, MV and MZ games), starting
 the game again offers to resume where it was at the last map change or battle
 start. The copy is kept in `ux0:/data/hardrpg/rescue/` and never replaces your
 saves.
@@ -478,8 +513,9 @@ replaying the game to reach the same spot.
 
 | Game | Save location |
 | --- | --- |
-| A game folder in `games/` | Inside the game's own folder, usually `Save01.rxdata`, `Save01.rvdata` or `Save01.rvdata2` |
+| An XP, VX or VX Ace game folder in `games/` | Inside the game's own folder, usually `Save01.rxdata`, `Save01.rvdata` or `Save01.rvdata2` |
 | A ZIP game unpacked by an earlier HardRPG | Inside its unpacked copy in `ux0:/data/hardrpg/cache/` |
+| An RPG Maker MV or MZ game | Inside the game's `save/` folder (or `www/save/` for desktop MV builds), usually `file1.rpgsave` (MV) or `file0.rmmzsave` (MZ) |
 | An RPG Maker 2000/2003 game | `ux0:/data/hardrpg/saves/easyrpg/` (files named `Save01.lsd` and so on) |
 | A Dante 98 game | `ux0:/data/hardrpg/saves/opendt/`, one folder per game (its disk image stays untouched) |
 
@@ -498,7 +534,7 @@ in the report. Older versions of each save (save backups) are in
 
 **Can a PS Vita play RPG Maker games?**
 Yes, with homebrew (HENkaku or Ensō). HardRPG plays RPG Maker XP, VX, VX Ace,
-2000, 2003 and Dante 98 games. See [Install](#install).
+2000, 2003, Dante 98, and (in early alpha) MV and MZ games. See [Install](#install).
 
 **Can I play RPG Maker XP, VX or VX Ace games on the Vita?**
 Yes. HardRPG runs them natively, with a real Ruby interpreter, like the PC
@@ -508,11 +544,15 @@ archive work too.
 **Can I play To the Moon, LISA, Ao Oni, Hylics, BLACK SOULS or The Witch's House on the Vita?**
 Yes, all of them play on HardRPG. See the [popular games table](#compatibility).
 
-**What about RPG Maker MV and MZ games, such as OMORI or Fear & Hunger?**
-Not playable yet, but planned and in development. MV and MZ games are web
-(JavaScript) games and need a new engine on the Vita. Test games already run
-on it, and it is being made faster until they are playable. Follow the
-[releases](https://github.com/Asukate/mkxp-z-vita/releases) for news.
+**What about RPG Maker MV and MZ games, such as Fear & Hunger, Look Outside or OMORI?**
+MV and MZ support is now available in **early alpha testing** starting in 0.7.0.
+HardRPG runs MV and MZ games natively on a built-in V8 JavaScript and vitaGL
+runtime. Several games already start and play (including Fear & Hunger,
+Fear & Hunger 2: Termina, The Coffin of Andy and Leyley, Felvidek, Trench Face,
+Look Outside and Saihate Station), though none have been played start to finish
+yet, and frame drops, loading stalls and plugin issues are still common. Other
+games (such as OMORI) have not been verified on hardware yet. Check the
+[compatibility list](docs/COMPATIBILITY.md) and report how your games behave.
 
 **Is this the same as mkxp-vita?**
 No. mkxp-vita is an older Vita fork of mkxp without releases. HardRPG is a
@@ -521,22 +561,23 @@ you can install.
 
 **How is it different from EasyRPG Player for the Vita?**
 EasyRPG Player plays RPG Maker 2000 and 2003 games only. HardRPG includes
-EasyRPG Player for those, and adds XP, VX and VX Ace games, all in one library
-with covers, per-game controls, crash rescue and the in-game menu. Your 2000
-and 2003 games can stay in EasyRPG's folder: add it with the folder browser.
+EasyRPG Player for those, and adds XP, VX, VX Ace, Dante 98 and alpha MV/MZ
+games, all in one library with covers, per-game controls, crash rescue and the
+in-game menu. Your 2000 and 2003 games can stay in EasyRPG's folder: add it
+with the folder browser.
 
 **Can I play my Steam RPG Maker games on the Vita?**
-If the game was made with RPG Maker XP, VX, VX Ace, 2000 or 2003, yes. Copy
-its folder from Steam's install folder (`steamapps/common/<game>`) to
-`ux0:/data/hardrpg/games/`. The folder with `Game.ini` or `RPG_RT.ini` in it
-is the one to copy.
+If the game was made with RPG Maker XP, VX, VX Ace, 2000, 2003, MV or MZ, yes
+(with MV and MZ in early alpha testing). Copy its folder from Steam's install
+folder (`steamapps/common/<game>`) to `ux0:/data/hardrpg/games/`. Copy the
+folder with `Game.ini`, `RPG_RT.ini`, or `index.html` / `www/` in it.
 
 **Which RPG Maker made my game?**
 Look in the game's folder: `Game.rgssad` or `Data/*.rxdata` is XP, `.rvdata`
 is VX, `.rvdata2` or `Game.rgss3a` is VX Ace, `RPG_RT.ldb` is 2000/2003,
-`PLAYER.DAT` or a PC-98 disk image (`.hdi`, `.fdi`) is Dante 98, and a
-`www` folder or `js/rpg_core.js` is MV/MZ. In HardRPG, **L / R** in the
-library shows one engine at a time.
+`PLAYER.DAT` or a PC-98 disk image (`.hdi`, `.fdi`) is Dante 98,
+`js/rpg_core.js` (at the top or inside `www/`) is MV, and `js/rmmz_core.js` is
+MZ. In HardRPG, **L / R** in the library shows one engine at a time.
 
 **Where do I download HardRPG, and how do I update it?**
 From VitaDB Downloader, NeoVitaDB Downloader, VitaForge or GitHub Releases (see
@@ -552,6 +593,7 @@ No. Copy games you own to the Vita (see [Add your games](#add-your-games)).
 **A game says it can't find the RTP. What do I do?**
 Install that RPG Maker version's RTP once, as in
 [RTP](#rtp-only-if-a-game-needs-it). Every game that needs it then finds it.
+RPG Maker MV and MZ games do not use an RTP.
 
 **My game came as a ZIP.**
 Unzip it on your PC first and copy the folder to `games/`. HardRPG lists ZIP
@@ -570,19 +612,20 @@ screen and rear touch pad can act as buttons or keyboard keys. Turn them on in
 Yes. Open the in-game menu (**L + R + Start**, or tap ☰ in the screen's
 border) and choose **Cheats**: gold, items, weapons and armor, party levels,
 experience and stats, god mode, healing, winning or leaving a battle,
-movement speed, teleport, switches and variables. They work in XP, VX, VX Ace
-and Pokémon Essentials games. The basic ones work in almost every game; a
+movement speed, teleport, switches and variables. They work in XP, VX, VX Ace,
+MV, MZ and Pokémon Essentials games. The basic ones work in almost every game; a
 game that changes RPG Maker's own code may not support some of the others,
 and HardRPG says so instead of changing anything. Nothing changes until you
 confirm, and saving in the game keeps what the cheats gave you.
 
 **I overwrote a save by mistake. Can I get it back?**
-Yes, with save backups (on by default). Each time an XP, VX, VX Ace, 2000 or
-2003 game replaces a save, HardRPG keeps the old one outside the game folder.
-Highlight the game, press **Triangle → Game settings → Saves**, pick the save and the version
-to restore. The save it replaces is kept as a backup too, so you can switch
-back. Backups of a game you removed are in **Settings → Save backups**; add
-the game again and its saves come back.
+Yes, with save backups (on by default for XP, VX, VX Ace, 2000 and 2003 games;
+MV and MZ save backups are not added yet, though crash rescue works). Each time
+a supported game replaces a save, HardRPG keeps the old one outside the game
+folder. Highlight the game, press **Triangle → Game settings → Saves**, pick the
+save and the version to restore. The save it replaces is kept as a backup too,
+so you can switch back. Backups of a game you removed are in **Settings → Save
+backups**; add the game again and its saves come back.
 
 **Can I play PC-98 RPG Maker (Dante 98) games?**
 Yes. Dante 98 and Dante 98 II games run natively on HardRPG's built-in OpenDT
@@ -612,7 +655,9 @@ in-game menu.
 
 **A game is slow.**
 Check the [compatibility list](docs/COMPATIBILITY.md): some games are known to
-drop below 60 fps. The first start after an update prepares graphics for a few
+drop below 60 fps. MV and MZ games in particular are heavier on the Vita's CPU
+and memory, and can drop frames or pause briefly while loading large maps,
+scripts or artwork. The first start after an update prepares graphics for a few
 seconds. **L + R** turns fast forward on for slow scenes.
 
 **A game crashed. Did I lose my progress?**
@@ -744,7 +789,8 @@ HardRPG is developed by [Asukate](https://github.com/Asukate).
 Built on [mkxp-z](https://github.com/mkxp-z/mkxp-z) and Ancurio's original mkxp,
 with [EasyRPG Player](https://easyrpg.org/),
 [OpenDT](https://github.com/MaxSignal/OpenDT) for Dante 98 games,
-[NP2kai](https://github.com/libretro/NP2kai), [VitaSDK](https://vitasdk.org/),
+[NP2kai](https://github.com/libretro/NP2kai),
+[V8](https://v8.dev/) for the MV/MZ runtime, [VitaSDK](https://vitasdk.org/),
 Rinnegatamante's [vitaGL](https://github.com/Rinnegatamante/vitaGL) and
 [vitaShaRK](https://github.com/Rinnegatamante/vitaShaRK), Ruby, and the other
 libraries listed in [third-party notices](THIRD-PARTY-NOTICES.md).

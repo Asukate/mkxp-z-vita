@@ -411,7 +411,7 @@ int main(int argc, char **argv) {
     hardrpg::Paths paths;
     std::string font = "assets/liberation.ttf", sfx = "launcher/sfx", snapshot, script, actions, releaseFixture,
                 rename, search, text, inGame, cheatReplies;
-    bool edit = false, settle = false, returning = false, quickStart = false;
+    bool edit = false, settle = false, returning = false, quickStart = false, offerNews = false;
     // The welcome guide shows only with "--welcome auto" (as on a first
     // start); other runs go straight to home without marking it seen.
     std::string welcome = "skip", languageArg;
@@ -443,6 +443,8 @@ int main(int argc, char **argv) {
         sfx = value;
       else if (arg == "--release-fixture")
         releaseFixture = value;
+      else if (arg == "--offer-news")
+        offerNews = value == "1";
       else if (arg == "--snapshot")
         snapshot = value;
       else if (arg == "--commands")
@@ -697,6 +699,8 @@ int main(int argc, char **argv) {
         throw std::runtime_error("No running game with that settings key");
       ui.openInGame(playing);
     }
+    // As the launcher loop does once on the home screen after an update.
+    if(offerNews)ui.offerNews();
     if(!releaseFixture.empty())ui.offerRelease(newerRelease(readFile(releaseFixture,262144),HARDRPG_VERSION_TAG));
     hardrpg::View view(font);
     view.overlay = !inGame.empty();
@@ -944,6 +948,8 @@ int main(int argc, char **argv) {
     state.as_object()["releaseLines"] = int(ui.releaseReport.size());
     state.as_object()["releaseScroll"] = ui.releaseScroll;
     state.as_object()["releaseTag"] = ui.releaseNotice.tag;
+    state.as_object()["releaseIsNews"] = ui.releaseIsNews;
+    state.as_object()["newsSeen"] = ui.newsSeen;
     state.as_object()["controls"] = ui.controls.json();
     state.as_object()["controlsTesting"] = ui.controlsTesting;
     state.as_object()["controlsPad"] = ui.controlsPad;

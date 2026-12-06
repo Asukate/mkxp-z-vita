@@ -4,6 +4,7 @@
 #include "home_layout.h"
 #include "ui.h"
 #include "welcome_layout.h"
+#include "release.h"
 #include <algorithm>
 
 namespace hardrpg {
@@ -23,6 +24,9 @@ void UI::finishWelcome() {
   welcome.active = false;
   welcome.from = -1;
   welcomeSeen = true;
+  // A first start is not an update: this version's news is not shown.
+  if (newsSeen.empty())
+    newsSeen = HARDRPG_VERSION_TAG;
   savePreferences();
   // A release found while the guide was up waits in Release checks.
 }

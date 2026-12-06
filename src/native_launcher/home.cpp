@@ -252,6 +252,8 @@ void UI::loadHome() {
         lang = languageFromCode(o.at("language").as_string());
       if (o.count("welcomeSeen") && o.at("welcomeSeen").is_boolean())
         welcomeSeen = o.at("welcomeSeen").as_boolean();
+      if (o.count("newsSeen") && o.at("newsSeen").is_string())
+        newsSeen = o.at("newsSeen").as_string();
       if (o.count("autoGameInfo") && o.at("autoGameInfo").is_boolean())
         autoGameInfo = o.at("autoGameInfo").as_boolean();
       // The view used last ("homeView"; before the list view, "homeGrid"),
@@ -293,6 +295,7 @@ void UI::savePreferences() {
   o["blurAdultArtwork"] = blurAdult;
   o["language"] = std::string(languageCode(language()));
   o["welcomeSeen"] = welcomeSeen;
+  o["newsSeen"] = newsSeen;
   o["homeView"] = std::string(viewNames[lastView]);
   o["homeStartView"] = std::string(startView >= 0 ? viewNames[startView] : "last");
   o["homeGrid"] = lastView == Home::Grid; // read by 0.4.0

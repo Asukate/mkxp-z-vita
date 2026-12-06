@@ -25,10 +25,10 @@ their pictures and music only when switched to.
 
 Each full scan saves the library to `library-snapshot.txt` (only when it
 changed). A start shows that list at once and scans the card again on a worker
-thread; moving around uses the saved list until the scan is in, and any other
-button or tap waits for it (about a second at most). Without a saved library,
-or with a damaged one, the start scans first. RPG Maker MV and MZ games are
-listed as "MV/MZ, coming soon" and say they cannot run yet when started.
+thread; moving around and opening game details or menus use the saved list
+without waiting for the scan to finish. Without a saved library, or with a
+damaged one, the start scans first. RPG Maker MV and MZ games appear in their
+own engine tabs and launch through `app0:/mvmz.self` (early alpha support).
 
 - Up reaches the toolbar: view (carousel, grid, list), Add games, search and filter.
   Up again reaches the top bar's About and Settings (the gear). L/R switch the
@@ -51,7 +51,8 @@ listed as "MV/MZ, coming soon" and say they cannot run yet when started.
   again to play. The toolbar, top bar and hint bar are tappable. On other
   screens, tap a row to focus it and tap it again to open it.
 
-Folders and ZIP games show XP/VX/VX Ace engine labels. ZIP metadata is inspected
+Folders and ZIP games show engine labels (XP, VX, VX Ace, 2000/2003, MV, MZ
+and Dante 98). ZIP metadata is inspected
 without extraction. Launching shows a Starting game panel immediately; ZIP
 preparation displays progress and can be cancelled. Completed working copies
 are reused and never automatically evicted. See [library and save details](../launcher/README.md).
@@ -116,14 +117,17 @@ appears only on a fresh app launch. About includes dated release notes.
 
 ## Languages and the welcome guide
 
-The launcher is in English, Spanish and Brazilian Portuguese. Settings ->
+The launcher is in English, Spanish, Brazilian Portuguese, Japanese and
+Simplified Chinese. Settings ->
 Language switches at once (Left/Right or Cross) and is kept in
 `launcher-preferences.json`; until one is chosen the launcher follows the
 Vita's system language. Texts are written in English in the code and looked
-up in the table in `src/native_launcher/i18n.cpp`; a text missing there shows
-in English. In-app release notes stay in English. Text is drawn with the full
-Liberation Sans (`font.ttf`, Latin, Greek and Cyrillic) and Rajdhani for
-titles; the launcher tests check that every translation has its glyphs in both.
+up in the table in `src/native_launcher/i18n.cpp` (with Japanese and
+Simplified Chinese in `src/native_launcher/i18n_cjk.inc`); a text missing there
+shows in English. In-app release notes stay in English. Text is drawn with the
+full Liberation Sans (`font.ttf`, Latin, Greek and Cyrillic), WenQuanYi Micro
+Hei (`font-cjk.ttf`, Japanese and Chinese) and Rajdhani for titles; the
+launcher tests check that every translation has its glyphs.
 
 On the first start a short welcome guide shows: language, where games go
 (with an example folder list and what ZIP games cost), the RTP (the folder

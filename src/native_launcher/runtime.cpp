@@ -1,6 +1,7 @@
 #include "runtime.h"
 #include "launcher_audio.h"
 #include "launcher_bench.h"
+#include "release.h"
 #include "text_input.h"
 #include "view.h"
 #include "vita_proto_launcher.h"
@@ -1351,6 +1352,7 @@ int runNativeLauncher(bool returning) {
         status();
         uint32_t lastInputAt = SDL_GetTicks();
         bool gameInfoStarted = false;
+        bool newsChecked = false;
 #ifdef __vita__
         bool benchChecked = false;
 #endif
@@ -1414,6 +1416,17 @@ int runNativeLauncher(bool returning) {
           tBench1 = SDL_GetPerformanceCounter();
 #endif
 #endif
+          // This version's news, once, on the home screen after an update
+          // (never during a regression bench run).
+          if (!newsChecked && ui.homeActive()) {
+#ifdef __vita__
+            const bool benchRun = scan.hasBenchQueue || !benchChecked;
+#else
+            const bool benchRun = false;
+#endif
+            if (!benchRun)
+              newsChecked = ui.offerNews() || ui.newsSeen == HARDRPG_VERSION_TAG;
+          }
           bool touched = input.touch(ui);
           bool serviced = libraryChanged;
           if (button != Button::None || touched)

@@ -1,10 +1,11 @@
 # HardRPG launcher
 
-The home screen shows the library's games as a carousel, a grid or a list. **HardRPG 0.4.5 Alpha**
-uses a C++ launcher (`src/native_launcher/`); XP, VX and VX Ace games run in
-the RGSS engine and 2000/2003 games in EasyRPG. Starting a game restarts the
-engine into its folder. About (the i icon) shows the version, author,
-repository and dated one-line release notes; the gear opens Settings.
+The home screen shows the library's games as a carousel, a grid or a list.
+HardRPG uses a C++ launcher (`src/native_launcher/`); XP, VX and VX Ace games
+run in the RGSS engine, 2000/2003 games in EasyRPG, Dante 98 games in OpenDT,
+and MV/MZ games (early alpha) in the built-in V8 + vitaGL runtime. Starting a
+game restarts the engine into its folder. About (the i icon) shows the version,
+author, repository and dated one-line release notes; the gear opens Settings.
 
 ## Library
 
@@ -27,8 +28,9 @@ stops inside recognized game folders, and is bounded to 2048 folders/16 levels.
 Choose a closer collection folder if that limit is reached. Missing storage
 hides unavailable games without erasing their saved references.
 
-First launch creates `games/`, `rtp/`, `config/`, and `cache/`. Optional RTP
-goes under `rtp/Standard`, `rtp/RPGVX`, or `rtp/RPGVXAce`.
+First launch creates `games/`, `rtp/`, `config/`, `cache/` and `saves/`.
+Optional RTP goes under `rtp/Standard`, `rtp/RPGVX`, `rtp/RPGVXAce`,
+`rtp/2000` or `rtp/2003`. MV, MZ and Dante 98 games do not use an RTP.
 
 In the native launcher, **Select** opens game-name search with the Vita
 keyboard. A blank search clears it; Circle cancels without changing it.

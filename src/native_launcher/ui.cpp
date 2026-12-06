@@ -269,8 +269,37 @@ void UI::refreshRtp() {
 }
 void UI::offerRelease(const ReleaseNotice &notice) {
   if(notice.tag.empty())return;
+  if(releaseIsNews) { waitingRelease=notice; return; }
   releaseNotice=notice;
   if(errorReport.empty() && missingRtp.empty() && !browser && !gameOptions && !welcome.active)showRelease();
+}
+bool UI::offerNews() {
+  if(!welcomeSeen || welcome.active || newsSeen==HARDRPG_VERSION_TAG || !releaseNews[0])return false;
+  if(!errorReport.empty() || !missingRtp.empty() || browser || gameOptions || !releaseReport.empty())return false;
+  heldRelease=releaseNotice;
+  releaseNotice=ReleaseNotice{};
+  releaseNotice.tag=HARDRPG_VERSION_TAG;
+  releaseNotice.name=HARDRPG_VERSION;
+  releaseNotice.body=releaseNews;
+  releaseIsNews=true;
+  // One entry per line: scrolling has bounds before the view lays it out.
+  releaseReport.clear();
+  std::stringstream lines(releaseNews);std::string line;
+  while(std::getline(lines,line))releaseReport.push_back(line);
+  releaseScroll=0;releaseLaidOut=0;
+  newsSeen=HARDRPG_VERSION_TAG;
+  savePreferences();
+  return true;
+}
+void UI::closeRelease() {
+  releaseReport.clear();
+  if(!releaseIsNews)return;
+  releaseIsNews=false;
+  releaseNotice=heldRelease;heldRelease=ReleaseNotice{};
+  if(!waitingRelease.tag.empty()) {
+    releaseNotice=waitingRelease;waitingRelease=ReleaseNotice{};
+    showRelease();
+  }
 }
 void UI::showRelease() {
   if(releaseNotice.tag.empty())return;
@@ -2014,7 +2043,7 @@ void UI::action(Button b) {
       return;
     }
     if(!releaseReport.empty()) {
-      if(b==Button::Circle || b==Button::Cross)releaseReport.clear();
+      if(b==Button::Circle || b==Button::Cross)closeRelease();
       if(b==Button::Up || b==Button::Down)releaseScroll=std::max(0,std::min(releaseScroll+(b==Button::Up?-1:1),std::max(0,(releaseLaidOut?releaseLaidOut:int(releaseReport.size()))-(releaseLaidOut?13:11))));
       return;
     }

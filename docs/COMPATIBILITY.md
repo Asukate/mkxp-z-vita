@@ -12,20 +12,21 @@ Games change between versions and editions, so your copy may behave differently.
 
 **Frame rates:** each RPG Maker version has its own speed limit. XP games run
 at up to **40 fps**, so 40 fps is full speed for an XP game; a few set their
-own limit (Pokémon Uranium runs at up to 50). VX and VX Ace games run at up to
-**60 fps**. RPG Maker 2000 and 2003 games run at 60 fps. Dante 98 games run at
-the PC-98's 56 fps.
+own limit (Pokémon Uranium runs at up to 50). VX, VX Ace, 2000, 2003, MV and MZ
+games target up to **60 fps** (demanding MV and MZ games often run below 60 fps
+on the Vita or pause briefly when loading heavy maps and assets). Dante 98 games
+run at the PC-98's 56 fps.
 
 ## RPG Maker XP, VX and VX Ace
 
-Of these, Ao Oni, Exit Fate and Hello Charlotte EP1, EP2 and EP3 have been played
-from start to finish on the Vita. The others have been played for a while but not end to
-end, so problems later in those games are still possible.
+Of these, Ao Oni, Exit Fate and Hello Charlotte EP1, EP2 and EP3 have been
+played from start to finish on the Vita. The others have been played for a while
+but not end to end, so problems later in those games are still possible.
 
 | Game | Engine | Status | Notes |
 | --- | --- | --- | --- |
 | BLACK SOULS | VX Ace | ✅ Runs | Steam edition: achievements recorded on the Vita (0.6.1). |
-| BLACK SOULS II | VX Ace | ✅ Runs | Long sessions no longer run out of memory (0.4.5). Large weapon upgrade lists render correctly and no longer fail at the texture-size limit (0.4.7). Reaches its title about 5 seconds sooner, and an interrupted save keeps the old one (0.4.9). Multi-phase boss fights no longer crash (0.5.1, [#18](https://github.com/Asukate/mkxp-z-vita/issues/18)). Steam edition: achievements recorded on the Vita (0.6.1). |
+| BLACK SOULS II | VX Ace | ✅ Runs | Long sessions no longer run out of memory (0.4.5). Large weapon upgrade lists render correctly and no longer fail at the texture-size limit (0.4.7). Reaches its title about 5 seconds sooner, and an interrupted save keeps the old one (0.4.9). Multi-phase boss fights no longer crash (0.5.1, [#18](https://github.com/Asukate/mkxp-z-vita/issues/18)). Steam edition: achievements recorded on the Vita (0.6.1). Smoother multi-phase boss fights with far fewer mid-battle stalls and steadier frame pacing after loading a save (0.7.0). |
 | Shin Megami Tensei VX: The Genesis | VX | ✅ Runs | Loading games, 3D dungeons and crash rescue fixed in 0.4.6. |
 | Pocket Mirror (original 2016 VX Ace edition) | VX Ace | 🟡 Partial | Startup crash fixed in 0.4.8. Opening room, movement, item pickup and inventory checked; later progression untested. Menus close in under half a second since 0.5.0 (up to 5 s before). Large pictures need much less memory, and the out-of-graphics-memory crash after some play, including in the Rose Labyrinth, is fixed (0.5.2, [#19](https://github.com/Asukate/mkxp-z-vita/issues/19)). |
 | Hello Charlotte EP1 (English v2.0) | VX Ace | ✅ Runs | Item popup TypeError fixed in 0.4.8. Played to the true ending on 0.4.8 (itch.io version, community report), 50–60 fps; bad ending untested. Long dialogue lines no longer lose two or three letters at the right edge: text is sized as on Windows since 0.6.0. |
@@ -44,7 +45,7 @@ end, so problems later in those games are still possible.
 | The Endless Empty | VX Ace | ✅ Runs | |
 | VorlorN | XP | ✅ Runs | |
 | (Mario) The Music Box 1.3.1 (itch.io) | XP | 🟡 Partial | Starts since 0.4.9 (it stopped with "Unable to load scripts" before). Title, intro and the mansion checked, including a quick save and resume; later progression untested. Picture colours fixed in 0.5.0; the picture gallery takes about 28 s to open with all 222 pictures unlocked. |
-| N.P.C. Dreams | VX Ace | ✅ Runs | Faster walking and battles since 0.5.2; some frame drops remain. Map layers share one tileset copy since 0.6.0: the swamp keeps 32 MB more video memory free instead of running out. Faster maps with its layer, light and popup scripts (0.6.1). |
+| N.P.C. Dreams | VX Ace | ✅ Runs | Faster walking and battles since 0.5.2; some frame drops remain. Map layers share one tileset copy since 0.6.0: the swamp keeps 32 MB more video memory free instead of running out. Faster maps with its layer, light and popup scripts (0.6.1). Smoother ATB battles with fewer stalls and higher frame rates (0.7.0). |
 | Cat in the Box | VX Ace | 🟡 Partial | Ran at 22-32 fps; about 51-60 fps since 0.6.1 ([#35](https://github.com/Asukate/mkxp-z-vita/issues/35)), with some slowdowns left. |
 | Country Girl Keiko | VX Ace | 🟡 Partial | Its menu of inner games no longer stops with a `method_added` error, and each inner game loads (0.6.1, [#33](https://github.com/Asukate/mkxp-z-vita/issues/33)); not played further. |
 | Get Violated By EVERY Girl You Encounter RPG ~MAX Volume!~ | VX Ace | 🟡 Partial | The CG Gallery no longer stops with "incomplete format specifier" (0.6.1, [#32](https://github.com/Asukate/mkxp-z-vita/issues/32)); not played further. |
@@ -54,6 +55,7 @@ end, so problems later in those games are still possible.
 | Person of Courage | VX | 🟡 Partial | Starts since 0.5.3 ([#27](https://github.com/Asukate/mkxp-z-vita/issues/27)); it stopped with "not a PNG" before. Opening, a busy map and a battle checked; battles pause for about 2 s at the start and at the victory music. Later progression untested. |
 | Finding Paradise (Steam) | XP | ✅ Runs | Starts since 0.5.0 ([#17](https://github.com/Asukate/mkxp-z-vita/issues/17)). Intro 39–40 fps, first town map 35–37 fps (XP games run at up to 40); later progression untested. |
 | Exit Fate | XP | ✅ Runs | Played start to finish on the Vita, postgame bosses included (about 31 hours, 0.6.2, [#40](https://github.com/Asukate/mkxp-z-vita/issues/40)); saving, loading, controls and audio all work. Change Party screen crash fixed in 0.5.0 ([#15](https://github.com/Asukate/mkxp-z-vita/issues/15)), checked with a community save. Fonts, sky and sea noise, a stray box after some lines and a music stall fixed in 0.5.2 ([#22](https://github.com/Asukate/mkxp-z-vita/issues/22)–[#25](https://github.com/Asukate/mkxp-z-vita/issues/25)). The world map no longer turns invisible or ends the game after long sessions (0.6.0, [#31](https://github.com/Asukate/mkxp-z-vita/issues/31)). Busy maps no longer pause briefly every few seconds (0.6.1). Lava glows on every tile (0.6.2, [#37](https://github.com/Asukate/mkxp-z-vita/issues/37)). |
+| King Exit | VX Ace | 🟡 Partial | Langscore translation loading no longer runs out of memory at startup (0.6.2, [#36](https://github.com/Asukate/mkxp-z-vita/issues/36)); English edition reaches title in testing. Older Langscore builds such as Japanese 3.0.0j no longer stop with an `ArgumentError` in `changeLanguage` (0.7.0, [#42](https://github.com/Asukate/mkxp-z-vita/issues/42)). Later progression untested. |
 | Orc Strike (trial) | VX | 🟡 Partial | Starts and its first battle plays through since 0.6.0 ([#29](https://github.com/Asukate/mkxp-z-vita/issues/29)); it stopped with a NoMethodError before. Later progression untested. |
 | A New Game (RJ273807, Chinese translation) | VX Ace | 🟡 Partial | Starts since 0.4.9 (it stopped with "class variable access from toplevel" before). Later progression untested. |
 
@@ -92,6 +94,24 @@ same in-game menu, controls, screen filters and fast forward as other games.
 | Pokémon Uranium | XP (Essentials) | 🟡 Partial | Starts, loads saves and plays at 30–50 fps depending on the map. Progression untested. |
 | Pokémon Insurgence | XP (Essentials) | 🟡 Partial | Reaches its title and gameplay. Progression untested. |
 | Pokémon Infinite Fusion | XP (Essentials) | ⛔ Not supported | Its data is larger than the memory the Vita gives the game; needs memory work. |
+
+## RPG Maker MV and MZ (early alpha)
+
+> [!NOTE]
+> **RPG Maker MV and MZ support is new in 0.7.0 and is in early alpha testing.**
+> Games run natively on a built-in V8 JavaScript and vitaGL runtime. None of the
+> games below have been played from start to finish yet, and frame drops,
+> loading stalls, memory limits and plugin incompatibilities can still happen.
+
+| Game | Engine | Status | Notes |
+| --- | --- | --- | --- |
+| Fear & Hunger | MV | 🟡 Partial | Starts and plays (up to ~50–60 fps in lighter areas and menus; drops in heavier maps and battles, with occasional loading stalls). Later progression untested. |
+| Fear & Hunger 2: Termina | MV | 🟡 Partial | Starts and plays, with long startup times and frame drops on busy maps (around 20–45 fps depending on the area). Later progression untested. |
+| The Coffin of Andy and Leyley | MV | 🟡 Partial | Starts and plays around 50–60 fps in tested areas, with brief stalls on map changes and auto-saves. Later progression untested. |
+| Felvidek | MV | 🟡 Partial | Starts and plays; opening video playback, large collision maps and saving checked, with occasional loading stalls. Later progression untested. |
+| Trench Face | MV | 🟡 Partial | Starts and plays around 60 fps between map transfers, with short stalls on map changes. Later progression untested. |
+| Look Outside | MZ | 🟡 Partial | Starts and plays with streaming audio fixes; later progression untested. |
+| Saihate Station | MZ | 🟡 Partial | Starts and plays (unpacked from its Electron archive); native APNG playback and Unicode text work, with frame drops in heavy animated scenes (around 40–55 fps in the opening). Later progression untested. |
 
 ## Tested a game?
 

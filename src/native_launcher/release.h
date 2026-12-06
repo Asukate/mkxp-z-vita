@@ -1,12 +1,51 @@
 #pragma once
 // Update this metadata with each tagged release. UTC avoids locale ambiguity.
-#define HARDRPG_VERSION "0.6.2 Alpha"
-#define HARDRPG_VERSION_TAG "v0.6.2-alpha"
-#define HARDRPG_APP_VER "00.62"
-#define HARDRPG_RELEASE_UTC "2026-11-30"
+#define HARDRPG_VERSION "0.7.0 Alpha"
+#define HARDRPG_VERSION_TAG "v0.7.0-alpha"
+#define HARDRPG_APP_VER "00.70"
+#define HARDRPG_RELEASE_UTC "2026-12-06"
 namespace hardrpg {
+// "What's new", shown once on the first start after updating to this
+// version (UI::offerNews). Markdown as in the release notes; empty = none.
+static const char *const releaseNewsHeadline = "Fear & Hunger, Look Outside and more MV / MZ games";
+static const char *const releaseNews = R"(HardRPG now plays RPG Maker MV and MZ games, in early alpha: games like Fear & Hunger, Termina, The Coffin of Andy and Leyley and Look Outside. This is the first version with them, and your reports decide which games get fixed first.
+
+## Try one
+
+- **Copy the whole game folder** into ux0:/data/hardrpg/games/ like any other game, with no MV or MZ subfolder. For example: ux0:/data/hardrpg/games/Fear & Hunger/www/ (MV) or ux0:/data/hardrpg/games/Look Outside/index.html (MZ). No RTP is needed.
+- **Find it in the library** in the new MV and MZ tabs (L / R).
+
+## Tested so far
+
+- Fear & Hunger, Fear & Hunger 2: Termina
+- The Coffin of Andy and Leyley
+- Felvidek, Trench Face
+- Look Outside, Saihate Station
+
+They start and play, but none has been played to the end yet.
+
+## Expect problems
+
+- Busy maps and battles can run below 60 fps.
+- Big maps and pictures can pause the game while they load.
+- Some plugins may not work yet.
+
+## Help get your game working
+
+- **Tried an MV or MZ game?** Report it, even if it runs well: github.com/Asukate/mkxp-z-vita/issues, then "MV / MZ game report". Say the game's name and version and what happened. A save helps a lot.
+- **When a game stops,** HardRPG shows the error back in the library. Settings, Game error history, then Square exports it as a file to attach.
+
+This shows once. The full notes for this version are in About.)";
 static const char *const releaseNotes[] = {
-    "0.6.2 Alpha - " HARDRPG_RELEASE_UTC,
+    "0.7.0 Alpha - " HARDRPG_RELEASE_UTC,
+    "- MV and MZ games (early alpha)",
+    "- Japanese font text fixed (#41)",
+    "- King Exit 3.0.0j starts (#42)",
+    "- Smoother VX Ace battles",
+    "- Resume screen shows a picture",
+    "- Exit Fate played to the end (#40)",
+    "",
+    "0.6.2 Alpha - 2026-11-30",
     "- The Last Sovereign starts (#39)",
     "- Desecration of Wings starts (#38)",
     "- Exit Fate: all lava glows (#37)",

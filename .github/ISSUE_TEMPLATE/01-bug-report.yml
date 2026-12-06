@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: HardRPG version
-      placeholder: "For example: 0.4.7 Alpha"
+      placeholder: "For example: 0.7.0 Alpha"
     validations:
       required: true
   - type: input
@@ -29,6 +29,9 @@ body:
         - VX
         - VX Ace
         - 2000 / 2003 (EasyRPG)
+        - MV
+        - MZ
+        - Dante 98 / Dante 98 II
         - Not sure
         - Not applicable
   - type: dropdown

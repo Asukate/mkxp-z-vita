@@ -39,12 +39,14 @@ Entries already in use elsewhere are tinted.
 ## In-game keyboard
 
 Tap the keyboard button under the menu button in the left border while
-playing an XP, VX, or VX Ace game. On a full-width game the button sits at
-the top left. The keyboard overlays the game and sends the same key presses
+playing an XP, VX, VX Ace, MV or MZ game. On a full-width game the button sits
+at the top left (or inside the draggable auto-hiding edge dock in fullscreen
+MV/MZ games). The keyboard overlays the game and sends the same key presses
 as the mapped controls. Games that poll Win32 keyboard functions can use it
 without a custom control profile. A game that asks for typed text
-(`Input.text_input = true`) opens it by itself, and it closes again when the
-game stops asking, unless it was opened by hand.
+(`Input.text_input = true`, or name/text prompts in MV and MZ) opens it by
+itself, and it closes again when the game stops asking, unless it was opened by
+hand.
 
 The keys are large enough for one finger. Letters are lower case; Shift
 applies to the next key, and two quick taps on Shift lock capitals. ?123

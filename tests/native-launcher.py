@@ -2391,6 +2391,35 @@ class NativeLauncher(unittest.TestCase):
         release['tag_name']=VERSION_TAG;fixture.write_text(json.dumps([release]))
         self.assertEqual(self.run_binary('--release-fixture',fixture)['releaseLines'],0)
 
+    def test_whats_new_shows_once_after_an_update_and_keeps_a_newer_release_waiting(self):
+        prefs=self.root/'launcher-preferences.json'
+        # A player updating from an older version: the news shows once.
+        prefs.write_text('{"homeView": "list", "welcomeSeen": true}')
+        state=self.run_binary('--offer-news','1')
+        self.assertTrue(state['releaseIsNews'])
+        self.assertEqual(state['releaseTag'],VERSION_TAG)
+        self.assertGreater(state['releaseLines'],0)
+        self.assertEqual(json.loads(prefs.read_text())['newsSeen'],VERSION_TAG)
+        self.assertFalse(self.run_binary('--offer-news','1')['releaseIsNews'])
+        # A newer release found meanwhile shows after the news is closed.
+        prefs.write_text('{"homeView": "list", "welcomeSeen": true}')
+        newer=next_tag(VERSION_TAG)
+        release={'draft':False,'prerelease':True,'tag_name':newer,'name':'Next Alpha','body':'Change',
+            'html_url':'https://github.com/Asukate/mkxp-z-vita/releases/tag/'+newer}
+        fixture=self.storage/'releases.json';fixture.write_text(json.dumps([release]))
+        state=self.run_binary('--offer-news','1','--release-fixture',fixture)
+        self.assertTrue(state['releaseIsNews'])
+        prefs.write_text('{"homeView": "list", "welcomeSeen": true}')
+        state=self.run_binary('--offer-news','1','--release-fixture',fixture,'--actions','cross')
+        self.assertFalse(state['releaseIsNews'])
+        self.assertEqual(state['releaseTag'],newer)
+        self.assertGreater(state['releaseLines'],0)
+        # A first start (the welcome guide) is not an update: no news.
+        prefs.unlink()
+        state=self.run_binary('--welcome','auto','--actions','start','--offer-news','1')
+        self.assertTrue(state['welcomeSeen'])
+        self.assertEqual(state['newsSeen'],VERSION_TAG)
+
     def test_startup_release_check_setting_persists(self):
         state=self.ui(SETTINGS+',down,down,down,down,down,cross,cross')
         self.assertEqual(state['page'],7)

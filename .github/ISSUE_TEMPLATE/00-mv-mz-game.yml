@@ -1,0 +1,77 @@
+name: MV / MZ game report
+description: Tell us how an RPG Maker MV or MZ game runs on HardRPG (early alpha), even if it runs well.
+title: "[MV/MZ] "
+labels: ["engine: MV/MZ", compatibility report, needs triage]
+assignees: [Asukate]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        MV and MZ support is new and in early alpha, so every report helps, including games that run well. One game per report. Check the [compatibility list](https://github.com/Asukate/mkxp-z-vita/blob/master/docs/COMPATIBILITY.md) and the [open MV/MZ reports](https://github.com/Asukate/mkxp-z-vita/issues?q=is%3Aissue+%5BMV%2FMZ%5D) first; if your game is there, add to that report instead.
+  - type: input
+    id: game
+    attributes:
+      label: Game, version, and where it is from
+      description: The version is often on the title screen or in the store page. Say the language too.
+      placeholder: "For example: Fear & Hunger 1.4.1, English Steam edition"
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine
+      description: The library shows MV or MZ on the game's card.
+      options:
+        - MV
+        - MZ
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: HardRPG version
+      placeholder: "For example: 0.7.0 Alpha"
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: How far does it get?
+      options:
+        - Not listed in the library
+        - Stops or closes before the title screen
+        - Reaches the title screen
+        - Plays, with problems
+        - Plays well in the parts I tried
+    validations:
+      required: true
+  - type: dropdown
+    id: problems
+    attributes:
+      label: Problems you saw
+      multiple: true
+      options:
+        - Error message / game stopped
+        - App closed or Vita error screen
+        - Freezes
+        - Slow (below about 30 fps) or long pauses
+        - Missing or wrong graphics
+        - Text missing or wrong
+        - No sound or wrong sound
+        - Videos do not play
+        - Controls or touch do not work
+        - Saving or loading
+        - None
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened, and where?
+      description: The map, menu or event, what you did right before, and the frame rate if the FPS overlay was on (Performance and speed → Overlay in game). For an error, copy its text or attach the exported report (Settings → Game error history → Square).
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Save file, screenshots or error report
+      description: A save from just before the problem helps the most (in the game's save/ or www/save/ folder). Drag files here; zip them if GitHub refuses them.

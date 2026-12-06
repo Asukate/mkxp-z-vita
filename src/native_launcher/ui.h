@@ -558,6 +558,15 @@ public:
   mutable int releaseLaidOut = 0; // lines the view laid the notes out in
   void offerRelease(const ReleaseNotice &);
   void showRelease();
+  // "What's new": the current release's own notes (releaseNews in
+  // release.h), shown once on the first start after an update. It borrows
+  // the release sheet; a newer release found meanwhile waits behind it.
+  std::string newsSeen;          // last version whose news was shown
+  bool releaseIsNews = false;    // the release sheet shows the news
+  ReleaseNotice heldRelease;     // releaseNotice while the news is up
+  ReleaseNotice waitingRelease;  // a newer release found while the news is up
+  bool offerNews();
+  void closeRelease();
   std::string controlLabel(int row) const;
   // A touch zone's name on the pad page ("Top left").
   std::string zoneName(int row) const;
