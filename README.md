@@ -831,7 +831,7 @@ for quick UI work.
 | Directory | Purpose |
 | --- | --- |
 | `src/`, `binding/`, `shader/`, `assets/` | Engine, Ruby bindings, renderer and built-in resources |
-| `backends/` | EasyRPG Player integration for RPG Maker 2000/2003; OpenDT (Dante 98) and NP2kai (PC-98) runtimes |
+| `backends/` | EasyRPG Player integration for RPG Maker 2000/2003; OpenDT (Dante 98) and NP2kai (PC-98) runtimes; the MV/MZ runtime (`backends/mvmz/`) |
 | `launcher/` | Package defaults, scripts loaded into games, LiveArea assets |
 | `deps/` | Pinned dependencies and their patches |
 | `scripts/`, `ci/` | Build, package, verification and CI |

@@ -1,0 +1,47 @@
+uniform float uMode;
+uniform float2 uP0;
+uniform float2 uP1;
+uniform float uRadius0;
+uniform float uRadius1;
+uniform float uAlpha;
+uniform float uStopCount;
+uniform float uPos0;
+uniform float uPos1;
+uniform float uPos2;
+uniform float uPos3;
+uniform float4 uColor0;
+uniform float4 uColor1;
+uniform float4 uColor2;
+uniform float4 uColor3;
+
+float4 betweenStops(float t, float a, float z, float4 ca, float4 cz) {
+    float span = max(z - a, 0.00001);
+    return lerp(ca, cz, clamp((t - a) / span, 0.0, 1.0));
+}
+
+float4 gradientColor(float t) {
+    t = clamp(t, 0.0, 1.0);
+    if (uStopCount <= 1.0 || t <= uPos0) return uColor0;
+    if (t <= uPos1 || uStopCount <= 2.0) return betweenStops(t, uPos0, uPos1, uColor0, uColor1);
+    if (t <= uPos2 || uStopCount <= 3.0) return betweenStops(t, uPos1, uPos2, uColor1, uColor2);
+    if (t <= uPos3) return betweenStops(t, uPos2, uPos3, uColor2, uColor3);
+    return uColor3;
+}
+
+float4 main(float4 fragCoord : WPOS) : COLOR {
+    float2 p = fragCoord.xy - float2(0.5, 0.5);
+    float t;
+    if (uMode > 1.5) {
+        float denom = max(abs(uRadius1 - uRadius0), 0.00001);
+        t = (length(p - uP0) - uRadius0) / denom;
+    } else if (uMode > 0.5) {
+        float denom = abs(uP1.y - uP0.y) < 0.00001 ? 1.0 : (uP1.y - uP0.y);
+        t = (p.y - uP0.y) / denom;
+    } else {
+        float denom = abs(uP1.x - uP0.x) < 0.00001 ? 1.0 : (uP1.x - uP0.x);
+        t = (p.x - uP0.x) / denom;
+    }
+    float4 c = gradientColor(t);
+    c.a *= uAlpha;
+    return c;
+}

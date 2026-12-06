@@ -1,0 +1,9 @@
+uniform float4 uColor;
+uniform float uRgbPremultiply;
+
+float4 main() : COLOR {
+    float4 c = uColor;
+    if (uRgbPremultiply > 0.5)
+        c.rgb *= c.a;
+    return c;
+}

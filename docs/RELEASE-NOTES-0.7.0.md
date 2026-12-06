@@ -31,6 +31,8 @@ tell us how it runs. Every report helps get more games working, fast.
   not work. When a game stops, HardRPG shows the error back in the
   library. Settings, Game error history, then Square exports it as a
   file to attach to your report.
+- **Open source:** the runtime is built on V8, and its source is in this
+  repository under `backends/mvmz/`, like the other engines.
 
 <!-- picture: GitHub only --><p><img src="https://raw.githubusercontent.com/Asukate/mkxp-z-vita/v0.7.0-alpha/docs/images/070-mvmz-covers.png" width="100%" alt="Fear & Hunger, Termina, The Coffin of Andy and Leyley, Look Outside, Saihate Station, Trench Face and Felvidek"></p>
 
@@ -59,6 +61,9 @@ tell us how it runs. Every report helps get more games working, fast.
   without waiting for the library to be checked again.
 - **WOLF RPG game folders** no longer show up as folders of games.
 - **Faster in-game keyboard** drawing.
+- **New welcome guide** for first-time players: which engines are
+  supported, the in-game buttons, crash rescue and save backups, and the
+  MV/MZ alpha.
 
 ## Compatibility
 

@@ -1,0 +1,9 @@
+uniform sampler2D uTex;
+uniform float uEmissiveScale;
+
+float4 main(float4 vColor : COLOR0, float2 vUV : TEXCOORD0) : COLOR {
+    float4 tex = tex2D(uTex, vUV);
+    float4 outColor = tex * vColor;
+    outColor.rgb *= uEmissiveScale;
+    return outColor;
+}

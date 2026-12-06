@@ -1,0 +1,18 @@
+uniform sampler2D uTex;
+uniform float4 uTone;
+uniform float4 uBlend;
+
+float4 main(float2 vUV : TEXCOORD0) : COLOR {
+    float4 c = tex2D(uTex, vUV);
+    if (c.a <= 0.0)
+        return float4(0.0, 0.0, 0.0, 0.0);
+    float3 rgb = c.rgb / c.a;
+    // Grayscale (Rec.601 weights matching canvas2d.cpp 77/256, 150/256, 29/256).
+    float lum = dot(rgb, float3(0.30078125, 0.5859375, 0.11328125));
+    rgb = lerp(rgb, float3(lum, lum, lum), uTone.a);
+    // Additive/subtractive RGB tone, clamped before blendColor.
+    rgb = saturate(rgb + uTone.rgb);
+    // Source-atop blendColor overlay.
+    rgb = saturate(lerp(rgb, uBlend.rgb, uBlend.a));
+    return float4(rgb * c.a, c.a);
+}

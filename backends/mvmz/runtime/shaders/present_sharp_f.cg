@@ -1,0 +1,12 @@
+uniform sampler2D uTex;
+uniform float4 uSize;
+uniform float uScale;
+
+float4 main(float2 vUV : TEXCOORD0) : COLOR {
+    float2 texel = vUV * uSize.xy;
+    float2 base = floor(texel);
+    float2 d = texel - base - 0.5;
+    float r = 0.5 - 0.5 / uScale;
+    float2 f = (d - clamp(d, -r, r)) * uScale + 0.5;
+    return tex2D(uTex, (base + f) * uSize.zw);
+}

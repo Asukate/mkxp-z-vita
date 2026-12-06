@@ -72,6 +72,15 @@ packaging rejects an ELF whose source, profile, or dependencies have changed.
 Build the engine again after source edits. Existing older, unrecorded build
 prefixes are intentionally rejected.
 
+### Other engines
+
+Packaging adds the other engines when you pass their workspaces:
+`--easyrpg-ws` (RPG Maker 2000/2003), `--opendt-ws` and `--np2kai-ws`
+(`scripts/build-opendt-vita.sh`, `scripts/build-np2kai-vita.sh`) and
+`--mvmz-ws` for RPG Maker MV and MZ (`scripts/build-mvmz-vita.sh`). The MV/MZ
+runtime also needs V8 and Effekseer built for the Vita; see
+[backends/mvmz/README.md](../backends/mvmz/README.md).
+
 ## Checks and package contents
 
 `python3 ci/check-source.py` runs fast source syntax and launcher manifest

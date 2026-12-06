@@ -1,0 +1,15 @@
+uniform float4x4 wvp;
+
+struct VS_OUT {
+    float4 position : POSITION;
+    float4 color : COLOR0;
+    float2 uv : TEXCOORD0;
+};
+
+VS_OUT main(float3 aPos : POSITION, float4 aColor : COLOR0, float2 aUV : TEXCOORD0) {
+    VS_OUT o;
+    o.position = mul(wvp, float4(aPos, 1.0));
+    o.color = aColor;
+    o.uv = aUV;
+    return o;
+}

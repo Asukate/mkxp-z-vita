@@ -1,0 +1,302 @@
+diff --git a/include/v8config.h b/include/v8config.h
+index e649d8c..92331bb 100644
+--- a/include/v8config.h
++++ b/include/v8config.h
+@@ -107,6 +107,10 @@ path. Add it with -I<path> to the command line
+ # define V8_OS_POSIX 1
+ # define V8_OS_STRING "cygwin"
+ 
++#elif defined(__vita__)
++# define V8_OS_POSIX 1
++# define V8_OS_VITA 1
++# define V8_OS_STRING "vita"
+ #elif defined(__linux__)
+ # define V8_OS_LINUX 1
+ # define V8_OS_POSIX 1
+diff --git a/src/base/build_config.h b/src/base/build_config.h
+index 9ed4c8f..60aed76 100644
+--- a/src/base/build_config.h
++++ b/src/base/build_config.h
+@@ -28,8 +28,10 @@
+ #endif
+ 
+ // pthread_jit_write_protect is only available on arm64 Mac.
+-#if defined(V8_HOST_ARCH_ARM64) && \
+-    (defined(V8_OS_MACOS) || (defined(V8_OS_IOS) && TARGET_OS_SIMULATOR))
++#if (defined(V8_HOST_ARCH_ARM64) && \
++    (defined(V8_OS_MACOS) || (defined(V8_OS_IOS) && TARGET_OS_SIMULATOR))) || \
++    defined(V8_OS_VITA)
++// The Vita has the same per-thread model: sceKernelOpenVMDomain/CloseVMDomain.
+ #define V8_HAS_PTHREAD_JIT_WRITE_PROTECT 1
+ #else
+ #define V8_HAS_PTHREAD_JIT_WRITE_PROTECT 0
+diff --git a/src/base/platform/platform-posix-time.cc b/src/base/platform/platform-posix-time.cc
+index b3219f0..49f24a7 100644
+--- a/src/base/platform/platform-posix-time.cc
++++ b/src/base/platform/platform-posix-time.cc
+@@ -14,8 +14,12 @@ const char* PosixDefaultTimezoneCache::LocalTimezone(double time) {
+   time_t tv = static_cast<time_t>(std::floor(time / msPerSecond));
+   struct tm tm;
+   struct tm* t = localtime_r(&tv, &tm);
++#if V8_OS_VITA
++  return t ? "UTC" : "";
++#else
+   if (!t || !t->tm_zone) return "";
+   return t->tm_zone;
++#endif
+ }
+ 
+ double PosixDefaultTimezoneCache::LocalTimeOffset(double time_ms, bool is_utc) {
+@@ -25,9 +29,13 @@ double PosixDefaultTimezoneCache::LocalTimeOffset(double time_ms, bool is_utc) {
+   struct tm tm;
+   struct tm* t = localtime_r(&tv, &tm);
+   DCHECK_NOT_NULL(t);
++#if V8_OS_VITA
++  return 0;
++#else
+   // tm_gmtoff includes any daylight savings offset, so subtract it.
+   return static_cast<double>(t->tm_gmtoff * msPerSecond -
+                              (t->tm_isdst > 0 ? 3600 * msPerSecond : 0));
++#endif
+ }
+ 
+ }  // namespace base
+diff --git a/src/base/platform/platform-posix.cc b/src/base/platform/platform-posix.cc
+index 529a073..5b315bc 100644
+--- a/src/base/platform/platform-posix.cc
++++ b/src/base/platform/platform-posix.cc
+@@ -17,7 +17,9 @@
+ #include <fcntl.h>
+ #include <sched.h>  // for sched_yield
+ #include <stdio.h>
++#if !V8_OS_VITA
+ #include <sys/mman.h>
++#endif
+ #include <sys/stat.h>
+ #include <sys/time.h>
+ #include <sys/types.h>
+@@ -64,11 +66,11 @@
+ 
+ #if defined(V8_OS_FUCHSIA)
+ #include <zircon/process.h>
+-#else
++#elif !V8_OS_VITA
+ #include <sys/resource.h>
+ #endif
+ 
+-#if !defined(_AIX) && !defined(V8_OS_FUCHSIA)
++#if !defined(_AIX) && !defined(V8_OS_FUCHSIA) && !V8_OS_VITA
+ #include <sys/syscall.h>
+ #endif
+ 
+@@ -106,7 +108,7 @@ DEFINE_LAZY_LEAKY_OBJECT_GETTER(RandomNumberGenerator,
+                                 GetPlatformRandomNumberGenerator)
+ static LazyMutex rng_mutex = LAZY_MUTEX_INITIALIZER;
+ 
+-#if !V8_OS_FUCHSIA
++#if !V8_OS_FUCHSIA && !V8_OS_VITA
+ #if V8_OS_DARWIN
+ // kMmapFd is used to pass vm_alloc flags to tag the region with the user
+ // defined tag 255 This helps identify V8-allocated regions in memory analysis
+@@ -185,6 +187,7 @@ void* Allocate(void* hint, size_t size, OS::MemoryPermission access,
+ 
+ }  // namespace
+ 
++#if !V8_OS_VITA
+ // TODO(v8:10026): Add the right permission flag to make executable pages
+ // guarded.
+ int GetProtectionFromMemoryPermission(OS::MemoryPermission access) {
+@@ -203,6 +206,7 @@ int GetProtectionFromMemoryPermission(OS::MemoryPermission access) {
+   }
+   UNREACHABLE();
+ }
++#endif  // !V8_OS_VITA
+ 
+ #if V8_OS_LINUX || V8_OS_FREEBSD
+ #ifdef __arm__
+@@ -283,6 +287,8 @@ int OS::ActivationFrameAlignment() {
+ size_t OS::AllocatePageSize() {
+ #if defined(V8_TARGET_OS_MACOS) && V8_HOST_ARCH_ARM64
+   return kAppleArmPageSize;
++#elif V8_OS_VITA
++  return 4096;
+ #else
+   static size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+   return page_size;
+@@ -401,7 +407,7 @@ void* OS::GetRandomMmapAddr() {
+ }
+ 
+ // TODO(bbudge) Move Cygwin and Fuchsia stuff into platform-specific files.
+-#if !V8_OS_CYGWIN && !V8_OS_FUCHSIA
++#if !V8_OS_CYGWIN && !V8_OS_FUCHSIA && !V8_OS_VITA
+ // static
+ void* OS::Allocate(void* hint, size_t size, size_t alignment,
+                    MemoryPermission access) {
+@@ -735,6 +741,7 @@ void OS::DebugBreak() {
+ }
+ 
+ 
++#if !V8_OS_VITA
+ class PosixMemoryMappedFile final : public OS::MemoryMappedFile {
+  public:
+   PosixMemoryMappedFile(FILE* file, void* memory, size_t size)
+@@ -806,6 +813,8 @@ PosixMemoryMappedFile::~PosixMemoryMappedFile() {
+ }
+ 
+ 
++#endif  // !V8_OS_VITA
++
+ int OS::GetCurrentProcessId() {
+   return static_cast<int>(getpid());
+ }
+@@ -824,6 +833,9 @@ int OS::GetCurrentThreadId() {
+   return static_cast<int>(zx_thread_self());
+ #elif V8_OS_SOLARIS
+   return static_cast<int>(pthread_self());
++#elif V8_OS_VITA
++  extern int v8_vita_thread_id();
++  return v8_vita_thread_id();
+ #else
+   return static_cast<int>(reinterpret_cast<intptr_t>(pthread_self()));
+ #endif
+@@ -841,7 +853,7 @@ void OS::ExitProcess(int exit_code) {
+ // POSIX date/time support.
+ //
+ 
+-#if !defined(V8_OS_FUCHSIA)
++#if !defined(V8_OS_FUCHSIA) && !V8_OS_VITA
+ int OS::GetUserTime(uint32_t* secs, uint32_t* usecs) {
+   struct rusage usage;
+ 
+@@ -853,7 +865,7 @@ int OS::GetUserTime(uint32_t* secs, uint32_t* usecs) {
+ #endif
+ 
+ int OS::GetPeakMemoryUsageKb() {
+-#if defined(V8_OS_FUCHSIA)
++#if defined(V8_OS_FUCHSIA) || V8_OS_VITA
+   // Fuchsia does not implement getrusage()
+   return -1;
+ #else
+@@ -1017,7 +1029,7 @@ void OS::StrNCpy(char* dest, int length, const char* src, size_t n) {
+ // POSIX Address space reservation support.
+ //
+ 
+-#if !V8_OS_CYGWIN && !V8_OS_FUCHSIA
++#if !V8_OS_CYGWIN && !V8_OS_FUCHSIA && !V8_OS_VITA
+ 
+ Optional<AddressSpaceReservation> AddressSpaceReservation::CreateSubReservation(
+     void* address, size_t size, OS::MemoryPermission max_permission) {
+@@ -1151,6 +1163,7 @@ static void SetThreadName(const char* name) {
+ 
+ static void* ThreadEntry(void* arg) {
+   Thread* thread = reinterpret_cast<Thread*>(arg);
++
+   // We take the lock here to make sure that pthread_create finished first since
+   // we don't know which thread will run first (the original thread or the new
+   // one).
+@@ -1210,6 +1223,9 @@ bool Thread::Start() {
+ #elif V8_OS_AIX
+     // Default on AIX is 96kB -- bump up to 2MB
+     stack_size = 2 * 1024 * 1024;
++#elif V8_OS_VITA
++    // The Vita's default thread stack is tiny; the compilers need ~1MB.
++    stack_size = 2 * 1024 * 1024;
+ #endif
+   }
+   if (stack_size > 0) {
+@@ -1230,7 +1246,7 @@ bool Thread::Start() {
+ void Thread::Join() { pthread_join(data_->thread_, nullptr); }
+ 
+ static Thread::LocalStorageKey PthreadKeyToLocalKey(pthread_key_t pthread_key) {
+-#if V8_OS_CYGWIN
++#if V8_OS_CYGWIN || V8_OS_VITA
+   // We need to cast pthread_key_t to Thread::LocalStorageKey in two steps
+   // because pthread_key_t is a pointer type on Cygwin. This will probably not
+   // work on 64-bit platforms, but Cygwin doesn't support 64-bit anyway.
+@@ -1244,7 +1260,7 @@ static Thread::LocalStorageKey PthreadKeyToLocalKey(pthread_key_t pthread_key) {
+ 
+ 
+ static pthread_key_t LocalKeyToPthreadKey(Thread::LocalStorageKey local_key) {
+-#if V8_OS_CYGWIN
++#if V8_OS_CYGWIN || V8_OS_VITA
+   static_assert(sizeof(Thread::LocalStorageKey) == sizeof(pthread_key_t));
+   intptr_t ptr_key = static_cast<intptr_t>(local_key);
+   return reinterpret_cast<pthread_key_t>(ptr_key);
+@@ -1304,7 +1320,7 @@ void Thread::SetThreadLocal(LocalStorageKey key, void* value) {
+ // keep this version in POSIX as most Linux-compatible derivatives will
+ // support it. MacOS and FreeBSD are different here.
+ #if !defined(V8_OS_FREEBSD) && !defined(V8_OS_DARWIN) && !defined(_AIX) && \
+-    !defined(V8_OS_SOLARIS)
++    !defined(V8_OS_SOLARIS) && !V8_OS_VITA
+ 
+ namespace {
+ #if DEBUG
+diff --git a/src/codegen/arm/cpu-arm.cc b/src/codegen/arm/cpu-arm.cc
+index 6fc1dd9..68779cc 100644
+--- a/src/codegen/arm/cpu-arm.cc
++++ b/src/codegen/arm/cpu-arm.cc
+@@ -13,9 +13,14 @@
+ #elif V8_OS_STARBOARD
+ #define __ARM_NR_cacheflush 0x0f0002
+ #else
++#if defined(__vita__)
++#include <stddef.h>
++extern "C" void v8_vita_flush_code(void* start, size_t size);
++#else
+ #include <sys/syscall.h>  // for cache flushing.
+ #endif
+ #endif
++#endif
+ 
+ #if V8_TARGET_ARCH_ARM
+ 
+@@ -28,7 +33,9 @@ namespace internal {
+ // see https://crbug.com/952759 and https://bugs.llvm.org/show_bug.cgi?id=41575.
+ V8_NOINLINE void CpuFeatures::FlushICache(void* start, size_t size) {
+ #if !defined(USE_SIMULATOR)
+-#if V8_OS_QNX
++#if V8_OS_VITA
++  v8_vita_flush_code(start, size);
++#elif V8_OS_QNX
+   msync(start, size, MS_SYNC | MS_INVALIDATE_ICACHE);
+ #elif V8_OS_FREEBSD
+   struct arm_sync_icache_args args = {
+diff --git a/src/libsampler/sampler.cc b/src/libsampler/sampler.cc
+index 0164cbb..4810619 100644
+--- a/src/libsampler/sampler.cc
++++ b/src/libsampler/sampler.cc
+@@ -312,6 +312,10 @@ class Sampler::PlatformData {
+   zx_handle_t profiled_thread_ = ZX_HANDLE_INVALID;
+ };
+ 
++#elif V8_OS_VITA
++
++class Sampler::PlatformData {};
++
+ #endif  // USE_SIGNALS
+ 
+ #if defined(USE_SIGNALS)
+@@ -671,6 +675,10 @@ void Sampler::DoSample() {
+ #undef ZX_THREAD_STATE_GENERAL_REGS
+ #endif
+ 
++#elif V8_OS_VITA
++
++void Sampler::DoSample() {}
++
+ #endif  // USE_SIGNALS
+ 
+ }  // namespace sampler
+diff --git a/src/libsampler/sampler.h b/src/libsampler/sampler.h
+index 98c0606..3d155d5 100644
+--- a/src/libsampler/sampler.h
++++ b/src/libsampler/sampler.h
+@@ -13,7 +13,7 @@
+ #include "src/base/lazy-instance.h"
+ #include "src/base/macros.h"
+ 
+-#if V8_OS_POSIX && !V8_OS_CYGWIN && !V8_OS_FUCHSIA
++#if (V8_OS_POSIX && !V8_OS_CYGWIN && !V8_OS_FUCHSIA) && !V8_OS_VITA
+ #define USE_SIGNALS
+ #endif
+ 

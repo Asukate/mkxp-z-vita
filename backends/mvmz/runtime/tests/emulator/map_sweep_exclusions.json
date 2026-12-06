@@ -1,0 +1,8 @@
+[
+  {
+    "game_title": "Look Outside",
+    "map": 19,
+    "sha256": "9bc13ff3e235ecd665aa34b6b53931f20e04e881d009ecdb3fdd8e439566257b",
+    "reason": "Orphaned room with no incoming gameplay transfer and an obsolete !Chest sprite reference."
+  }
+]

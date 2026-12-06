@@ -1,0 +1,7 @@
+uniform sampler2D uTex;
+uniform float4 uColor;
+
+float4 main(float2 vUV : TEXCOORD0) : COLOR {
+    float coverage = tex2D(uTex, vUV).a;
+    return float4(uColor.rgb, uColor.a * coverage);
+}

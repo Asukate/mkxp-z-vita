@@ -1,0 +1,74 @@
+diff --git a/Dev/Cpp/Effekseer/Effekseer.SIMD.h b/Dev/Cpp/Effekseer/Effekseer.SIMD.h
+index 50bb71d..97fca92 100644
+--- a/Dev/Cpp/Effekseer/Effekseer.SIMD.h
++++ b/Dev/Cpp/Effekseer/Effekseer.SIMD.h
+@@ -979,8 +979,8 @@ inline Float4 Float4::Floor(const Float4& in)
+ #else
+ 	int32x4_t in_i = vcvtq_s32_f32(in.s);
+ 	float32x4_t result = vcvtq_f32_s32(in_i);
+-	float32x4_t larger = vcgtq_f32(result, in.s);
+-	larger = vcvtq_f32_s32(larger);
++	uint32x4_t larger_u = vcgtq_f32(result, in.s);
++	float32x4_t larger = vcvtq_f32_s32(vreinterpretq_s32_u32(larger_u));
+ 	return vaddq_f32(result, larger);
+ #endif
+ }
+@@ -992,8 +992,8 @@ inline Float4 Float4::Ceil(const Float4& in)
+ #else
+ 	int32x4_t in_i = vcvtq_s32_f32(in.s);
+ 	float32x4_t result = vcvtq_f32_s32(in_i);
+-	float32x4_t smaller = vcltq_f32(result, in.s);
+-	smaller = vcvtq_f32_s32(smaller);
++	uint32x4_t smaller_u = vcltq_f32(result, in.s);
++	float32x4_t smaller = vcvtq_f32_s32(vreinterpretq_s32_u32(smaller_u));
+ 	return vsubq_f32(result, smaller);
+ #endif
+ }
+@@ -2427,7 +2427,7 @@ inline Int4 Int4::Mask()
+ 	static_assert(Z >= 2, "indexZ is must be set 0 or 1.");
+ 	static_assert(W >= 2, "indexW is must be set 0 or 1.");
+ 	const uint32_t in[4] = {0xffffffff * X, 0xffffffff * Y, 0xffffffff * Z, 0xffffffff * W};
+-	return vld1q_u32(in);
++	return vreinterpretq_s32_u32(vld1q_u32(in));
+ }
+ 
+ inline uint32_t Int4::MoveMask(const Int4& in)
+diff --git a/Dev/Cpp/Effekseer/Effekseer/SIMD/Float4_NEON.h b/Dev/Cpp/Effekseer/Effekseer/SIMD/Float4_NEON.h
+index f5a58ed..e0243f4 100644
+--- a/Dev/Cpp/Effekseer/Effekseer/SIMD/Float4_NEON.h
++++ b/Dev/Cpp/Effekseer/Effekseer/SIMD/Float4_NEON.h
+@@ -290,8 +290,8 @@ inline Float4 Float4::Floor(const Float4& in)
+ #else
+ 	int32x4_t in_i = vcvtq_s32_f32(in.s);
+ 	float32x4_t result = vcvtq_f32_s32(in_i);
+-	float32x4_t larger = vcgtq_f32(result, in.s);
+-	larger = vcvtq_f32_s32(larger);
++	uint32x4_t larger_u = vcgtq_f32(result, in.s);
++	float32x4_t larger = vcvtq_f32_s32(vreinterpretq_s32_u32(larger_u));
+ 	return vaddq_f32(result, larger);
+ #endif
+ }
+@@ -303,8 +303,8 @@ inline Float4 Float4::Ceil(const Float4& in)
+ #else
+ 	int32x4_t in_i = vcvtq_s32_f32(in.s);
+ 	float32x4_t result = vcvtq_f32_s32(in_i);
+-	float32x4_t smaller = vcltq_f32(result, in.s);
+-	smaller = vcvtq_f32_s32(smaller);
++	uint32x4_t smaller_u = vcltq_f32(result, in.s);
++	float32x4_t smaller = vcvtq_f32_s32(vreinterpretq_s32_u32(smaller_u));
+ 	return vsubq_f32(result, smaller);
+ #endif
+ }
+diff --git a/Dev/Cpp/Effekseer/Effekseer/SIMD/Int4_NEON.h b/Dev/Cpp/Effekseer/Effekseer/SIMD/Int4_NEON.h
+index a30588e..1cdae7c 100644
+--- a/Dev/Cpp/Effekseer/Effekseer/SIMD/Int4_NEON.h
++++ b/Dev/Cpp/Effekseer/Effekseer/SIMD/Int4_NEON.h
+@@ -289,7 +289,7 @@ inline Int4 Int4::Mask()
+ 	static_assert(Z >= 2, "indexZ is must be set 0 or 1.");
+ 	static_assert(W >= 2, "indexW is must be set 0 or 1.");
+ 	const uint32_t in[4] = {0xffffffff * X, 0xffffffff * Y, 0xffffffff * Z, 0xffffffff * W};
+-	return vld1q_u32(in);
++	return vreinterpretq_s32_u32(vld1q_u32(in));
+ }
+ 
+ inline uint32_t Int4::MoveMask(const Int4& in)

@@ -1,0 +1,14 @@
+uniform sampler2D uTex;
+uniform float uAlpha;
+uniform float uRgbPremultiply;
+
+float4 main(float2 vUV : TEXCOORD0) : COLOR {
+    float4 c = tex2D(uTex, vUV);
+    // Canvas textures store premultiplied RGB. The blend functions expect
+    // straight source RGB and apply source alpha themselves.
+    c.rgb = c.a > 0.0 ? c.rgb / c.a : float3(0.0, 0.0, 0.0);
+    c.a *= uAlpha;
+    if (uRgbPremultiply > 0.5)
+        c.rgb *= c.a;
+    return c;
+}

@@ -1,0 +1,531 @@
+// HardRPG Crash Rescue & Quick Save for RPG Maker MV and MZ.
+//
+// Writes background zlib-compressed snapshots via HardRPGRescueNative on map
+// transfers, menu opens, periodic safe idle moments, and before battles;
+// clears them on manual saves and clean quits; flushes on uncaught JS errors
+// or quick exit (L+R+Select / Back to library); and restores when the launcher
+// requests Resume (<key>.resume).
+(function (root) {
+  'use strict';
+  if (root.__hrpgRescueInstalled) return;
+  if (typeof root.HardRPGRescueNative === 'undefined') return;
+  root.__hrpgRescueInstalled = true;
+
+  var N = root.HardRPGRescueNative;
+  var GAP_MIN = 10;
+  var GAP_TRANSFER_MIN = 3;
+  var GAP_PERIODIC_SEC = 30;
+  var GAP_MAX = 120;
+  var lastWriteMs = 0;
+  var lastPeriodicCheckMs = 0;
+  var lastCostMs = 0;
+  var lastMapId = 0;
+  var mapNeedInitialSnap = false;
+  var resuming = false;
+  var reportedError = false;
+  var gameplayHooksInstalled = false;
+  var wantResume = !!N.hasResumeRequest();
+
+  function g(name) { return root[name]; }
+  function isMz() { return !!(g('Utils') && g('Utils').RPGMAKER_NAME === 'MZ'); }
+  function nowSec() { return Math.floor(Date.now() / 1000); }
+  function ready() {
+    return !!(g('$gameSystem') && g('$gameParty') && g('$gamePlayer') &&
+              g('$gameMap') && g('DataManager') && g('JsonEx'));
+  }
+
+  function currentScene() {
+    var sm = g('SceneManager');
+    return sm ? sm._scene : null;
+  }
+
+  function isPreTitleMap(mapId) {
+    var th = g('TH');
+    if (th && th.PreTitleEvents) {
+      if (!th.PreTitleEvents.ShownOnce) return true;
+      if (!th.PreTitleEvents.UseAsTitle && mapId && mapId === th.PreTitleEvents.MapID) {
+        var sc = currentScene();
+        var cls = g('Scene_Map');
+        if (!sc || !cls || sc.constructor !== cls) return true;
+      }
+    }
+    return false;
+  }
+
+  function onMapScene() {
+    var sc = currentScene();
+    var cls = g('Scene_Map');
+    // Strict constructor match excludes pre-title subclasses such as
+    // HIME_PreTitleEvents's Scene_PretitleMap (which inherits from Scene_Map).
+    if (!cls || !sc || sc.constructor !== cls) return false;
+    var map = g('$gameMap');
+    var mapId = (map && typeof map.mapId === 'function') ? (map.mapId() | 0) : 0;
+    if (mapId <= 0 || isPreTitleMap(mapId)) return false;
+    return true;
+  }
+
+  function onMenuScene() {
+    var sc = currentScene();
+    if (!sc) return false;
+    var party = g('$gameParty');
+    if (party && typeof party.inBattle === 'function' && party.inBattle()) return false;
+    var map = g('$gameMap');
+    var mapId = (map && typeof map.mapId === 'function') ? (map.mapId() | 0) : 0;
+    if (mapId <= 0 || isPreTitleMap(mapId)) return false;
+    var names = ['Scene_Menu', 'Scene_Item', 'Scene_Skill', 'Scene_Equip', 'Scene_Status', 'Scene_Options'];
+    for (var i = 0; i < names.length; i++) {
+      var c = g(names[i]);
+      if (c && sc instanceof c) return true;
+    }
+    return false;
+  }
+
+  function messageHasPrompt() {
+    var gm = g('$gameMessage');
+    if (!gm) return false;
+    if (typeof gm.isChoice === 'function' && gm.isChoice()) return true;
+    if (typeof gm.isNumberInput === 'function' && gm.isNumberInput()) return true;
+    if (typeof gm.isItemChoice === 'function' && gm.isItemChoice()) return true;
+    return false;
+  }
+
+  function unsafe(allowedCodes) {
+    if (!ready()) return true;
+    var gm = g('$gameMessage');
+    if (gm && typeof gm.isBusy === 'function' && gm.isBusy()) return true;
+    var map = g('$gameMap');
+    var interp = map && map._interpreter;
+    if (interp && typeof interp.isRunning === 'function' && interp.isRunning()) {
+      var cmd = typeof interp.currentCommand === 'function' ? interp.currentCommand() : null;
+      var code = cmd ? cmd.code : 0;
+      var allowTransfer = !!(allowedCodes && allowedCodes.indexOf(201) >= 0);
+      var okTransfer = false;
+      if (allowTransfer) {
+        // performTransfer runs one frame after command201, when _index has
+        // already incremented past 201 and _waitMode is 'transfer' (or list ended).
+        if (interp._waitMode === 'transfer' || code === 0) {
+          okTransfer = true;
+        } else if (interp._list && interp._index > 0) {
+          var prev = interp._list[interp._index - 1];
+          if (prev && prev.code === 201) okTransfer = true;
+        }
+      }
+      if (!okTransfer && (!allowedCodes || allowedCodes.indexOf(code) < 0)) return true;
+    }
+    return false;
+  }
+
+  function mapDisplayName(mapId) {
+    try {
+      var map = g('$gameMap');
+      if (map && typeof map.displayName === 'function') {
+        var dn = map.displayName();
+        if (dn) return String(dn);
+      }
+      var infos = g('$dataMapInfos');
+      if (infos && infos[mapId] && infos[mapId].name) return String(infos[mapId].name);
+    } catch (_) {}
+    return '';
+  }
+
+  function buildMeta(reason, saveLen) {
+    var sys = g('$gameSystem');
+    var party = g('$gameParty');
+    var player = g('$gamePlayer');
+    var map = g('$gameMap');
+    var leader = (party && typeof party.leader === 'function') ? party.leader() : null;
+    var mapId = (map && typeof map.mapId === 'function') ? (map.mapId() | 0) : 0;
+    var playtime = (sys && typeof sys.playtime === 'function') ? (sys.playtime() | 0) : 0;
+    var saveEnabled = (sys && typeof sys.isSaveEnabled === 'function') ? !!sys.isSaveEnabled() : true;
+    return {
+      format: 3,
+      engine: isMz() ? 'mz' : 'mv',
+      reason: String(reason || 'checkpoint'),
+      map_id: mapId,
+      map_name: mapDisplayName(mapId),
+      x: player ? (player.x | 0) : 0,
+      y: player ? (player.y | 0) : 0,
+      leader: leader && typeof leader.name === 'function' ? String(leader.name() || '') : '',
+      level: leader && typeof leader.level === 'number' ? (leader.level | 0) : 0,
+      playtime_s: playtime,
+      save_count: sys ? (sys._saveCount | 0) : 0,
+      save_disabled: !saveEnabled,
+      bytes: saveLen | 0,
+      written_at: nowSec()
+    };
+  }
+
+  // Rewind the deepest active interpreter waiting on 'message' back to its
+  // Show Text (101) command so resuming mid-dialogue replays the current line
+  // cleanly instead of skipping it.
+  function findActiveInterpreter(interp) {
+    while (interp && interp._childInterpreter &&
+           typeof interp._childInterpreter.isRunning === 'function' &&
+           interp._childInterpreter.isRunning()) {
+      interp = interp._childInterpreter;
+    }
+    return interp;
+  }
+
+  function makeSnapshot(reason, isBattleStart, rewindMessage) {
+    var t0 = Date.now();
+    var sys = g('$gameSystem');
+    var dm = g('DataManager');
+    var jsonEx = g('JsonEx');
+    var map = g('$gameMap');
+    var interp = map && map._interpreter;
+    var activeInterp = rewindMessage ? findActiveInterpreter(interp) : interp;
+    var savedCount = sys._saveCount;
+    var savedIndex = activeInterp ? activeInterp._index : 0;
+    var savedWaitMode = activeInterp ? activeInterp._waitMode : '';
+    var savedBgm = sys._bgmOnSave;
+    var savedBgs = sys._bgsOnSave;
+    var adjustedInterp = false;
+    var saveJson = '';
+    try {
+      if (isBattleStart) {
+        if (activeInterp && typeof activeInterp.isRunning === 'function' &&
+            activeInterp.isRunning() && activeInterp._index > 0) {
+          activeInterp._index -= 1;
+          adjustedInterp = true;
+        }
+        var bm = g('BattleManager');
+        if (bm) {
+          if (bm._mapBgm) sys._bgmOnSave = bm._mapBgm;
+          if (bm._mapBgs) sys._bgsOnSave = bm._mapBgs;
+        }
+      } else {
+        if (rewindMessage && activeInterp && activeInterp._list &&
+            activeInterp._waitMode === 'message' && activeInterp._index > 0) {
+          var back = activeInterp._index - 1;
+          while (back > 0 && activeInterp._list[back] && activeInterp._list[back].code === 401) {
+            back -= 1;
+          }
+          if (activeInterp._list[back] && activeInterp._list[back].code === 101) {
+            activeInterp._index = back;
+            activeInterp._waitMode = '';
+            adjustedInterp = true;
+          }
+        }
+        if (typeof sys.onBeforeSave === 'function') {
+          sys.onBeforeSave();
+        }
+      }
+      saveJson = jsonEx.stringify(dm.makeSaveContents());
+    } finally {
+      sys._saveCount = savedCount;
+      if (adjustedInterp && activeInterp) {
+        activeInterp._index = savedIndex;
+        activeInterp._waitMode = savedWaitMode;
+      }
+      if (isBattleStart) {
+        sys._bgmOnSave = savedBgm;
+        sys._bgsOnSave = savedBgs;
+      }
+    }
+    lastCostMs = Math.max(1, Date.now() - t0);
+    var meta = buildMeta(reason, saveJson.length);
+    var metaJson = JSON.stringify(meta);
+    return { saveJson: saveJson, metaJson: metaJson, launcherJson: metaJson, mapId: meta.map_id };
+  }
+
+  function maybeCheckpoint(reason, allowedCodes, isBattleStart, allowMenu) {
+    if (resuming || !N.enabled()) return;
+    if (!(onMapScene() || (allowMenu && onMenuScene()))) return;
+    if (unsafe(allowedCodes)) return;
+    var now = Date.now();
+    var map = g('$gameMap');
+    var mapId = (map && typeof map.mapId === 'function') ? (map.mapId() | 0) : 0;
+    var mapChanged = (reason === 'transfer' && mapId > 0 && mapId !== lastMapId);
+    var gapSec = mapChanged
+      ? GAP_TRANSFER_MIN
+      : (reason === 'periodic'
+          ? Math.max(GAP_PERIODIC_SEC, Math.min(GAP_MAX, Math.floor(lastCostMs / 20)))
+          : Math.max(GAP_MIN, Math.min(GAP_MAX, Math.floor(lastCostMs / 20))));
+    if (lastWriteMs && (now - lastWriteMs) < gapSec * 1000) return;
+    try {
+      var snap = makeSnapshot(reason, isBattleStart, false);
+      if (snap && snap.saveJson) {
+        lastWriteMs = now;
+        lastMapId = snap.mapId || mapId;
+        N.flush(snap.saveJson, snap.metaJson, snap.launcherJson);
+      }
+    } catch (e) {
+      if (root.console) console.log('[rescue] checkpoint skipped (' + reason + '): ' + e);
+    }
+  }
+
+  function quickExit() {
+    if (!N.enabled()) return false;
+    try {
+      // 1. Clean map or in-game menu state: exact live snapshot.
+      if ((onMapScene() || onMenuScene()) && !unsafe([])) {
+        var snap = makeSnapshot('quick-exit', false, false);
+        if (snap && snap.saveJson) {
+          lastMapId = snap.mapId || lastMapId;
+          if (root.console) console.log('[rescue] quickExit live map=' + snap.mapId + ' bytes=' + snap.saveJson.length);
+          return !!N.flushSync(snap.saveJson, snap.metaJson, snap.launcherJson, true, '');
+        }
+      }
+      // 2. Mid-cutscene / mid-dialogue on strict Scene_Map (not inside a choice/input prompt):
+      //    capture the current map + interpreter state so long intros (e.g. Termina) never lose progress.
+      if (onMapScene() && ready() && !messageHasPrompt()) {
+        var evSnap = makeSnapshot('quick-exit-event', false, true);
+        if (evSnap && evSnap.saveJson) {
+          lastMapId = evSnap.mapId || lastMapId;
+          if (root.console) console.log('[rescue] quickExit event map=' + evSnap.mapId + ' bytes=' + evSnap.saveJson.length);
+          return !!N.flushSync(evSnap.saveJson, evSnap.metaJson, evSnap.launcherJson, true, '');
+        }
+      }
+      // 3. Battle, choice prompt, or title: commit latest safe checkpoint if any.
+      return !!N.flushSync('', '', '', true, '');
+    } catch (e) {
+      if (root.console) console.log('[rescue] quickExit error: ' + e);
+      try { return !!N.flushSync('', '', '', true, ''); } catch (_) {}
+    }
+    return false;
+  }
+
+  function reportError(err) {
+    if (reportedError) return;
+    reportedError = true;
+    var msg = '';
+    try {
+      if (err && typeof err === 'object') {
+        msg = (err.name ? err.name + ': ' : '') + (err.message || String(err));
+        if (err.stack) msg += '\n' + String(err.stack).slice(0, 600);
+      } else {
+        msg = String(err || 'Unknown JavaScript error');
+      }
+    } catch (_) {
+      msg = 'JavaScript error';
+    }
+    try {
+      N.flushSync('', '', '', false, msg);
+    } catch (_) {}
+  }
+
+  function performResume() {
+    resuming = true;
+    try {
+      var payload = N.readRescue();
+      if (!payload || !payload.saveJson || !payload.metaJson) {
+        throw new Error('Empty rescue payload');
+      }
+      var meta = JSON.parse(payload.metaJson);
+      // Reject stale pre-title checkpoints saved by older builds (e.g. HIME_PreTitleEvents Map 72).
+      var th = g('TH');
+      if (th && th.PreTitleEvents && !th.PreTitleEvents.UseAsTitle &&
+          meta && meta.map_id && meta.map_id === th.PreTitleEvents.MapID) {
+        throw new Error('Stale pre-title map checkpoint (' + meta.map_id + ')');
+      }
+      if (th && th.PreTitleEvents) th.PreTitleEvents.ShownOnce = true;
+
+      var dm = g('DataManager');
+      var jsonEx = g('JsonEx');
+      dm.createGameObjects();
+      dm.extractSaveContents(jsonEx.parse(payload.saveJson));
+      if (typeof dm.correctDataErrors === 'function') dm.correctDataErrors();
+      var sys = g('$gameSystem');
+      var player = g('$gamePlayer');
+      var map = g('$gameMap');
+      var ds = g('$dataSystem');
+      var mapId = (map && typeof map.mapId === 'function') ? (map.mapId() | 0) : 0;
+      if (mapId <= 0) {
+        throw new Error('Invalid rescued mapId=' + mapId);
+      }
+      if (sys && typeof meta.save_count === 'number') sys._saveCount = meta.save_count;
+      if (sys && typeof sys.onAfterLoad === 'function') sys.onAfterLoad();
+      if (sys && ds && player && map && sys.versionId() !== ds.versionId) {
+        if (typeof player.reserveTransfer === 'function') {
+          player.reserveTransfer(mapId, player.x, player.y);
+          if (typeof player.requestMapReload === 'function') player.requestMapReload();
+        }
+      }
+      lastMapId = mapId;
+      g('SceneManager').goto(g('Scene_Map'));
+      if (root.console) {
+        console.log('[rescue] resumed map=' + mapId + ' at ' +
+                    (player ? (player.x + ',' + player.y) : '?') +
+                    ' reason=' + (meta.reason || '?'));
+      }
+      resuming = false;
+      return true;
+    } catch (e) {
+      resuming = false;
+      if (root.console) console.log('[rescue] resume failed: ' + (e && e.stack ? e.stack : e));
+      try { N.writeFailed(String(e)); } catch (_) {}
+      try { g('DataManager').createGameObjects(); } catch (_) {}
+      return false;
+    }
+  }
+
+  // Install gameplay hooks AFTER all game plugins have loaded so plugins that
+  // wrap performTransfer/callBattle/saveGame/Scene_Map do not bypass us.
+  function installGameplayHooksOnce() {
+    if (gameplayHooksInstalled) return;
+    gameplayHooksInstalled = true;
+
+    // 1. Map transfer checkpoint.
+    if (typeof root.Game_Player !== 'undefined' && root.Game_Player.prototype &&
+        typeof root.Game_Player.prototype.performTransfer === 'function') {
+      var origTransfer = root.Game_Player.prototype.performTransfer;
+      root.Game_Player.prototype.performTransfer = function () {
+        var wasTransferring = typeof this.isTransferring === 'function' ? this.isTransferring() : true;
+        origTransfer.apply(this, arguments);
+        if (wasTransferring) {
+          mapNeedInitialSnap = true;
+          maybeCheckpoint('transfer', [201], false, false);
+        }
+      };
+    }
+
+    // 2. Scene_Map start + low-overhead periodic safe checkpoint.
+    if (typeof root.Scene_Map !== 'undefined' && root.Scene_Map.prototype) {
+      if (typeof root.Scene_Map.prototype.start === 'function') {
+        var origMapStart = root.Scene_Map.prototype.start;
+        root.Scene_Map.prototype.start = function () {
+          origMapStart.apply(this, arguments);
+          if (onMapScene()) mapNeedInitialSnap = true;
+        };
+      }
+      if (typeof root.Scene_Map.prototype.update === 'function') {
+        var origMapUpdate = root.Scene_Map.prototype.update;
+        root.Scene_Map.prototype.update = function () {
+          origMapUpdate.apply(this, arguments);
+          if (!resuming && N.enabled()) {
+            var now = Date.now();
+            if (mapNeedInitialSnap && now - lastPeriodicCheckMs >= 1000) {
+              lastPeriodicCheckMs = now;
+              if (onMapScene() && !unsafe([])) {
+                var p = g('$gamePlayer');
+                if (!p || !p.isTransferring || !p.isTransferring()) {
+                  mapNeedInitialSnap = false;
+                  maybeCheckpoint('map-ready', [], false, false);
+                }
+              }
+            } else if (now - lastPeriodicCheckMs >= 5000) {
+              lastPeriodicCheckMs = now;
+              maybeCheckpoint('periodic', [], false, false);
+            }
+          }
+        };
+      }
+      // 3. Battle start checkpoint.
+      if (typeof root.Scene_Map.prototype.callBattle === 'function') {
+        var origCallBattle = root.Scene_Map.prototype.callBattle;
+        root.Scene_Map.prototype.callBattle = function () {
+          maybeCheckpoint('battle', [301], true, false);
+          return origCallBattle.apply(this, arguments);
+        };
+      }
+    }
+
+    // 4. Menu open checkpoint (clean map state, even in games without manual save).
+    if (typeof root.Scene_Menu !== 'undefined' && root.Scene_Menu.prototype &&
+        typeof root.Scene_Menu.prototype.start === 'function') {
+      var origMenuStart = root.Scene_Menu.prototype.start;
+      root.Scene_Menu.prototype.start = function () {
+        origMenuStart.apply(this, arguments);
+        maybeCheckpoint('menu', [], false, true);
+      };
+    }
+
+    // 5. Clear rescue on manual save.
+    if (typeof root.DataManager !== 'undefined') {
+      if (typeof root.DataManager.saveGameWithoutRescue === 'function') {
+        var origSaveMv = root.DataManager.saveGameWithoutRescue;
+        root.DataManager.saveGameWithoutRescue = function () {
+          var ok = origSaveMv.apply(this, arguments);
+          if (ok) {
+            lastWriteMs = Date.now();
+            try { N.clear(); } catch (_) {}
+          }
+          return ok;
+        };
+      } else if (typeof root.DataManager.saveGame === 'function') {
+        var origSaveMz = root.DataManager.saveGame;
+        root.DataManager.saveGame = function () {
+          var res = origSaveMz.apply(this, arguments);
+          if (res && typeof res.then === 'function') {
+            return res.then(function (v) {
+              lastWriteMs = Date.now();
+              try { N.clear(); } catch (_) {}
+              return v;
+            });
+          }
+          return res;
+        };
+      }
+    }
+
+    // 6. Error & clean exit hooks.
+    if (typeof root.SceneManager !== 'undefined') {
+      if (typeof root.SceneManager.catchException === 'function') {
+        var origCatch = root.SceneManager.catchException;
+        root.SceneManager.catchException = function (e) {
+          reportError(e);
+          return origCatch.apply(this, arguments);
+        };
+      }
+      if (typeof root.SceneManager.exit === 'function') {
+        var origExit = root.SceneManager.exit;
+        root.SceneManager.exit = function () {
+          try { N.clear(); } catch (_) {}
+          return origExit.apply(this, arguments);
+        };
+      }
+    }
+  }
+
+  // ---- Boot hook (runs after PluginManager.setup in both MV and MZ) ---------
+  if (typeof root.Scene_Boot !== 'undefined' && root.Scene_Boot.prototype) {
+    if (isMz() && typeof root.Scene_Boot.prototype.startNormalGame === 'function') {
+      var origStartNormal = root.Scene_Boot.prototype.startNormalGame;
+      root.Scene_Boot.prototype.startNormalGame = function () {
+        installGameplayHooksOnce();
+        if (wantResume) {
+          wantResume = false;
+          if (typeof this.checkPlayerLocation === 'function') this.checkPlayerLocation();
+          if (performResume()) {
+            if (typeof this.updateDocumentTitle === 'function') this.updateDocumentTitle();
+            return;
+          }
+        }
+        return origStartNormal.apply(this, arguments);
+      };
+    } else if (typeof root.Scene_Boot.prototype.start === 'function') {
+      var origBootStart = root.Scene_Boot.prototype.start;
+      root.Scene_Boot.prototype.start = function () {
+        installGameplayHooksOnce();
+        if (wantResume) {
+          wantResume = false;
+          // Ensure MV fast-logic / tilemap hooks still install on Quick Resume.
+          if (typeof root.__hrpgApplyLogicFast === 'function') {
+            try { root.__hrpgApplyLogicFast(); } catch (e) {
+              if (root.console) console.log('[rescue] applyLogicFast warning: ' + e);
+            }
+          }
+          if (typeof root.Scene_Base !== 'undefined') {
+            root.Scene_Base.prototype.start.call(this);
+          }
+          if (typeof root.SoundManager !== 'undefined' && root.SoundManager.preloadImportantSounds) {
+            root.SoundManager.preloadImportantSounds();
+          }
+          if (performResume()) {
+            if (typeof this.updateDocumentTitle === 'function') this.updateDocumentTitle();
+            return;
+          }
+        }
+        return origBootStart.apply(this, arguments);
+      };
+    }
+  } else {
+    installGameplayHooksOnce();
+  }
+
+  root.HardRPGRescue = {
+    quickExit: quickExit,
+    report: reportError
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
