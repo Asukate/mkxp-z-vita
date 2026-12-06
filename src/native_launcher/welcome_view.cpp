@@ -23,10 +23,11 @@ struct TreeRow {
   bool zip;
   const char *name, *note; // note: English, shown translated, or null
 };
-const TreeRow gameRows[] = {{false, "Ib", nullptr},
-                            {false, "OFF", nullptr},
-                            {false, "Yume Nikki", nullptr},
-                            {false, "The Witch's House", nullptr}};
+// One game per kind of engine, named: many players know the game, not the engine.
+const TreeRow gameRows[] = {{false, "To the Moon", "RPG Maker XP"},
+                            {false, "Ib", "RPG Maker 2000"},
+                            {false, "Fear & Hunger", "RPG Maker MV"},
+                            {false, "Look Outside", "RPG Maker MZ"}};
 const TreeRow rtpRows[] = {{false, "Standard", "RPG Maker XP"},
                            {false, "RPGVX", "RPG Maker VX"},
                            {true, "RPGVXAce.zip", "RPG Maker VX Ace"},
@@ -99,7 +100,9 @@ const Image &View::welcomeSlide(const UI &u, int slide) {
     break;
   case Welcome::Games:
     heading("Your games", "Where your games go");
-    paragraph(tr("Copy each game into this folder, as a folder:"), 18, soft, 6);
+    paragraph(tr("Copy each game into this folder as it came, as a folder. Games for every engine go here, with nothing to "
+                 "convert:"),
+              18, soft, 6);
     tree(u.model.paths.at("games") + "/", treeRows(slide));
     reminder(tr("A game that came as a ZIP has to be unzipped first, on your PC or on the Vita with VitaShell. Folders start "
                 "right away."));
@@ -108,8 +111,9 @@ const Image &View::welcomeSlide(const UI &u, int slide) {
               15, muted);
     break;
   case Welcome::Rtp:
-    heading("The RTP", "Many games need the RTP");
-    paragraph(tr("The RTP is RPG Maker's shared graphics and music. A game that does not include it will not start without it."),
+    heading("The RTP", "Some games need the RTP");
+    paragraph(tr("RPG Maker's shared graphics and music. Some XP, VX, VX Ace, 2000 and 2003 games need it to start; MV and MZ "
+                 "games never do."),
               18, soft, 6);
     tree(u.model.paths.at("rtp") + "/", treeRows(slide));
     reminder(tr("Use these names: HardRPG looks for them. XP, VX and VXAce work too, and so does a folder inside them. An RTP kept "
@@ -134,18 +138,36 @@ const Image &View::welcomeSlide(const UI &u, int slide) {
               15, muted);
     break;
   }
-  case Welcome::Defaults: {
-    heading("Good to know", "A few defaults");
+  case Welcome::Playing:
+  case Welcome::Safety: {
     struct Item {
       const char *icon, *name, *text;
-    } items[] = {
-        {"view-grid-31", "Screen", "Games keep their shape and fill the screen as far as they can, with the Sharp filter. Change it in "
-                                   "Settings, Game display."},
-        {"btn-triangle-26", "Each game", "Press <triangle> Triangle on a game for favourites, game info and its own settings and controls."},
-        {"sort-time-24", "Fast forward", "Press <l>+<r> while playing to run up to twice as fast."},
-        {"view-carousel-31", "Back to HardRPG", "Hold <l>+<r>+<select> in a game to come back here. Progress you have not saved is lost."},
     };
-    for (auto &item : items) {
+    const Item playing[] = {
+        {"gear-35", "In-game menu", "Hold <l>+<r>+<start>, or tap the menu icon in the screen's border, for controls, display, speed "
+                                    "and cheats while the game waits."},
+        {"sort-time-24", "Fast forward", "Press <l>+<r> while playing to run up to twice as fast."},
+        {"view-carousel-31", "Back to HardRPG", "Hold <l>+<r>+<select> to come back here. With crash rescue on, the game can resume "
+                                                "from that moment next time."},
+        {"btn-triangle-26", "Each game", "Press <triangle> Triangle on a game for favourites, game info and its own settings. Any "
+                                         "button can be any keyboard key."},
+    };
+    const Item safety[] = {
+        {"sort-recent-24", "Crash rescue", "If a game stops, start it again: it offers to resume from the last map change or battle. "
+                                           "Your own saves are not touched."},
+        {"memcard-26", "Save backups", "Each save a game replaces is kept, 5 versions per save. Put one back from the game's Saves "
+                                       "page."},
+        {"star-24", "Safe saves", "A save cut off by a crash or a flat battery keeps the old save instead of a broken one."},
+        {"info-35", "Error reports", "An error a game shows stays in Settings, Game error history, ready to export with a report."},
+    };
+    if (slide == Welcome::Playing)
+      heading("While playing", "In a game");
+    else
+      heading("Your progress", "If something goes wrong");
+    auto list = slide == Welcome::Playing ? playing : safety;
+    const int count = 4;
+    for (int k = 0; k < count; ++k) {
+      auto &item = list[k];
       const Image &img = icon(item.icon);
       blitScaled(img, textX, y + 2, 24, 24);
       label(textX + 40, y, tr(item.name), 18, white, 255, true);
@@ -158,7 +180,23 @@ const Image &View::welcomeSlide(const UI &u, int slide) {
     }
     break;
   }
-  default:
+  case Welcome::MvMz: {
+    heading("MV and MZ", "MV and MZ games, in early alpha");
+    // The covers of the games tested for this release, as on What's new.
+    const Image &banner = icon("news-banner");
+    if (!banner.empty()) {
+      int h = 132, w = banner.width * h / banner.height;
+      blitScaled(banner, textX, y, std::min(w, textW), h);
+      y += h + 14;
+    }
+    paragraph(tr("Games like Fear & Hunger, Termina, The Coffin of Andy and Leyley and Look Outside play from the same library. "
+                 "Some still run slowly or stop: every report helps decide which games get fixed first."));
+    paragraph(tr("Report a game at github.com/Asukate/mkxp-z-vita/issues, with the error from Settings, Game error history. "
+                 "This guide stays in Settings, Welcome guide."),
+              15, muted);
+    break;
+  }
+  default: // Welcome::Artwork
     heading("Game info", "Covers and game details");
     paragraph(tr("HardRPG downloads covers, backgrounds, logos and details such as the year and developer by itself while it is "
                  "open and online, one game at a time. Press <triangle> Triangle on a game and choose Change artwork and info to look "

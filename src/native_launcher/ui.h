@@ -114,7 +114,7 @@ inline const char *buttonIcon(int index) {
 // RTP, the library view, a few defaults, game info. Cross moves on, Circle
 // goes back.
 struct Welcome {
-  enum Slide { Language, Games, Rtp, View, Defaults, Artwork, SlideCount };
+  enum Slide { Language, Games, Rtp, View, Playing, Safety, Artwork, MvMz, SlideCount };
   bool active = false;
   int slide = 0, from = -1; // from: the slide sliding out, or -1
   int direction = 1;        // 1 forward, -1 back

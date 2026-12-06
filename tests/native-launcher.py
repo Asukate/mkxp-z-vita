@@ -894,7 +894,7 @@ class NativeLauncher(unittest.TestCase):
         self.assertEqual((state['language'], state['welcomeSlide']), ('es', 0))
         self.assertEqual(json.loads(prefs.read_text())['language'], 'es')
         # Cross on the last slide ends it: home, and it is remembered.
-        state = guide('cross,'*6)
+        state = guide('cross,'*8)
         self.assertFalse(state['welcomeActive'])
         self.assertTrue(state['homeActive'])
         self.assertTrue(state['welcomeSeen'])
@@ -916,7 +916,7 @@ class NativeLauncher(unittest.TestCase):
         # Its slides draw in every language.
         prefs.unlink()
         for lang in ['en', 'es', 'pt-BR', 'ja', 'zh-Hans']:
-            for slide in range(6):
+            for slide in range(8):
                 shot = self.storage/f'welcome-{lang}-{slide}.png'
                 self.run_binary('--welcome', 'auto', '--language', lang, '--actions', ','.join(['cross']*slide), '--snapshot', shot)
                 self.assertGreater(shot.stat().st_size, 10000)
