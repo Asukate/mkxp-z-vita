@@ -349,11 +349,30 @@ module HardRPGNative
     "Game_Actors#[]:2370844431:2066031969:102" => "",
     "Game_BattlerBase#hidden?:559960794:1112802993:19" => "",
     "Game_BattlerBase#states:3730567365:4013626153:51" => "",
+    "Game_BattlerBase#exist?:3517916752:1115883154:19" => "",
+    "Game_Party#max_battle_members:4169597991:3208383417:31" => "",
+    "Game_Party#all_members:723563723:1421022472:56" => "",
+    "Game_Party#battle_members:3265209556:1323311116:84" => "",
+    "Game_Player#actor:3159320782:510660252:39" => "",
     # LonaRPG map frame, second batch; Khas lights as LonaRPG has them
     "Spriteset_Map#update_characters:1159886681:260081861:366" => "lona",
     "Game_Map#update_events:236913331:3235230549:483" => "lona",
     "Game_Event#screen_z:2745887781:3563094888:364" => "lona",
     "Game_Event#screen_z_PlusRate:3362000636:3282899106:49" => "lona",
+    "Game_Event#update_delete_frame:2219265079:3871361071:213" => "lona",
+    "Game_Event#update_npc_dodge_and_aggro:3698545708:3621001067:61" => "lona",
+    "Game_Event#update_npc_sensor:3896154565:395925471:238" => "lona",
+    "Game_Event#sensor_stop_count_threshold:1671138387:1290222275:158" => "lona",
+    "Game_Event#update_dodge:3441272298:2904633787:140" => "lona",
+    "Game_NonPlayerCharacter#is_fatigue?:3442072102:1165233668:42" => "lona",
+    "Game_NonPlayerCharacter#update_frame:433579855:2407747635:226" => "lona",
+    "Game_NonPlayerCharacter#update_state_frames:2498675415:741779063:452" => "lona",
+    "Battle_System#update_stun:2291614579:3868993131:103" => "lona",
+    "CHS#char_block_height=:349120013:3616215723:50" => "lona",
+    "CHS#char_block_width=:1927076383:3017544185:48" => "lona",
+    "Game_Event#normal_move_type?:1802404578:2235256278:213" => "lona",
+    "Game_Event#update_anime_pattern:912360978:3876465082:126" => "lona",
+    "Game_CharacterBase#update_move:3618876414:2010546358:366" => "lona",
     "Story_Stats#[]:346527132:2100431087:27" => "lona",
     "ActorStat#get_stat:116263479:3512279998:98" => "lona",
     "Light_Source#refresh_xyh:3904606144:1521111048:225" => "khas",
@@ -657,17 +676,19 @@ module HardRPGNative
 
   CLASSES = %w[Game_CharacterBase Game_Character Game_Event Game_Player Game_Map Game_Variables Game_Switches Game_Vehicle Game_Date
                Sprite_Base Sprite_Character Spriteset_Map Sprite StarAuraEffect Add_Light_Sprite Add_Game_Event_Light
-               Input.self Switch.self Game_Interpreter Sex Game_Actors Game_BattlerBase Story_Stats ActorStat
-               Light_Source].freeze
+               Input.self Switch.self Game_Interpreter Sex Game_Actors Game_BattlerBase Game_Party Story_Stats ActorStat
+               Light_Source Game_NonPlayerCharacter Battle_System CHS].freeze
   ATTRS = { 'Game_CharacterBase' => %i[tile_id character_name character_index pattern direction opacity blend_type
                                        bush_depth transparent animation_id balloon_id current_floor pose_sufix
-                                       idle_stance battler zoom_x zoom_y mirror angle animation],
-            'Game_Map' => %i[display_x display_y],
+                                       idle_stance battler zoom_x zoom_y mirror angle animation forced_x forced_y tone],
+            'Game_Map' => %i[display_x display_y isOverMap],
             'Game_Vehicle' => %i[altitude],
-            'Game_Event' => %i[can_update],
+            'Game_Event' => %i[can_update backgroundEvent],
             'Game_Character' => %i[star_aura_effect_update],
             'Game_Temp' => %i[multi_viewport_accessor],
-            'Game_System' => %i[anti_lag damage_popup_map] }.freeze
+            'Game_System' => %i[anti_lag damage_popup_map],
+            'CHS' => %i[chs_type chs_need_update],
+            'Game_NonPlayerCharacter' => %i[action_state alert_level sensor_freq target ai_state] }.freeze
   # A section is checked only when it opens one of these.
   NEEDLES = (CLASSES + ATTRS.keys).map { |c| c.sub(/\.self\z/, '') }.uniq.flat_map { |c| ["class #{c}", "module #{c}"] }.freeze
   @swapped = []
@@ -677,7 +698,7 @@ module HardRPGNative
   # next start skips reading its scripts again (BLACK SOULS II: about 2 s of every start on the Vita).
   # Only the methods of CLASSES are kept; what they mean (swapped or kept) is still decided each start.
   module SectionCache
-    VERSION = 9 # change it whenever Norm's output or CLASSES changes
+    VERSION = 13 # change it whenever Norm's output or CLASSES changes
     MAX = 4000  # sections; the ones this start used are kept first
 
     class << self

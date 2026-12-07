@@ -3266,6 +3266,417 @@ module HardRPGLonaInput
   end
 end
 
+# LonaRPG's map HUD redraws all eight hotkey icons (clear, icon, frame, letter text) after every step:
+# handle_on_move sets skill_changed. Each icon slot's pixels depend only on the arguments and the
+# roster / X-icon flags, so a slot whose inputs did not change since it was drawn is left as it is.
+# Only when both draw methods are the game's own lines (whitespace aside).
+module HardRPGLonaHotkeys
+  FILE = '102_01_map_hud.rb'
+  CHECKS = { draw_hotkey_icon_from_string: [21, 1426625574], draw_hotkey_icon_from_skill: [22, 2296795139] }.freeze
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def lines_ok?(klass, name, file, count, crc)
+      um = (klass.instance_method(name) rescue nil)
+      return false unless um && um.owner.equal?(klass) && um.source_location &&
+                          um.source_location[0].to_s.end_with?(file)
+      src = HardRPGLonaEquips.source(um) or return false
+      lines = src.lines[um.source_location[1] - 1, count] or return false
+      Zlib.crc32(lines.map { |l| l.gsub(/\s+/, '') }.join("\n")) == crc
+    end
+
+    def text_ok?(name, (count, crc))
+      lines_ok?(Map_Hud, name, FILE, count, crc)
+    end
+
+    def install
+      return if @status
+      @status = 'off'
+      return unless defined?(Map_Hud) && defined?(HardRPGLonaEquips) && defined?(Zlib)
+      bad = CHECKS.find { |n, c| !text_ok?(n, c) }
+      return @status = "off (#{bad[0]})" if bad
+      CHECKS.each_key do |name|
+        orig = :"__hrpg_hk_#{name}"
+        Map_Hud.send(:alias_method, orig, name)
+        Map_Hud.send(:private, orig)
+        Map_Hud.send(:define_method, name) do |original_bitmap, hotkey_sprite, icon_index, sort_index, sym|
+          bmp = hotkey_sprite.bitmap
+          key = [name, bmp.__id__, original_bitmap.__id__, icon_index, sym,
+                 @roster_need_display ? @player.slot_RosterCurrent : nil, @display_X_icon ? @icon_no_item : nil]
+          memo = (@__hrpg_hk ||= {})
+          slot = [hotkey_sprite.__id__, sort_index]
+          if memo[slot] == key && !bmp.disposed?
+            @display_X_icon = false
+            HardRPGLonaHotkeys.skipped += 1
+            next nil
+          end
+          memo[slot] = key
+          send(orig, original_bitmap, hotkey_sprite, icon_index, sort_index, sym)
+        end
+      end
+      @skipped = 0
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+
+    attr_accessor :skipped
+  end
+end
+
+# LonaRPG's save and load screens build all 40 slot windows at once; each opens its save file
+# (Marshal header) and draws its text, though four rows show. Off-screen slot windows draw when
+# they first scroll into view (or when modded_data is requested).
+module HardRPGLonaSaveList
+  FILE = '72_Window_SaveFile.rb'
+  CHECKS = { initialize: [9, 158460930], refresh: [20, 92473488] }.freeze
+
+  module Window
+    def refresh
+      return super unless @__hrpg_defer
+      @__hrpg_defer = false
+      @__hrpg_pending = true
+    end
+
+    def hrpg_lazy_draw
+      return unless @__hrpg_pending
+      @__hrpg_pending = false
+      refresh
+    end
+
+    def hrpg_on_screen?
+      vp = viewport
+      return true unless vp && !vp.disposed?
+      top = y - vp.oy
+      top + height > 0 && top < vp.rect.height
+    end
+
+    def update
+      hrpg_lazy_draw if @__hrpg_pending && hrpg_on_screen?
+      super
+    end
+
+    def modded_data
+      hrpg_lazy_draw
+      super
+    end
+  end
+
+  module Scene
+    def start
+      begin
+        HardRPGLonaSaveList.lazy = true
+        super
+      ensure
+        HardRPGLonaSaveList.lazy = false
+      end
+      (@savefile_windows || []).each { |w| w.hrpg_lazy_draw if w.hrpg_on_screen? }
+    end
+  end
+
+  @status = nil
+  @lazy = false
+  class << self
+    attr_reader :status
+    attr_accessor :lazy
+
+    def install
+      return if @status
+      return unless defined?(SceneManager) && (SceneManager.scene rescue nil)
+      @status = 'off'
+      return unless defined?(Window_SaveFile) && defined?(Scene_File) && defined?(HardRPGLonaHotkeys)
+      bad = CHECKS.find { |n, (c, crc)| !HardRPGLonaHotkeys.lines_ok?(Window_SaveFile, n, FILE, c, crc) }
+      return @status = "off (#{bad[0]})" if bad
+      Window_SaveFile.send(:prepend, Window)
+      Scene_File.send(:prepend, Scene)
+      Window_SaveFile.send(:prepend, Module.new do
+        define_method(:initialize) do |height, index|
+          @__hrpg_defer = HardRPGLonaSaveList.lazy && index < (DataManager.saveFileMAX - 2 rescue 0)
+          super(height, index)
+        end
+      end)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+end
+
+# LonaRPG's main menu builds all nine pages at once on open, though only one shows.
+# Build each page lazily on first show or non-trivial method call (clearing lazy while
+# instantiating so Scene_Menu#start's initial switch_page cannot recurse).
+module HardRPGLonaMenuPages
+  FILE = '170_menu_base.rb'
+  PAGES = %w[Menu_MainStats Menu_HealthStats Menu_SexStats Menu_Equips Menu_Items
+             Menu_SkillAndHotkey Menu_Traits Menu_Quests Menu_System].freeze
+  SCENE_CHECKS = { start: [33, 4294939920] }.freeze
+  CONTENTS_CHECKS = { initialize: [4, 2718273823], process_ok: [6, 358237359], update: [3, 3838311895],
+                      refresh: [3, 104292958], switch_page: [6, 43206492], dispose: [3, 1320010461],
+                      turn_off: [3, 1495501585] }.freeze
+
+  class Page
+    def initialize(klass, args, block)
+      @klass = klass
+      @args = args
+      @block = block
+      @page = nil
+    end
+
+    def hrpg_page(shown = false)
+      return @page if @page
+      prev = HardRPGLonaMenuPages.lazy
+      HardRPGLonaMenuPages.lazy = false
+      begin
+        @page = @klass.new(*@args, &@block)
+      ensure
+        HardRPGLonaMenuPages.lazy = prev
+      end
+      HardRPGLonaMenuPages.built += 1
+      @page.hide unless shown
+      @page
+    end
+
+    def show
+      hrpg_page(true).show
+    end
+
+    def hide
+      @page.hide if @page
+    end
+
+    def update
+      @page.update if @page
+    end
+
+    def refresh
+      @page.refresh if @page
+    end
+
+    def dispose
+      @page.dispose if @page
+    end
+
+    def is_a?(k)
+      @page ? @page.is_a?(k) : (@klass <= k || super)
+    end
+    alias kind_of? is_a?
+
+    def respond_to_missing?(name, priv = false)
+      @page ? @page.respond_to?(name, priv) : (@klass.method_defined?(name) || (priv && @klass.private_method_defined?(name)))
+    end
+
+    def method_missing(name, *args, &block)
+      page = hrpg_page
+      return super unless page.respond_to?(name, true)
+      page.__send__(name, *args, &block)
+    end
+  end
+
+  module PageNew
+    def new(*args, &block)
+      return super unless HardRPGLonaMenuPages.lazy && HardRPGLonaMenuPages.lazy_class?(self)
+      HardRPGLonaMenuPages::Page.new(self, args, block)
+    end
+  end
+
+  module Scene
+    def start
+      begin
+        HardRPGLonaMenuPages.lazy = true
+        super
+      ensure
+        HardRPGLonaMenuPages.lazy = false
+      end
+    end
+  end
+
+  @status = nil
+  @lazy = false
+  @built = 0
+  @classes = nil
+  class << self
+    attr_reader :status
+    attr_accessor :lazy, :built
+
+    def lazy_class?(klass)
+      @classes.include?(klass)
+    end
+
+    def install
+      return if @status
+      return unless defined?(SceneManager) && (SceneManager.scene rescue nil)
+      @status = 'off'
+      return unless defined?(Scene_Menu) && defined?(Menu_Contents) && defined?(Menu_ContentBase) &&
+                    defined?(HardRPGLonaHotkeys)
+      bad = SCENE_CHECKS.find { |n, (c, crc)| !HardRPGLonaHotkeys.lines_ok?(Scene_Menu, n, FILE, c, crc) } ||
+            CONTENTS_CHECKS.find { |n, (c, crc)| !HardRPGLonaHotkeys.lines_ok?(Menu_Contents, n, FILE, c, crc) }
+      return @status = "off (#{bad[0]})" if bad
+      classes = PAGES.map { |n| Object.const_defined?(n) ? Object.const_get(n) : nil }
+      return @status = 'off (pages)' unless classes.all? { |k| k.is_a?(Class) && k < Menu_ContentBase }
+      @classes = classes
+      Menu_ContentBase.singleton_class.send(:prepend, PageNew)
+      Scene_Menu.send(:prepend, Scene)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+end
+
+# LonaRPG's periodic 60-frame Game_Actor#refresh and per-step HUD skill_sealed? checks re-parse
+# every equipment item's note text via ItemConfigs#lona_effect, rebuild feature_objects.uniq
+# dozens of times per frame while equips and states have not changed, and allocate sorted item
+# arrays in calculate_weight_carried. Strictly gated on LonaRPG's exact method CRCs.
+module HardRPGLonaActorRefresh
+  ITEM_FILE = 'ItemConfig.rb'
+  ACTOR_FILE = '25_Game_Actor.rb'
+  BATTLER_FILE = '23_Game_BattlerBase.rb'
+  ITEM_CHECK = [8, 2321613511].freeze
+  REFRESH_CHECK = [12, 2568610271].freeze
+  FO_CHECK = [4, 2572721841].freeze
+  WEIGHT_CHECK = [14, 686618532].freeze
+  BATTLER_CHECKS = {
+    wtype_sealed?: [4, 3580833806],
+    atype_sealed?: [4, 3014585421],
+    equip_wtype_ok?: [5, 2476133149],
+    equip_atype_ok?: [5, 3267118808],
+    added_skills: [8, 3545069816],
+    skill_sealed?: [4, 1100352358]
+  }.freeze
+
+  module LonaEffectFast
+    def lona_effect
+      return [] if @configured == false
+      return @lona_effect if @configured && !@lona_effect.nil?
+      super
+    end
+  end
+
+  module BattlerFast
+    def hrpg_feature_objects_uniq
+      feature_objects.uniq
+    end
+
+    def wtype_sealed?(wtype_id)
+      hrpg_feature_objects_uniq.each { |o| return true if o.wtype_seal.include?(wtype_id) }
+      false
+    end
+
+    def atype_sealed?(atype_id)
+      hrpg_feature_objects_uniq.each { |o| return true if o.atype_seal.include?(atype_id) }
+      false
+    end
+
+    def equip_wtype_ok?(wtype_id)
+      hrpg_feature_objects_uniq.each { |o| return true if o.wtype_okay(wtype_id) }
+      false
+    end
+
+    def equip_atype_ok?(atype_id)
+      hrpg_feature_objects_uniq.each { |o| return true if o.atype_okay(atype_id) }
+      false
+    end
+
+    def added_skills
+      tmp = []
+      hrpg_feature_objects_uniq.each { |o| tmp |= o.added_skills }
+      tmp
+    end
+
+    def skill_sealed?(skill_id)
+      hrpg_feature_objects_uniq.each { |o| return true if o.skill_sealed.include?(skill_id) }
+      false
+    end
+  end
+
+  module ActorRefresh
+    def hrpg_fo_sync
+      eq = equips
+      st = @states
+      cid = @class_id
+      aid = @actor_id
+      if @__hrpg_fo_valid && @__hrpg_fo_cid == cid && @__hrpg_fo_aid == aid &&
+         @__hrpg_fo_st == st && @__hrpg_fo_eq == eq
+        return
+      end
+      res = super_feature_objects
+      @__hrpg_fo_cid = cid
+      @__hrpg_fo_aid = aid
+      @__hrpg_fo_st = st.is_a?(Array) ? st.dup : st
+      @__hrpg_fo_eq = eq.is_a?(Array) ? eq.dup : eq
+      @__hrpg_fo_val = res
+      @__hrpg_fo_uniq = res.uniq
+      @__hrpg_fo_valid = true
+    end
+
+    def feature_objects
+      hrpg_fo_sync
+      @__hrpg_fo_val
+    end
+
+    def hrpg_feature_objects_uniq
+      hrpg_fo_sync
+      @__hrpg_fo_uniq
+    end
+
+    def super_feature_objects
+      # Game_Actor#feature_objects original body via super
+      # Defined cleanly via alias in install so we avoid recursive super calls
+      __hrpg_orig_feature_objects
+    end
+  end
+
+  module WeightFast
+    def calculate_weight_carried
+      gp = $game_party
+      items_h = gp.instance_variable_get(:@items)
+      weapons_h = gp.instance_variable_get(:@weapons)
+      armors_h = gp.instance_variable_get(:@armors)
+      return super unless items_h.is_a?(Hash) && weapons_h.is_a?(Hash) && armors_h.is_a?(Hash)
+      w = 0
+      di = $data_items
+      items_h.each { |id, n| next unless n && n > 0; itm = di[id]; w += n * itm.weight if itm }
+      dw = $data_weapons
+      weapons_h.each { |id, n| next unless n && n > 0; itm = dw[id]; w += n * itm.weight if itm }
+      da = $data_armors
+      armors_h.each { |id, n| next unless n && n > 0; itm = da[id]; w += n * itm.weight if itm }
+      equips.each { |eqp| w += eqp.weight if eqp }
+      @weight_carried = w.round(3)
+    end
+  end
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def install
+      return if @status
+      @status = 'off'
+      return unless defined?(ItemConfigs) && defined?(Game_Actor) && defined?(Game_BattlerBase) &&
+                    defined?(HardRPGLonaHotkeys)
+      ok_item = HardRPGLonaHotkeys.lines_ok?(ItemConfigs, :lona_effect, ITEM_FILE, *ITEM_CHECK)
+      ok_actor = HardRPGLonaHotkeys.lines_ok?(Game_Actor, :refresh, ACTOR_FILE, *REFRESH_CHECK) &&
+                 HardRPGLonaHotkeys.lines_ok?(Game_Actor, :feature_objects, ACTOR_FILE, *FO_CHECK)
+      ok_battler = BATTLER_CHECKS.all? { |n, (c, crc)| HardRPGLonaHotkeys.lines_ok?(Game_BattlerBase, n, BATTLER_FILE, c, crc) }
+      ok_weight = HardRPGLonaHotkeys.lines_ok?(Game_Actor, :calculate_weight_carried, ACTOR_FILE, *WEIGHT_CHECK)
+      return @status = 'off (crc)' unless ok_item || ok_actor || ok_weight
+      ItemConfigs.send(:prepend, LonaEffectFast) if ok_item
+      if ok_actor
+        Game_Actor.send(:alias_method, :__hrpg_orig_feature_objects, :feature_objects)
+        Game_Actor.send(:private, :__hrpg_orig_feature_objects)
+        Game_BattlerBase.send(:prepend, BattlerFast) if ok_battler
+        Game_Actor.send(:prepend, ActorRefresh)
+      end
+      Game_Actor.send(:prepend, WeightFast) if ok_weight
+      @status = "on (item=#{ok_item} actor=#{ok_actor} battler=#{ok_battler} weight=#{ok_weight})"
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+end
+
 # rgss_main runs once every script section is defined, and loads the database first.
 # define_method, as in crash_rescue.rb: the engine runs postload scripts from inside rgss_main, and
 # a `def` inside `module Kernel` would give them Kernel as their namespace.
@@ -3288,6 +3699,8 @@ class << Graphics
     HardRPGLoadGC.install unless HardRPGLoadGC.status
     HardRPGLonaBitmapCheck.install unless HardRPGLonaBitmapCheck.status
     HardRPGLonaInput.install unless HardRPGLonaInput.status
+    HardRPGLonaSaveList.install unless HardRPGLonaSaveList.status
+    HardRPGLonaMenuPages.install unless HardRPGLonaMenuPages.status
     if !HardRPGRefreshFilter.status && defined?(SceneManager) && defined?(Scene_Map) &&
        (SceneManager.scene.is_a?(Scene_Map) rescue false)
       HardRPGRefreshFilter.install
@@ -3302,6 +3715,8 @@ class << Graphics
       HardRPGNoteEval.install
       HardRPGLonaConditions.install
       HardRPGLonaEquips.install
+      HardRPGLonaHotkeys.install
+      HardRPGLonaActorRefresh.install
       HardRPGBattlePrefetch.install
       HardRPGEnemyGauge.install
       HardRPGStatusRedraw.install
