@@ -123,8 +123,8 @@ function wrapCtx(ctx) {
             }
         });
     }
-    // strokeRect is absent natively (MV never used it; MZ windows do).
-    // Approximate with 4 fills; production should implement it in canvas2d.
+    // canvas2d implements strokeRect natively; this stand-in (4 fills) only
+    // covers a context that lacks it.
     if (typeof ctx.strokeRect !== "function") {
         ctx.strokeRect = function(x, y, w, h) {
             const lw = Math.max(1, Math.round(this.lineWidth || 1));

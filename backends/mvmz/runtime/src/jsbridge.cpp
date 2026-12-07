@@ -761,12 +761,20 @@ CTX_IMPL(arc)
         JS_ToFloat64(ctx, &r, argv[2]) || JS_ToFloat64(ctx, &a0, argv[3]) ||
         JS_ToFloat64(ctx, &a1, argv[4]))
         return JS_EXCEPTION;
-    canvas2d::arcPath(c, (float)x, (float)y, (float)r, (float)a0, (float)a1);
+    const bool ccw = argc > 5 && JS_ToBool(ctx, argv[5]) > 0;
+    canvas2d::arcPath(c, (float)x, (float)y, (float)r, (float)a0, (float)a1, ccw);
     return JS_UNDEFINED;
+}
+// fill()/clip() take an optional "nonzero" | "evenodd" (Path2D arguments are
+// not supported: such a call uses the current path).
+static bool evenOddArg(JSContext *ctx, int argc, JSValueConst *argv) {
+    for (int i = 0; i < argc && i < 2; ++i)
+        if (JS_IsString(argv[i])) return toStr(ctx, argv[i]) == "evenodd";
+    return false;
 }
 CTX_IMPL(fill)
     dom::Canvas *c = getCanvas(ctx, this_val);
-    if (c) canvas2d::fillPath(c);
+    if (c) canvas2d::fillPath(c, evenOddArg(ctx, argc, argv));
     return JS_UNDEFINED;
 }
 CTX_IMPL(stroke)
@@ -776,11 +784,28 @@ CTX_IMPL(stroke)
 }
 CTX_IMPL(clip)
     dom::Canvas *c = getCanvas(ctx, this_val);
-    if (c) canvas2d::clipPath(c);
+    if (c) canvas2d::clipPath(c, evenOddArg(ctx, argc, argv));
     return JS_UNDEFINED;
 }
 CTX_IMPL(setTransform)
     dom::Canvas *c = getCanvas(ctx, this_val);
+    if (c && argc == 0) {
+        canvas2d::setTransform(c, 1, 0, 0, 1, 0, 0);
+        return JS_UNDEFINED;
+    }
+    if (c && argc < 6 && JS_IsObject(argv[0])) {
+        // setTransform(DOMMatrix-like {a, b, c, d, e, f})
+        static const char *keys[6] = {"a", "b", "c", "d", "e", "f"};
+        double m[6] = {1, 0, 0, 1, 0, 0};
+        for (int i = 0; i < 6; ++i) {
+            JSValue v = JS_GetPropertyStr(ctx, argv[0], keys[i]);
+            if (!JS_IsUndefined(v)) JS_ToFloat64(ctx, &m[i], v);
+            JS_FreeValue(ctx, v);
+        }
+        canvas2d::setTransform(c, (float)m[0], (float)m[1], (float)m[2],
+                               (float)m[3], (float)m[4], (float)m[5]);
+        return JS_UNDEFINED;
+    }
     if (!c || argc < 6) return JS_UNDEFINED;
     double a, b, cc, d, e, f;
     if (JS_ToFloat64(ctx, &a, argv[0]) || JS_ToFloat64(ctx, &b, argv[1]) ||
@@ -789,6 +814,231 @@ CTX_IMPL(setTransform)
         return JS_EXCEPTION;
     canvas2d::setTransform(c, (float)a, (float)b, (float)cc,
                            (float)d, (float)e, (float)f);
+    return JS_UNDEFINED;
+}
+// Reads argv[first .. first+n) as numbers; false when there are fewer.
+static bool numberArgs(JSContext *ctx, int argc, JSValueConst *argv, int first, int n,
+                       double *out) {
+    if (argc < first + n) return false;
+    for (int i = 0; i < n; ++i)
+        if (JS_ToFloat64(ctx, &out[i], argv[first + i])) return false;
+    return true;
+}
+CTX_IMPL(ellipse)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    double v[7];
+    if (!c || !numberArgs(ctx, argc, argv, 0, 7, v)) return JS_UNDEFINED;
+    if (v[2] < 0 || v[3] < 0) return JS_ThrowRangeError(ctx, "ellipse radius is negative");
+    const bool ccw = argc > 7 && JS_ToBool(ctx, argv[7]) > 0;
+    canvas2d::ellipsePath(c, (float)v[0], (float)v[1], (float)v[2], (float)v[3],
+                          (float)v[4], (float)v[5], (float)v[6], ccw);
+    return JS_UNDEFINED;
+}
+CTX_IMPL(arcTo)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    double v[5];
+    if (!c || !numberArgs(ctx, argc, argv, 0, 5, v)) return JS_UNDEFINED;
+    if (v[4] < 0) return JS_ThrowRangeError(ctx, "arcTo radius is negative");
+    canvas2d::arcToPath(c, (float)v[0], (float)v[1], (float)v[2], (float)v[3], (float)v[4]);
+    return JS_UNDEFINED;
+}
+CTX_IMPL(quadraticCurveTo)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    double v[4];
+    if (!c || !numberArgs(ctx, argc, argv, 0, 4, v)) return JS_UNDEFINED;
+    canvas2d::quadraticCurvePath(c, (float)v[0], (float)v[1], (float)v[2], (float)v[3]);
+    return JS_UNDEFINED;
+}
+CTX_IMPL(bezierCurveTo)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    double v[6];
+    if (!c || !numberArgs(ctx, argc, argv, 0, 6, v)) return JS_UNDEFINED;
+    canvas2d::bezierCurvePath(c, (float)v[0], (float)v[1], (float)v[2], (float)v[3],
+                              (float)v[4], (float)v[5]);
+    return JS_UNDEFINED;
+}
+// roundRect(x, y, w, h, radii): radii is a number, or 1-4 numbers or {x, y}.
+CTX_IMPL(roundRect)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    double v[4];
+    if (!c || !numberArgs(ctx, argc, argv, 0, 4, v)) return JS_UNDEFINED;
+    std::vector<std::pair<double, double>> list;
+    auto readRadius = [&](JSValueConst r) {
+        double rx = 0, ry = 0;
+        if (JS_IsObject(r)) {
+            JSValue xv = JS_GetPropertyStr(ctx, r, "x"), yv = JS_GetPropertyStr(ctx, r, "y");
+            JS_ToFloat64(ctx, &rx, xv);
+            JS_ToFloat64(ctx, &ry, yv);
+            JS_FreeValue(ctx, xv);
+            JS_FreeValue(ctx, yv);
+        } else {
+            JS_ToFloat64(ctx, &rx, r);
+            ry = rx;
+        }
+        list.push_back({rx, ry});
+    };
+    if (argc > 4 && !JS_IsUndefined(argv[4])) {
+        if (JS_IsArray(ctx, argv[4])) {
+            JSValue lenVal = JS_GetPropertyStr(ctx, argv[4], "length");
+            uint32_t len = 0;
+            JS_ToUint32(ctx, &len, lenVal);
+            JS_FreeValue(ctx, lenVal);
+            if (len < 1 || len > 4) return JS_ThrowRangeError(ctx, "roundRect needs 1 to 4 radii");
+            for (uint32_t i = 0; i < len; ++i) {
+                JSValue r = JS_GetPropertyUint32(ctx, argv[4], i);
+                readRadius(r);
+                JS_FreeValue(ctx, r);
+            }
+        } else {
+            readRadius(argv[4]);
+        }
+    } else {
+        list.push_back({0, 0});
+    }
+    for (auto &r : list)
+        if (r.first < 0 || r.second < 0) return JS_ThrowRangeError(ctx, "roundRect radius is negative");
+    // Corner order: upper-left, upper-right, lower-right, lower-left.
+    std::pair<double, double> q[4];
+    switch (list.size()) {
+    case 1: q[0] = q[1] = q[2] = q[3] = list[0]; break;
+    case 2: q[0] = q[2] = list[0]; q[1] = q[3] = list[1]; break;
+    case 3: q[0] = list[0]; q[1] = q[3] = list[1]; q[2] = list[2]; break;
+    default: for (int i = 0; i < 4; ++i) q[i] = list[i]; break;
+    }
+    float radii[8];
+    for (int i = 0; i < 4; ++i) {
+        radii[i * 2] = (float)q[i].first;
+        radii[i * 2 + 1] = (float)q[i].second;
+    }
+    canvas2d::roundRectPath(c, (float)v[0], (float)v[1], (float)v[2], (float)v[3], radii);
+    return JS_UNDEFINED;
+}
+CTX_IMPL(strokeRect)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    double v[4];
+    if (!c || !numberArgs(ctx, argc, argv, 0, 4, v)) return JS_UNDEFINED;
+    canvas2d::strokeRect(c, (float)v[0], (float)v[1], (float)v[2], (float)v[3]);
+    return JS_UNDEFINED;
+}
+// isPointInPath(x, y [, fillRule]); a Path2D first argument is not supported.
+CTX_IMPL(isPointInPath)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    double v[2];
+    if (!c || argc < 2 || JS_IsObject(argv[0]) || !numberArgs(ctx, argc, argv, 0, 2, v)) return JS_FALSE;
+    const bool evenOdd = argc > 2 && JS_IsString(argv[2]) && toStr(ctx, argv[2]) == "evenodd";
+    return JS_NewBool(ctx, canvas2d::isPointInPath(c, (float)v[0], (float)v[1], evenOdd));
+}
+CTX_IMPL(isPointInStroke)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    double v[2];
+    if (!c || argc < 2 || JS_IsObject(argv[0]) || !numberArgs(ctx, argc, argv, 0, 2, v)) return JS_FALSE;
+    return JS_NewBool(ctx, canvas2d::isPointInStroke(c, (float)v[0], (float)v[1]));
+}
+CTX_IMPL(rotate)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    double a;
+    if (!c || !numberArgs(ctx, argc, argv, 0, 1, &a)) return JS_UNDEFINED;
+    canvas2d::rotateTransform(c, (float)a);
+    return JS_UNDEFINED;
+}
+CTX_IMPL(transform)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    double v[6];
+    if (!c || !numberArgs(ctx, argc, argv, 0, 6, v)) return JS_UNDEFINED;
+    canvas2d::multiplyTransform(c, (float)v[0], (float)v[1], (float)v[2], (float)v[3],
+                                (float)v[4], (float)v[5]);
+    return JS_UNDEFINED;
+}
+CTX_IMPL(resetTransform)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    if (c) canvas2d::setTransform(c, 1, 0, 0, 1, 0, 0);
+    return JS_UNDEFINED;
+}
+// getTransform(): a plain DOMMatrix-like object (a-f and m11-m42).
+CTX_IMPL(getTransform)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    if (!c) return JS_UNDEFINED;
+    const dom::CanvasStyle &s = c->state;
+    const double m[6] = {s.m00, s.m01, s.m10, s.m11, s.m02, s.m12};
+    static const char *ab[6] = {"a", "b", "c", "d", "e", "f"};
+    static const char *mm[6] = {"m11", "m12", "m21", "m22", "m41", "m42"};
+    JSValue o = JS_NewObject(ctx);
+    for (int i = 0; i < 6; ++i) {
+        JS_SetPropertyStr(ctx, o, ab[i], JS_NewFloat64(ctx, m[i]));
+        JS_SetPropertyStr(ctx, o, mm[i], JS_NewFloat64(ctx, m[i]));
+    }
+    static const char *zero[] = {"m13", "m14", "m23", "m24", "m31", "m32", "m34", "m43"};
+    for (const char *k : zero) JS_SetPropertyStr(ctx, o, k, JS_NewFloat64(ctx, 0));
+    JS_SetPropertyStr(ctx, o, "m33", JS_NewFloat64(ctx, 1));
+    JS_SetPropertyStr(ctx, o, "m44", JS_NewFloat64(ctx, 1));
+    JS_SetPropertyStr(ctx, o, "is2D", JS_NewBool(ctx, 1));
+    JS_SetPropertyStr(ctx, o, "isIdentity", JS_NewBool(ctx, !s.hasTransform));
+    return o;
+}
+CTX_IMPL(setLineDash)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    if (!c || argc < 1 || !JS_IsArray(ctx, argv[0])) return JS_UNDEFINED;
+    JSValue lenVal = JS_GetPropertyStr(ctx, argv[0], "length");
+    uint32_t len = 0;
+    JS_ToUint32(ctx, &len, lenVal);
+    JS_FreeValue(ctx, lenVal);
+    std::vector<float> dash;
+    for (uint32_t i = 0; i < len && i < 1024; ++i) {
+        JSValue v = JS_GetPropertyUint32(ctx, argv[0], i);
+        double d = -1;
+        JS_ToFloat64(ctx, &d, v);
+        JS_FreeValue(ctx, v);
+        if (!std::isfinite(d) || d < 0) return JS_UNDEFINED;  // the whole call is ignored
+        dash.push_back((float)d);
+    }
+    if (dash.size() % 2) dash.insert(dash.end(), dash.begin(), dash.end());
+    c->state.lineDash = std::move(dash);
+    return JS_UNDEFINED;
+}
+CTX_IMPL(getLineDash)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    JSValue arr = JS_NewArray(ctx);
+    if (!c) return arr;
+    for (size_t i = 0; i < c->state.lineDash.size(); ++i)
+        JS_SetPropertyUint32(ctx, arr, (uint32_t)i, JS_NewFloat64(ctx, c->state.lineDash[i]));
+    return arr;
+}
+// createImageData(w, h) or createImageData(imageData): transparent pixels.
+CTX_IMPL(createImageData)
+    int w = 0, h = 0;
+    if (argc >= 1 && JS_IsObject(argv[0])) {
+        JSValue wv = JS_GetPropertyStr(ctx, argv[0], "width");
+        JSValue hv = JS_GetPropertyStr(ctx, argv[0], "height");
+        JS_ToInt32(ctx, &w, wv);
+        JS_ToInt32(ctx, &h, hv);
+        JS_FreeValue(ctx, wv);
+        JS_FreeValue(ctx, hv);
+    } else if (argc >= 2) {
+        double dw = 0, dh = 0;
+        JS_ToFloat64(ctx, &dw, argv[0]);
+        JS_ToFloat64(ctx, &dh, argv[1]);
+        w = (int)std::fabs(dw);
+        h = (int)std::fabs(dh);
+    }
+    if (w <= 0 || h <= 0) return JS_ThrowRangeError(ctx, "createImageData size is zero");
+    JSValue lenArg = JS_NewInt64(ctx, (int64_t)w * h * 4);
+    JSValue arr = JS_NewTypedArray(ctx, 1, &lenArg, JS_TYPED_ARRAY_UINT8C);
+    JS_FreeValue(ctx, lenArg);
+    if (JS_IsException(arr)) return arr;
+    JSValue obj = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, obj, "data", arr);
+    JS_SetPropertyStr(ctx, obj, "width", JS_NewInt32(ctx, w));
+    JS_SetPropertyStr(ctx, obj, "height", JS_NewInt32(ctx, h));
+    return obj;
+}
+CTX_IMPL(reset)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    if (!c) return JS_UNDEFINED;
+    canvas2d::resetContext(c);
+    JS_SetPropertyStr(ctx, this_val, "__fillPatternOwner", JS_UNDEFINED);
+    JSValue owners = JS_GetPropertyStr(ctx, this_val, "__patternOwnerStack");
+    if (JS_IsArray(ctx, owners)) JS_SetPropertyStr(ctx, owners, "length", JS_NewUint32(ctx, 0));
+    JS_FreeValue(ctx, owners);
     return JS_UNDEFINED;
 }
 CTX_IMPL(fillText)
@@ -1086,12 +1336,13 @@ static JSValue js_ctx_set_textBaseline(JSContext *ctx, JSValueConst this_val, JS
 }
 static JSValue js_ctx_get_lineWidth(JSContext *ctx, JSValueConst this_val) {
     dom::Canvas *c = getCanvas(ctx, this_val);
-    return c ? JS_NewInt32(ctx, c->state.lineWidth) : JS_UNDEFINED;
+    return c ? JS_NewFloat64(ctx, c->state.lineWidth) : JS_UNDEFINED;
 }
 static JSValue js_ctx_set_lineWidth(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
     dom::Canvas *c = getCanvas(ctx, this_val);
-    int32_t v;
-    if (c && JS_ToInt32(ctx, &v, val) == 0) c->state.lineWidth = v;
+    double v;
+    if (c && JS_ToFloat64(ctx, &v, val) == 0 && std::isfinite(v) && v > 0)
+        c->state.lineWidth = (float)v;
     return JS_UNDEFINED;
 }
 static JSValue js_ctx_get_lineJoin(JSContext *ctx, JSValueConst this_val) {
@@ -1100,15 +1351,86 @@ static JSValue js_ctx_get_lineJoin(JSContext *ctx, JSValueConst this_val) {
 }
 static JSValue js_ctx_set_lineJoin(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
     dom::Canvas *c = getCanvas(ctx, this_val);
-    if (c) c->state.lineJoin = toStr(ctx, val);
+    const std::string v = c ? toStr(ctx, val) : std::string();
+    if (c && (v == "miter" || v == "round" || v == "bevel")) c->state.lineJoin = v;
     return JS_UNDEFINED;
 }
 static JSValue js_ctx_get_imageSmoothingEnabled(JSContext *ctx, JSValueConst this_val) {
-    return JS_TRUE;
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    return JS_NewBool(ctx, !c || c->state.imageSmoothingEnabled);
 }
 static JSValue js_ctx_set_imageSmoothingEnabled(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
+    // Stored only: images are always drawn the same way.
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    if (c) c->state.imageSmoothingEnabled = JS_ToBool(ctx, val) > 0;
     return JS_UNDEFINED;
 }
+
+// Plain stored properties (save/restore keep them).
+#define CTX_STRING_PROP(name, field, ...) \
+static JSValue js_ctx_get_##name(JSContext *ctx, JSValueConst this_val) { \
+    dom::Canvas *c = getCanvas(ctx, this_val); \
+    return c ? JS_NewString(ctx, c->state.field.c_str()) : JS_UNDEFINED; \
+} \
+static JSValue js_ctx_set_##name(JSContext *ctx, JSValueConst this_val, JSValueConst val) { \
+    dom::Canvas *c = getCanvas(ctx, this_val); \
+    if (!c) return JS_UNDEFINED; \
+    const std::string v = toStr(ctx, val); \
+    static const char *allowed[] = {__VA_ARGS__}; \
+    bool ok = sizeof(allowed) / sizeof(allowed[0]) == 1 && !allowed[0][0]; \
+    for (const char *a : allowed) ok = ok || v == a; \
+    if (ok) c->state.field = v; \
+    return JS_UNDEFINED; \
+}
+#define CTX_NUMBER_PROP(name, field, positive) \
+static JSValue js_ctx_get_##name(JSContext *ctx, JSValueConst this_val) { \
+    dom::Canvas *c = getCanvas(ctx, this_val); \
+    return c ? JS_NewFloat64(ctx, c->state.field) : JS_UNDEFINED; \
+} \
+static JSValue js_ctx_set_##name(JSContext *ctx, JSValueConst this_val, JSValueConst val) { \
+    dom::Canvas *c = getCanvas(ctx, this_val); \
+    double v; \
+    /* positive: 0 any value, 1 above zero, 2 zero or above */ \
+    if (c && JS_ToFloat64(ctx, &v, val) == 0 && std::isfinite(v) && \
+        ((positive) == 0 || ((positive) == 1 ? v > 0 : v >= 0))) \
+        c->state.field = (float)v; \
+    return JS_UNDEFINED; \
+}
+CTX_STRING_PROP(lineCap, lineCap, "butt", "round", "square")
+// shadowColor and filter: a value the browser would reject is ignored.
+static JSValue js_ctx_get_shadowColor(JSContext *ctx, JSValueConst this_val) {
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    return c ? JS_NewString(ctx, c->state.shadowColor.c_str()) : JS_UNDEFINED;
+}
+static JSValue js_ctx_set_shadowColor(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    if (!c) return JS_UNDEFINED;
+    const std::string v = toStr(ctx, val);
+    dom::RGBA col;
+    if (canvas2d::parseColorStrict(v, col)) {
+        c->state.shadowColor = v;
+        c->state.shadowRGBA = col;
+    }
+    return JS_UNDEFINED;
+}
+static JSValue js_ctx_get_filter(JSContext *ctx, JSValueConst this_val) {
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    return c ? JS_NewString(ctx, c->state.filter.c_str()) : JS_UNDEFINED;
+}
+static JSValue js_ctx_set_filter(JSContext *ctx, JSValueConst this_val, JSValueConst val) {
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    if (!c) return JS_UNDEFINED;
+    const std::string v = toStr(ctx, val);
+    if (canvas2d::validFilter(v)) c->state.filter = v;
+    return JS_UNDEFINED;
+}
+CTX_STRING_PROP(imageSmoothingQuality, imageSmoothingQuality, "low", "medium", "high")
+CTX_STRING_PROP(direction, direction, "ltr", "rtl", "inherit")
+CTX_NUMBER_PROP(miterLimit, miterLimit, 1)
+CTX_NUMBER_PROP(lineDashOffset, lineDashOffset, 0)
+CTX_NUMBER_PROP(shadowBlur, shadowBlur, 2)
+CTX_NUMBER_PROP(shadowOffsetX, shadowOffsetX, 0)
+CTX_NUMBER_PROP(shadowOffsetY, shadowOffsetY, 0)
 
 // ---- document / element --------------------------------------------------------
 
@@ -6739,6 +7061,22 @@ static const JSCFunctionListEntry g_contextProto[] = {
     JS_CFUNC_DEF("createLinearGradient", 4, js_ctx_createLinearGradient),
     JS_CFUNC_DEF("createRadialGradient", 6, js_ctx_createRadialGradient),
     JS_CFUNC_DEF("debugDump", 1, js_ctx_debugDump),
+    JS_CFUNC_DEF("ellipse", 8, js_ctx_ellipse),
+    JS_CFUNC_DEF("arcTo", 5, js_ctx_arcTo),
+    JS_CFUNC_DEF("quadraticCurveTo", 4, js_ctx_quadraticCurveTo),
+    JS_CFUNC_DEF("bezierCurveTo", 6, js_ctx_bezierCurveTo),
+    JS_CFUNC_DEF("roundRect", 5, js_ctx_roundRect),
+    JS_CFUNC_DEF("strokeRect", 4, js_ctx_strokeRect),
+    JS_CFUNC_DEF("isPointInPath", 3, js_ctx_isPointInPath),
+    JS_CFUNC_DEF("isPointInStroke", 2, js_ctx_isPointInStroke),
+    JS_CFUNC_DEF("rotate", 1, js_ctx_rotate),
+    JS_CFUNC_DEF("transform", 6, js_ctx_transform),
+    JS_CFUNC_DEF("resetTransform", 0, js_ctx_resetTransform),
+    JS_CFUNC_DEF("getTransform", 0, js_ctx_getTransform),
+    JS_CFUNC_DEF("setLineDash", 1, js_ctx_setLineDash),
+    JS_CFUNC_DEF("getLineDash", 0, js_ctx_getLineDash),
+    JS_CFUNC_DEF("createImageData", 2, js_ctx_createImageData),
+    JS_CFUNC_DEF("reset", 0, js_ctx_reset),
     JS_CGETSET_DEF("fillStyle", js_ctx_get_fillStyle, js_ctx_set_fillStyle),
     JS_CGETSET_DEF("strokeStyle", js_ctx_get_strokeStyle, js_ctx_set_strokeStyle),
     JS_CGETSET_DEF("globalAlpha", js_ctx_get_globalAlpha, js_ctx_set_globalAlpha),
@@ -6748,6 +7086,16 @@ static const JSCFunctionListEntry g_contextProto[] = {
     JS_CGETSET_DEF("textBaseline", js_ctx_get_textBaseline, js_ctx_set_textBaseline),
     JS_CGETSET_DEF("lineWidth", js_ctx_get_lineWidth, js_ctx_set_lineWidth),
     JS_CGETSET_DEF("lineJoin", js_ctx_get_lineJoin, js_ctx_set_lineJoin),
+    JS_CGETSET_DEF("lineCap", js_ctx_get_lineCap, js_ctx_set_lineCap),
+    JS_CGETSET_DEF("miterLimit", js_ctx_get_miterLimit, js_ctx_set_miterLimit),
+    JS_CGETSET_DEF("lineDashOffset", js_ctx_get_lineDashOffset, js_ctx_set_lineDashOffset),
+    JS_CGETSET_DEF("shadowColor", js_ctx_get_shadowColor, js_ctx_set_shadowColor),
+    JS_CGETSET_DEF("shadowBlur", js_ctx_get_shadowBlur, js_ctx_set_shadowBlur),
+    JS_CGETSET_DEF("shadowOffsetX", js_ctx_get_shadowOffsetX, js_ctx_set_shadowOffsetX),
+    JS_CGETSET_DEF("shadowOffsetY", js_ctx_get_shadowOffsetY, js_ctx_set_shadowOffsetY),
+    JS_CGETSET_DEF("filter", js_ctx_get_filter, js_ctx_set_filter),
+    JS_CGETSET_DEF("imageSmoothingQuality", js_ctx_get_imageSmoothingQuality, js_ctx_set_imageSmoothingQuality),
+    JS_CGETSET_DEF("direction", js_ctx_get_direction, js_ctx_set_direction),
     JS_CGETSET_DEF("imageSmoothingEnabled", js_ctx_get_imageSmoothingEnabled, js_ctx_set_imageSmoothingEnabled),
 };
 

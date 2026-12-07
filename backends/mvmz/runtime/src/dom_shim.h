@@ -53,8 +53,25 @@ struct CanvasStyle {
     std::string font = "28px GameFont";
     std::string textAlign = "start";
     std::string textBaseline = "alphabetic";
-    int lineWidth = 1;
+    float lineWidth = 1;
     std::string lineJoin = "miter";
+    std::string lineCap = "butt";
+    float miterLimit = 10;
+    std::vector<float> lineDash;       // even length (setLineDash doubles odd lists)
+    float lineDashOffset = 0;
+    // Shadows and filters (canvas2d_effects.inc). shadowRGBA is the parsed
+    // shadowColor (straight alpha); filter is a validated CSS filter list.
+    std::string shadowColor = "rgba(0, 0, 0, 0)";
+    RGBA shadowRGBA{0, 0, 0, 0};
+    float shadowBlur = 0, shadowOffsetX = 0, shadowOffsetY = 0;
+    std::string filter = "none";
+    // Device offset of this canvas inside a larger one: set on the scratch
+    // canvas an effect draws into, so path gradients and patterns (sampled
+    // at device pixels) line up.
+    int devOffX = 0, devOffY = 0;
+    std::string imageSmoothingQuality = "low";
+    std::string direction = "inherit";
+    bool imageSmoothingEnabled = true;
     bool hasGradientFill = false;
     bool hasPatternFill = false;
     Canvas *patternCanvas = nullptr;
@@ -72,8 +89,14 @@ struct CanvasStyle {
     float gradRadius0 = 0, gradRadius1 = 0;
     bool isRadial = false;
     // path state
-    std::vector<float> pathX, pathY;   // current subpath points
+    // Every point of the current path, in user space (the transform is
+    // applied when the path is filled or stroked). subStart[i] is the index
+    // of sub-path i's first point; subClosed[i] is set by closePath/rect.
+    std::vector<float> pathX, pathY;
+    std::vector<uint32_t> subStart;
+    std::vector<uint8_t> subClosed;
     bool pathClosed = false;
+    bool fillEvenOdd = false;          // the rule of the fill()/clip() being run
     bool clipping = false;
     float clipX = 0, clipY = 0, clipW = 0, clipH = 0;
     bool hasTransform = false;

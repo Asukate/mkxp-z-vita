@@ -117,6 +117,17 @@ if(NOT VITA)
     target_compile_options(vita_runtime_host PRIVATE -O2 -g)
     target_link_options(vita_runtime_host PRIVATE -Wl,--no-as-needed)
 
+  # Canvas paths need no JS engine: the canvas code and its CPU drawing only.
+  enable_testing()
+  add_executable(canvas_paths_test tests/test_canvas_paths.cpp src/canvas2d.cpp src/apng_player.cpp)
+  target_include_directories(canvas_paths_test PRIVATE src third_party/stb)
+  target_link_libraries(canvas_paths_test PRIVATE png z m pthread)
+  add_test(NAME canvas_paths COMMAND canvas_paths_test)
+  add_executable(canvas_effects_test tests/test_canvas_effects.cpp src/canvas2d.cpp src/apng_player.cpp)
+  target_include_directories(canvas_effects_test PRIVATE src third_party/stb)
+  target_link_libraries(canvas_effects_test PRIVATE png z m pthread)
+  add_test(NAME canvas_effects COMMAND canvas_effects_test)
+
   if(JS_ENGINE STREQUAL "V8")
     enable_testing()
     add_executable(v8_external_string_test tests/test_v8_external_string.cpp)

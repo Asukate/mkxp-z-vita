@@ -421,7 +421,21 @@ struct ScopeUs {
 };
 }
 
+// Shadows and filters (canvas2d_effects.inc). Each draw call checks
+// effects::active() first; the effects version draws the same call into a
+// scratch canvas, filters it, adds the shadow and composites the result.
+namespace effects {
+bool active(const dom::CanvasStyle &s);
+bool fillRect(dom::Canvas *c, int x, int y, int w, int h);
+bool drawImage(dom::Canvas *dst, const dom::Canvas *src,
+               int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh);
+bool text(dom::Canvas *c, const std::string &text, float x, float y, float maxWidth, bool stroke);
+bool fillPath(dom::Canvas *c, bool evenOdd);
+bool strokePath(dom::Canvas *c);
+}
+
 void fillRect(dom::Canvas *c, int x, int y, int w, int h) {
+    if (effects::active(c->state) && effects::fillRect(c, x, y, w, h)) return;
     ScopeUs timer(g_stats.fillRectUs);
     g_stats.fillRectCalls++;
     const CanvasStyle &s = c->state;
@@ -826,6 +840,8 @@ void drawImage(dom::Canvas *dst, const dom::Canvas *src,
     ScopeUs timer(g_stats.drawImageUs);
     g_stats.drawImageCalls++;
     if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
+    if (effects::active(dst->state) &&
+        effects::drawImage(dst, src, sx, sy, sw, sh, dx, dy, dw, dh)) return;
     const CanvasStyle &s = dst->state;
 
     dst->version++;
@@ -1330,7 +1346,7 @@ void drawImageBatch(dom::Canvas *dst, const DrawItem *items, size_t n) {
     g_stats.batchItems += n;
     size_t i = 0;
     while (i < n) {
-        if (g_backend && g_batchRuns) {
+        if (g_backend && g_batchRuns && !effects::active(dst->state)) {
             size_t k;
             {
                 ScopeUs timer(g_stats.drawImageUs);
@@ -1369,7 +1385,7 @@ void clearAndDrawImageBatch(dom::Canvas *dst, const ClearRect *clears, size_t cl
         if (n > 0) drawImageBatch(dst, items, n);
         return;
     }
-    if (g_backend && g_batchRuns) {
+    if (g_backend && g_batchRuns && !effects::active(dst->state)) {
         size_t done = 0;
         bool ok = false;
         {
@@ -2130,6 +2146,7 @@ ResolvedFont resolveFont(const std::string &fontStr) {
 
 void drawTextCommon(dom::Canvas *c, const std::string &text, float x, float y,
                     float maxWidth, bool stroke) {
+    if (effects::active(c->state) && effects::text(c, text, x, y, maxWidth, stroke)) return;
     g_stats.textCalls++;
     c->version++;
 
@@ -2363,42 +2380,581 @@ bool buildTextRun(dom::Canvas *c, const std::string &text, float x, float y,
     return true;
 }
 
+// ---- paths ----------------------------------------------------------------------
+// The path is a list of sub-paths over the flat pathX/pathY point arrays.
+// Curves are flattened to line points when they are added. Points stay in
+// user space; fill/stroke/clip apply the transform current at that time.
+
+namespace {
+constexpr float kPi = 3.14159265358979323846f;
+constexpr float kTau = 2.f * kPi;
+
+struct Pt { float x, y; };
+
+// Paths built before sub-paths existed (or by tests) have points but no list.
+void normalizePath(dom::CanvasStyle &s) {
+    const size_t n = std::min(s.pathX.size(), s.pathY.size());
+    s.pathX.resize(n);
+    s.pathY.resize(n);
+    if (s.subStart.empty() && n) {
+        s.subStart.push_back(0);
+        s.subClosed.push_back(s.pathClosed ? 1 : 0);
+    }
+}
+
+void pushPoint(dom::CanvasStyle &s, float x, float y) {
+    s.pathX.push_back(x);
+    s.pathY.push_back(y);
+}
+
+void newSubpath(dom::CanvasStyle &s, float x, float y) {
+    s.subStart.push_back((uint32_t)s.pathX.size());
+    s.subClosed.push_back(0);
+    pushPoint(s, x, y);
+}
+
+// The point the next segment starts from; false when the path is empty.
+bool currentPoint(const dom::CanvasStyle &s, float &x, float &y) {
+    if (s.subStart.empty()) return false;
+    const size_t i = s.subClosed.back() ? s.subStart.back() : s.pathX.size() - 1;
+    x = s.pathX[i];
+    y = s.pathY[i];
+    return true;
+}
+
+// lineTo semantics: a straight line from the current point to (x, y). After
+// closePath the next segment starts a new sub-path at the closed one's start.
+void lineToPoint(dom::CanvasStyle &s, float x, float y) {
+    if (!std::isfinite(x) || !std::isfinite(y)) return;
+    if (s.subStart.empty()) {
+        newSubpath(s, x, y);
+        return;
+    }
+    if (s.subClosed.back()) {
+        const size_t i = s.subStart.back();
+        newSubpath(s, s.pathX[i], s.pathY[i]);
+    }
+    pushPoint(s, x, y);
+}
+
+// The curve/arc commands start from (x, y) when the path is empty.
+void ensureSubpath(dom::CanvasStyle &s, float x, float y) {
+    if (s.subStart.empty()) newSubpath(s, x, y);
+}
+
+// Line segments for an arc of radius r over |sweep| radians: about 0.35 px
+// of error, at most 128 for a full turn.
+int arcSegments(float r, float sweep) {
+    sweep = std::fabs(sweep);
+    if (sweep <= 0.f) return 0;
+    float step = kTau / 16.f;
+    if (r > 0.35f) step = std::min(step, 2.f * std::acos(1.f - 0.35f / r));
+    step = std::max(step, kTau / 128.f);
+    return std::max(1, (int)std::ceil(sweep / step - 1e-4f));
+}
+
+// The signed sweep from a0 to a1, as the canvas arc() rules define it.
+float arcSweep(float a0, float a1, bool anticlockwise) {
+    if (!anticlockwise) {
+        float d = a1 - a0;
+        if (d >= kTau) return kTau;
+        d = std::fmod(d, kTau);
+        if (d < 0) d += kTau;
+        return d;
+    }
+    float d = a0 - a1;
+    if (d >= kTau) return -kTau;
+    d = std::fmod(d, kTau);
+    if (d < 0) d += kTau;
+    return -d;
+}
+
+void addEllipse(dom::CanvasStyle &s, float cx, float cy, float rx, float ry,
+                float rotation, float a0, float a1, bool anticlockwise) {
+    if (!(rx >= 0.f) || !(ry >= 0.f) || !std::isfinite(cx) || !std::isfinite(cy) ||
+        !std::isfinite(a0) || !std::isfinite(a1) || !std::isfinite(rotation))
+        return;
+    const float sweep = arcSweep(a0, a1, anticlockwise);
+    const float cr = std::cos(rotation), sr = std::sin(rotation);
+    auto point = [&](float t, float &x, float &y) {
+        const float ex = rx * std::cos(t), ey = ry * std::sin(t);
+        x = cx + ex * cr - ey * sr;
+        y = cy + ex * sr + ey * cr;
+    };
+    float x, y;
+    point(a0, x, y);
+    lineToPoint(s, x, y);
+    const int n = arcSegments(std::max(rx, ry), sweep);
+    for (int i = 1; i <= n; ++i) {
+        point(a0 + sweep * (float)i / (float)n, x, y);
+        pushPoint(s, x, y);
+    }
+}
+
+// Segments for a curve whose control polygon is len pixels long.
+int curveSegments(float len) {
+    return std::max(2, std::min(64, (int)std::ceil(std::sqrt(std::max(0.f, len)) * 1.5f)));
+}
+
+void transformPt(const dom::CanvasStyle &s, float x, float y, float &ox, float &oy) {
+    if (!s.hasTransform) {
+        ox = x;
+        oy = y;
+        return;
+    }
+    ox = s.m00 * x + s.m10 * y + s.m02;
+    oy = s.m01 * x + s.m11 * y + s.m12;
+}
+
+void updateHasTransform(dom::CanvasStyle &s) {
+    s.hasTransform = s.m00 != 1 || s.m01 != 0 || s.m10 != 0 ||
+                     s.m11 != 1 || s.m02 != 0 || s.m12 != 0;
+}
+
+// One device-space polygon per sub-path (closing edge implied).
+void devicePolygons(const dom::CanvasStyle &s, std::vector<std::vector<Pt>> &out) {
+    out.clear();
+    for (size_t i = 0, n = subpathCount(s); i < n; ++i) {
+        size_t b, e;
+        bool closed;
+        subpathRange(s, i, b, e, closed);
+        if (e - b < 2) continue;
+        std::vector<Pt> poly;
+        poly.reserve(e - b);
+        for (size_t k = b; k < e; ++k) {
+            Pt p;
+            transformPt(s, s.pathX[k], s.pathY[k], p.x, p.y);
+            poly.push_back(p);
+        }
+        out.push_back(std::move(poly));
+    }
+}
+
+// Winding number (nonzero) or crossing parity (even-odd) at (x, y).
+bool insidePolygons(const std::vector<std::vector<Pt>> &polys, float x, float y,
+                    bool evenOdd) {
+    int winding = 0;
+    for (const auto &poly : polys) {
+        const size_t n = poly.size();
+        for (size_t k = 0; k < n; ++k) {
+            const Pt &a = poly[k], &b = poly[(k + 1) % n];
+            if ((a.y <= y) == (b.y <= y)) continue;
+            const float xi = a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x);
+            if (x < xi) winding += (b.y > a.y) ? 1 : -1;
+        }
+    }
+    return evenOdd ? (winding & 1) != 0 : winding != 0;
+}
+
+inline bool insideTriangle(float px, float py, const float *t) {
+    const float d1 = (px - t[2]) * (t[1] - t[3]) - (t[0] - t[2]) * (py - t[3]);
+    const float d2 = (px - t[4]) * (t[3] - t[5]) - (t[2] - t[4]) * (py - t[5]);
+    const float d3 = (px - t[0]) * (t[5] - t[1]) - (t[4] - t[0]) * (py - t[1]);
+    const bool neg = d1 < 0 || d2 < 0 || d3 < 0;
+    const bool pos = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(neg && pos);
+}
+
+void addTri(std::vector<float> &out, Pt a, Pt b, Pt c) {
+    out.insert(out.end(), {a.x, a.y, b.x, b.y, c.x, c.y});
+}
+
+// A fan around p from direction angle t0 over sweep radians, radius r.
+void addFan(std::vector<float> &out, Pt p, float r, float t0, float sweep) {
+    const int n = std::max(1, arcSegments(r, sweep));
+    Pt prev{p.x + r * std::cos(t0), p.y + r * std::sin(t0)};
+    for (int i = 1; i <= n; ++i) {
+        const float t = t0 + sweep * (float)i / (float)n;
+        Pt cur{p.x + r * std::cos(t), p.y + r * std::sin(t)};
+        addTri(out, p, prev, cur);
+        prev = cur;
+    }
+}
+
+enum class Join { Miter, Round, Bevel };
+enum class Cap { Butt, Round, Square };
+
+void strokePolyline(std::vector<Pt> pts, bool closed, float hw, Join join, Cap cap,
+                    float miterLimit, std::vector<float> &out) {
+    // Drop repeated points: zero-length segments have no direction.
+    std::vector<Pt> p;
+    p.reserve(pts.size());
+    for (const Pt &q : pts) {
+        if (!p.empty() && std::fabs(p.back().x - q.x) < 1e-4f &&
+            std::fabs(p.back().y - q.y) < 1e-4f)
+            continue;
+        p.push_back(q);
+    }
+    if (closed && p.size() > 1 && std::fabs(p.front().x - p.back().x) < 1e-4f &&
+        std::fabs(p.front().y - p.back().y) < 1e-4f)
+        p.pop_back();
+    const size_t n = p.size();
+    if (n == 0) return;
+    if (n == 1) {
+        // A zero-length sub-path still shows its cap.
+        if (closed || cap == Cap::Butt) return;
+        if (cap == Cap::Round) {
+            addFan(out, p[0], hw, 0.f, kTau);
+        } else {
+            const Pt a{p[0].x - hw, p[0].y - hw}, b{p[0].x + hw, p[0].y - hw};
+            const Pt c{p[0].x + hw, p[0].y + hw}, d{p[0].x - hw, p[0].y + hw};
+            addTri(out, a, b, c);
+            addTri(out, a, c, d);
+        }
+        return;
+    }
+    if (closed && n == 2) closed = false;  // a closed 2-point path is one line drawn twice
+    const size_t segs = closed ? n : n - 1;
+    std::vector<Pt> dir(segs);
+    for (size_t i = 0; i < segs; ++i) {
+        const Pt &a = p[i], &b = p[(i + 1) % n];
+        const float dx = b.x - a.x, dy = b.y - a.y;
+        const float len = std::sqrt(dx * dx + dy * dy);
+        dir[i] = {dx / len, dy / len};
+    }
+    for (size_t i = 0; i < segs; ++i) {
+        Pt a = p[i], b = p[(i + 1) % n];
+        const Pt d = dir[i];
+        if (!closed && cap == Cap::Square) {
+            if (i == 0) a = {a.x - d.x * hw, a.y - d.y * hw};
+            if (i == segs - 1) b = {b.x + d.x * hw, b.y + d.y * hw};
+        }
+        const Pt nn{-d.y * hw, d.x * hw};
+        const Pt a0{a.x + nn.x, a.y + nn.y}, a1{a.x - nn.x, a.y - nn.y};
+        const Pt b0{b.x + nn.x, b.y + nn.y}, b1{b.x - nn.x, b.y - nn.y};
+        addTri(out, a0, b0, a1);
+        addTri(out, b0, b1, a1);
+    }
+    // Joins where two segments meet.
+    const size_t firstJoin = closed ? 0 : 1, lastJoin = closed ? n : n - 1;
+    for (size_t k = firstJoin; k < lastJoin; ++k) {
+        const Pt d0 = dir[(k + segs - 1) % segs], d1 = dir[k % segs];
+        const float cross = d0.x * d1.y - d0.y * d1.x;
+        const float dot = d0.x * d1.x + d0.y * d1.y;
+        if (std::fabs(cross) < 1e-6f && dot > 0) continue;  // straight on
+        const float side = cross > 0 ? -1.f : 1.f;           // the outer side
+        const Pt o0{-d0.y * hw * side, d0.x * hw * side};
+        const Pt o1{-d1.y * hw * side, d1.x * hw * side};
+        const Pt c = p[k];
+        if (join == Join::Round) {
+            const float t0 = std::atan2(o0.y, o0.x);
+            float sweep = std::atan2(o1.y, o1.x) - t0;
+            while (sweep > kPi) sweep -= kTau;
+            while (sweep < -kPi) sweep += kTau;
+            addFan(out, c, hw, t0, sweep);
+            continue;
+        }
+        const Pt e0{c.x + o0.x, c.y + o0.y}, e1{c.x + o1.x, c.y + o1.y};
+        const float cosHalf = std::sqrt(std::max(0.f, (1.f + dot) * 0.5f));
+        const float ratio = cosHalf > 1e-6f ? 1.f / cosHalf : 1e9f;
+        if (join == Join::Miter && ratio <= miterLimit) {
+            float mx = o0.x + o1.x, my = o0.y + o1.y;
+            const float ml = std::sqrt(mx * mx + my * my);
+            if (ml > 1e-6f) {
+                mx = mx / ml * hw * ratio;
+                my = my / ml * hw * ratio;
+                const Pt m{c.x + mx, c.y + my};
+                addTri(out, c, e0, m);
+                addTri(out, c, m, e1);
+                continue;
+            }
+        }
+        addTri(out, c, e0, e1);
+    }
+    if (!closed && cap == Cap::Round) {
+        const Pt d0 = dir.front(), d1 = dir.back();
+        addFan(out, p.front(), hw, std::atan2(d0.x, -d0.y), kPi);
+        addFan(out, p.back(), hw, std::atan2(-d1.x, d1.y), kPi);
+    }
+}
+
+// Splits one polyline into the dash pieces of pattern (lengths in pixels).
+void dashPolyline(const std::vector<Pt> &pts, bool closed, const std::vector<float> &pattern,
+                  float offset, std::vector<std::vector<Pt>> &pieces) {
+    float total = 0;
+    for (float v : pattern) total += v;
+    if (total <= 0) return;
+    size_t idx = 0;
+    float left = pattern[0];
+    offset = std::fmod(offset, total);
+    if (offset < 0) offset += total;
+    while (offset > 0) {
+        if (offset >= left) {
+            offset -= left;
+            idx = (idx + 1) % pattern.size();
+            left = pattern[idx];
+        } else {
+            left -= offset;
+            offset = 0;
+        }
+    }
+    std::vector<Pt> cur;
+    if (idx % 2 == 0) cur.push_back(pts[0]);
+    const size_t n = pts.size(), segs = closed ? n : n - 1;
+    for (size_t i = 0; i < segs; ++i) {
+        Pt a = pts[i];
+        const Pt b = pts[(i + 1) % n];
+        float segLen = std::hypot(b.x - a.x, b.y - a.y);
+        while (segLen > 0) {
+            const float step = std::min(segLen, left);
+            const float t = step / segLen;
+            const Pt m{a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t};
+            if (idx % 2 == 0) cur.push_back(m);
+            segLen -= step;
+            left -= step;
+            a = m;
+            if (left <= 1e-5f) {
+                if (idx % 2 == 0 && cur.size() > 1) pieces.push_back(cur);
+                cur.clear();
+                idx = (idx + 1) % pattern.size();
+                left = pattern[idx];
+                if (idx % 2 == 0) cur.push_back(a);
+            }
+        }
+    }
+    if (idx % 2 == 0 && cur.size() > 1) pieces.push_back(cur);
+}
+
+float strokeWidthScale(const dom::CanvasStyle &s) {
+    if (!s.hasTransform) return 1.f;
+    const float sx = std::sqrt(s.m00 * s.m00 + s.m01 * s.m01);
+    const float sy = std::sqrt(s.m10 * s.m10 + s.m11 * s.m11);
+    return std::max(0.001f, (sx + sy) * 0.5f);
+}
+
+// Pixels whose centres the triangles cover, blended once each.
+void rasterizeTriangles(dom::Canvas *c, const std::vector<float> &tris, RGBA color) {
+    if (tris.empty()) return;
+    float minX = tris[0], maxX = tris[0], minY = tris[1], maxY = tris[1];
+    for (size_t i = 0; i + 1 < tris.size(); i += 2) {
+        minX = std::min(minX, tris[i]);
+        maxX = std::max(maxX, tris[i]);
+        minY = std::min(minY, tris[i + 1]);
+        maxY = std::max(maxY, tris[i + 1]);
+    }
+    const int x0 = std::max(0, (int)std::floor(minX)), y0 = std::max(0, (int)std::floor(minY));
+    const int x1 = std::min(c->width - 1, (int)std::ceil(maxX));
+    const int y1 = std::min(c->height - 1, (int)std::ceil(maxY));
+    if (x1 < x0 || y1 < y0) return;
+    const int w = x1 - x0 + 1;
+    std::vector<uint8_t> mask((size_t)w * (y1 - y0 + 1), 0);
+    for (size_t t = 0; t + 5 < tris.size(); t += 6) {
+        const float *tri = &tris[t];
+        const int tx0 = std::max(x0, (int)std::floor(std::min({tri[0], tri[2], tri[4]})));
+        const int tx1 = std::min(x1, (int)std::ceil(std::max({tri[0], tri[2], tri[4]})));
+        const int ty0 = std::max(y0, (int)std::floor(std::min({tri[1], tri[3], tri[5]})));
+        const int ty1 = std::min(y1, (int)std::ceil(std::max({tri[1], tri[3], tri[5]})));
+        for (int y = ty0; y <= ty1; ++y)
+            for (int x = tx0; x <= tx1; ++x)
+                if (insideTriangle(x + 0.5f, y + 0.5f, tri)) mask[(size_t)(y - y0) * w + (x - x0)] = 1;
+    }
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x)
+            if (mask[(size_t)(y - y0) * w + (x - x0)] && insideClip(c, x, y))
+                blendPixel(px(c, x, y), color, c->state.gco);
+}
+} // namespace
+
+size_t subpathCount(const dom::CanvasStyle &s) {
+    if (s.subStart.empty()) return std::min(s.pathX.size(), s.pathY.size()) ? 1 : 0;
+    return s.subStart.size();
+}
+
+void subpathRange(const dom::CanvasStyle &s, size_t i, size_t &begin, size_t &end,
+                  bool &closed) {
+    const size_t n = std::min(s.pathX.size(), s.pathY.size());
+    if (s.subStart.empty()) {
+        begin = 0;
+        end = n;
+        closed = s.pathClosed;
+        return;
+    }
+    begin = std::min<size_t>(s.subStart[i], n);
+    end = i + 1 < s.subStart.size() ? std::min<size_t>(s.subStart[i + 1], n) : n;
+    closed = i < s.subClosed.size() && s.subClosed[i];
+}
+
 void beginPath(dom::Canvas *c) {
     c->state.pathX.clear();
     c->state.pathY.clear();
+    c->state.subStart.clear();
+    c->state.subClosed.clear();
     c->state.pathClosed = false;
 }
+
 void rectPath(dom::Canvas *c, float x, float y, float w, float h) {
-    beginPath(c);
-    c->state.pathX = {x, x + w, x + w, x};
-    c->state.pathY = {y, y, y + h, y + h};
+    dom::CanvasStyle &s = c->state;
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h)) return;
+    normalizePath(s);
+    newSubpath(s, x, y);
+    pushPoint(s, x + w, y);
+    pushPoint(s, x + w, y + h);
+    pushPoint(s, x, y + h);
+    s.subClosed.back() = 1;
+    s.pathClosed = true;
 }
+
 void moveToPath(dom::Canvas *c, float x, float y) {
-    c->state.pathX.clear();
-    c->state.pathY.clear();
-    c->state.pathX.push_back(x);
-    c->state.pathY.push_back(y);
+    dom::CanvasStyle &s = c->state;
+    if (!std::isfinite(x) || !std::isfinite(y)) return;
+    normalizePath(s);
+    // moveTo right after moveTo only moves the lone point.
+    if (!s.subStart.empty() && !s.subClosed.back() && s.pathX.size() - s.subStart.back() == 1) {
+        s.pathX.back() = x;
+        s.pathY.back() = y;
+        return;
+    }
+    newSubpath(s, x, y);
 }
+
 void lineToPath(dom::Canvas *c, float x, float y) {
-    c->state.pathX.push_back(x);
-    c->state.pathY.push_back(y);
+    normalizePath(c->state);
+    lineToPoint(c->state, x, y);
 }
-void arcPath(dom::Canvas *c, float x, float y, float radius, float a0, float a1) {
-    // engine only uses full circles (a0=0, a1=2pi)
-    int segs = 24;
-    c->state.pathX.clear();
-    c->state.pathY.clear();
-    for (int i = 0; i <= segs; i++) {
-        float t = a0 + (a1 - a0) * i / segs;
-        c->state.pathX.push_back(x + radius * std::cos(t));
-        c->state.pathY.push_back(y + radius * std::sin(t));
+
+void arcPath(dom::Canvas *c, float x, float y, float radius, float a0, float a1,
+             bool anticlockwise) {
+    normalizePath(c->state);
+    addEllipse(c->state, x, y, radius, radius, 0.f, a0, a1, anticlockwise);
+}
+
+void ellipsePath(dom::Canvas *c, float x, float y, float rx, float ry,
+                 float rotation, float a0, float a1, bool anticlockwise) {
+    normalizePath(c->state);
+    addEllipse(c->state, x, y, rx, ry, rotation, a0, a1, anticlockwise);
+}
+
+void arcToPath(dom::Canvas *c, float x1, float y1, float x2, float y2, float radius) {
+    dom::CanvasStyle &s = c->state;
+    if (!std::isfinite(x1) || !std::isfinite(y1) || !std::isfinite(x2) ||
+        !std::isfinite(y2) || !(radius >= 0.f))
+        return;
+    normalizePath(s);
+    ensureSubpath(s, x1, y1);
+    float x0, y0;
+    currentPoint(s, x0, y0);
+    const float v1x = x0 - x1, v1y = y0 - y1, v2x = x2 - x1, v2y = y2 - y1;
+    const float l1 = std::sqrt(v1x * v1x + v1y * v1y), l2 = std::sqrt(v2x * v2x + v2y * v2y);
+    const float cross = v1x * v2y - v1y * v2x;
+    if (l1 < 1e-6f || l2 < 1e-6f || radius == 0.f || std::fabs(cross) < 1e-6f * l1 * l2) {
+        lineToPoint(s, x1, y1);
+        return;
+    }
+    const float u1x = v1x / l1, u1y = v1y / l1, u2x = v2x / l2, u2y = v2y / l2;
+    const float cosT = std::max(-1.f, std::min(1.f, u1x * u2x + u1y * u2y));
+    const float theta = std::acos(cosT);  // angle at (x1, y1)
+    const float tangent = radius / std::tan(theta * 0.5f);
+    float bx = u1x + u2x, by = u1y + u2y;
+    const float bl = std::sqrt(bx * bx + by * by);
+    bx /= bl;
+    by /= bl;
+    const float centerDist = radius / std::sin(theta * 0.5f);
+    const float cx = x1 + bx * centerDist, cy = y1 + by * centerDist;
+    const float t1x = x1 + u1x * tangent, t1y = y1 + u1y * tangent;
+    const float t2x = x1 + u2x * tangent, t2y = y1 + u2y * tangent;
+    const float a0 = std::atan2(t1y - cy, t1x - cx), a1 = std::atan2(t2y - cy, t2x - cx);
+    // The short way round (the arc between the tangent points is under pi).
+    const bool anticlockwise = arcSweep(a0, a1, false) > kPi;
+    addEllipse(s, cx, cy, radius, radius, 0.f, a0, a1, anticlockwise);
+}
+
+void quadraticCurvePath(dom::Canvas *c, float cpx, float cpy, float x, float y) {
+    dom::CanvasStyle &s = c->state;
+    if (!std::isfinite(cpx) || !std::isfinite(cpy) || !std::isfinite(x) || !std::isfinite(y)) return;
+    normalizePath(s);
+    ensureSubpath(s, cpx, cpy);
+    float x0, y0;
+    currentPoint(s, x0, y0);
+    const int n = curveSegments(std::hypot(cpx - x0, cpy - y0) + std::hypot(x - cpx, y - cpy));
+    for (int i = 1; i <= n; ++i) {
+        const float t = (float)i / n, u = 1 - t;
+        lineToPoint(s, u * u * x0 + 2 * u * t * cpx + t * t * x,
+                    u * u * y0 + 2 * u * t * cpy + t * t * y);
     }
 }
-void closePath(dom::Canvas *c) { c->state.pathClosed = true; }
 
-void fillPath(dom::Canvas *c) {
+void bezierCurvePath(dom::Canvas *c, float cp1x, float cp1y, float cp2x, float cp2y,
+                     float x, float y) {
+    dom::CanvasStyle &s = c->state;
+    if (!std::isfinite(cp1x) || !std::isfinite(cp1y) || !std::isfinite(cp2x) ||
+        !std::isfinite(cp2y) || !std::isfinite(x) || !std::isfinite(y))
+        return;
+    normalizePath(s);
+    ensureSubpath(s, cp1x, cp1y);
+    float x0, y0;
+    currentPoint(s, x0, y0);
+    const int n = curveSegments(std::hypot(cp1x - x0, cp1y - y0) +
+                                std::hypot(cp2x - cp1x, cp2y - cp1y) +
+                                std::hypot(x - cp2x, y - cp2y));
+    for (int i = 1; i <= n; ++i) {
+        const float t = (float)i / n, u = 1 - t;
+        const float a = u * u * u, b = 3 * u * u * t, cc = 3 * u * t * t, d = t * t * t;
+        lineToPoint(s, a * x0 + b * cp1x + cc * cp2x + d * x,
+                    a * y0 + b * cp1y + cc * cp2y + d * y);
+    }
+}
+
+void roundRectPath(dom::Canvas *c, float x, float y, float w, float h, const float radii[8]) {
+    dom::CanvasStyle &s = c->state;
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h)) return;
+    normalizePath(s);
+    // ul, ur, lr, ll corners as (rx, ry); negative sizes mirror the corners.
+    float r[4][2];
+    for (int i = 0; i < 4; ++i) {
+        r[i][0] = std::max(0.f, std::isfinite(radii[i * 2]) ? radii[i * 2] : 0.f);
+        r[i][1] = std::max(0.f, std::isfinite(radii[i * 2 + 1]) ? radii[i * 2 + 1] : 0.f);
+    }
+    if (w < 0) {
+        x += w;
+        w = -w;
+        std::swap(r[0], r[1]);
+        std::swap(r[2], r[3]);
+    }
+    if (h < 0) {
+        y += h;
+        h = -h;
+        std::swap(r[0], r[3]);
+        std::swap(r[1], r[2]);
+    }
+    float scale = 1.f;
+    auto fit = [&](float side, float a, float b) {
+        if (a + b > side && a + b > 0) scale = std::min(scale, side / (a + b));
+    };
+    fit(w, r[0][0], r[1][0]);
+    fit(w, r[3][0], r[2][0]);
+    fit(h, r[0][1], r[3][1]);
+    fit(h, r[1][1], r[2][1]);
+    for (auto &q : r) {
+        q[0] *= scale;
+        q[1] *= scale;
+    }
+    newSubpath(s, x + r[0][0], y);
+    pushPoint(s, x + w - r[1][0], y);
+    addEllipse(s, x + w - r[1][0], y + r[1][1], r[1][0], r[1][1], 0, -kPi / 2, 0, false);
+    lineToPoint(s, x + w, y + h - r[2][1]);
+    addEllipse(s, x + w - r[2][0], y + h - r[2][1], r[2][0], r[2][1], 0, 0, kPi / 2, false);
+    lineToPoint(s, x + r[3][0], y + h);
+    addEllipse(s, x + r[3][0], y + h - r[3][1], r[3][0], r[3][1], 0, kPi / 2, kPi, false);
+    lineToPoint(s, x, y + r[0][1]);
+    addEllipse(s, x + r[0][0], y + r[0][1], r[0][0], r[0][1], 0, kPi, kPi * 1.5f, false);
+    s.subClosed.back() = 1;
+    s.pathClosed = true;
+}
+
+void closePath(dom::Canvas *c) {
+    dom::CanvasStyle &s = c->state;
+    normalizePath(s);
+    if (!s.subStart.empty()) s.subClosed.back() = 1;
+    s.pathClosed = true;
+}
+
+void fillPath(dom::Canvas *c, bool evenOdd) {
     g_stats.pathCalls++;
-    if (c->state.pathX.size() < 3) return;
+    dom::CanvasStyle &s0 = c->state;
+    normalizePath(s0);
+    if (s0.pathX.size() < 3) return;
+    s0.fillEvenOdd = evenOdd;
+    if (effects::active(s0) && effects::fillPath(c, evenOdd)) return;
     c->version++;
     if (g_backend && g_backend->fillPath(c)) {
         g_stats.gpuPath++;
@@ -2408,43 +2964,75 @@ void fillPath(dom::Canvas *c) {
     syncToCpu(c);
     if (c->state.hasPatternFill && c->state.patternCanvas)
         syncToCpu(c->state.patternCanvas);
-    // simple scanline fill of the polygon
-    float minX = c->state.pathX[0], maxX = minX, minY = c->state.pathY[0], maxY = minY;
-    for (size_t i = 1; i < c->state.pathX.size(); i++) {
-        minX = std::min(minX, c->state.pathX[i]);
-        maxX = std::max(maxX, c->state.pathX[i]);
-        minY = std::min(minY, c->state.pathY[i]);
-        maxY = std::max(maxY, c->state.pathY[i]);
-    }
+    std::vector<std::vector<Pt>> polys;
+    devicePolygons(c->state, polys);
+    if (polys.empty()) return;
+    float minX = polys[0][0].x, maxX = minX, minY = polys[0][0].y, maxY = minY;
+    for (const auto &poly : polys)
+        for (const Pt &p : poly) {
+            minX = std::min(minX, p.x);
+            maxX = std::max(maxX, p.x);
+            minY = std::min(minY, p.y);
+            maxY = std::max(maxY, p.y);
+        }
     const CanvasStyle &s = c->state;
-    for (int j = std::max(0, (int)minY); j < std::min(c->height, (int)maxY + 1); j++) {
-        for (int i = std::max(0, (int)minX); i < std::min(c->width, (int)maxX + 1); i++) {
+    const int y0 = std::max(0, (int)std::floor(minY)), y1 = std::min(c->height - 1, (int)std::ceil(maxY));
+    const int x0 = std::max(0, (int)std::floor(minX)), x1 = std::min(c->width - 1, (int)std::ceil(maxX));
+    for (int j = y0; j <= y1; j++) {
+        for (int i = x0; i <= x1; i++) {
             if (!insideClip(c, i, j)) continue;
-            // even-odd test
-            bool inside = false;
-            for (size_t k = 0, n = c->state.pathX.size(); k < n; k++) {
-                float x1 = c->state.pathX[k], y1 = c->state.pathY[k];
-                float x2 = c->state.pathX[(k + 1) % n], y2 = c->state.pathY[(k + 1) % n];
-                if ((y1 > j) != (y2 > j)) {
-                    float xi = x1 + (j - y1) / (y2 - y1) * (x2 - x1);
-                    if (i < xi) inside = !inside;
-                }
-            }
-            if (inside) {
-                RGBA col = fillColorAt(c, i, j);
-                col.a = uint8_t(col.a * s.globalAlpha);
-                blendPixel(px(c, i, j), col, s.gco);
-            }
+            if (!insidePolygons(polys, i + 0.5f, j + 0.5f, evenOdd)) continue;
+            // Paths sample gradients and patterns at device pixels.
+            RGBA col = fillColorAt(c, i + s.devOffX, j + s.devOffY);
+            col.a = uint8_t(col.a * s.globalAlpha);
+            blendPixel(px(c, i, j), col, s.gco);
         }
     }
     cpuModified(c);
 }
 
+void buildStrokeTriangles(const dom::CanvasStyle &s, std::vector<float> &out) {
+    out.clear();
+    if (!(s.lineWidth > 0)) return;
+    const float scale = strokeWidthScale(s);
+    const float hw = std::max(0.5f, s.lineWidth * 0.5f * scale);
+    const Join join = s.lineJoin == "round" ? Join::Round
+                    : s.lineJoin == "bevel" ? Join::Bevel : Join::Miter;
+    const Cap cap = s.lineCap == "round" ? Cap::Round
+                  : s.lineCap == "square" ? Cap::Square : Cap::Butt;
+    std::vector<float> dash;
+    for (float v : s.lineDash) dash.push_back(v * scale);
+    float dashTotal = 0;
+    for (float v : dash) dashTotal += v;
+    for (size_t i = 0, n = subpathCount(s); i < n; ++i) {
+        size_t b, e;
+        bool closed;
+        subpathRange(s, i, b, e, closed);
+        if (e <= b) continue;
+        std::vector<Pt> pts;
+        pts.reserve(e - b + 1);
+        for (size_t k = b; k < e; ++k) {
+            Pt p;
+            transformPt(s, s.pathX[k], s.pathY[k], p.x, p.y);
+            pts.push_back(p);
+        }
+        if (dashTotal > 0 && pts.size() > 1) {
+            std::vector<std::vector<Pt>> pieces;
+            dashPolyline(pts, closed, dash, s.lineDashOffset * scale, pieces);
+            for (auto &piece : pieces)
+                strokePolyline(std::move(piece), false, hw, join, cap, s.miterLimit, out);
+        } else {
+            strokePolyline(std::move(pts), closed, hw, join, cap, s.miterLimit, out);
+        }
+    }
+}
+
 void strokePath(dom::Canvas *c) {
     g_stats.strokeCalls++;
+    normalizePath(c->state);
     const CanvasStyle &s = c->state;
-    const size_t count = std::min(s.pathX.size(), s.pathY.size());
-    if (count < 2 || s.lineWidth <= 0) return;
+    if (s.pathX.empty() || !(s.lineWidth > 0)) return;
+    if (effects::active(s) && effects::strokePath(c)) return;
 
     c->version++;
     if (g_backend && g_backend->strokePath(c)) {
@@ -2454,55 +3042,45 @@ void strokePath(dom::Canvas *c) {
     }
 
     syncToCpu(c);
-    const float halfWidth = std::max(0.5f, s.lineWidth * 0.5f);
-    RGBA color = {s.strokeR, s.strokeG, s.strokeB,
-                  (uint8_t)(s.strokeA * s.globalAlpha)};
-
-    auto transform = [&s](float x, float y, float &ox, float &oy) {
-        if (!s.hasTransform) {
-            ox = x; oy = y;
-        } else {
-            ox = s.m00 * x + s.m10 * y + s.m02;
-            oy = s.m01 * x + s.m11 * y + s.m12;
-        }
-    };
-
-    for (size_t seg = 1; seg < count; ++seg) {
-        float ax, ay, bx, by;
-        transform(s.pathX[seg - 1], s.pathY[seg - 1], ax, ay);
-        transform(s.pathX[seg], s.pathY[seg], bx, by);
-
-        const float minXf = std::min(ax, bx) - halfWidth - 1.0f;
-        const float maxXf = std::max(ax, bx) + halfWidth + 1.0f;
-        const float minYf = std::min(ay, by) - halfWidth - 1.0f;
-        const float maxYf = std::max(ay, by) + halfWidth + 1.0f;
-        const int minX = std::max(0, (int)std::floor(minXf));
-        const int maxX = std::min(c->width - 1, (int)std::ceil(maxXf));
-        const int minY = std::max(0, (int)std::floor(minYf));
-        const int maxY = std::min(c->height - 1, (int)std::ceil(maxYf));
-
-        const float vx = bx - ax, vy = by - ay;
-        const float len2 = vx * vx + vy * vy;
-        if (len2 < 1e-8f) continue;
-
-        for (int py = minY; py <= maxY; ++py) {
-            for (int px2 = minX; px2 <= maxX; ++px2) {
-                if (!insideClip(c, px2, py)) continue;
-                const float qx = px2 + 0.5f, qy = py + 0.5f;
-                float t = ((qx - ax) * vx + (qy - ay) * vy) / len2;
-                t = std::max(0.0f, std::min(1.0f, t));
-                const float cx = ax + t * vx, cy = ay + t * vy;
-                const float dx = qx - cx, dy = qy - cy;
-                if (dx * dx + dy * dy <= halfWidth * halfWidth)
-                    blendPixel(px(c, px2, py), color, s.gco);
-            }
-        }
-    }
+    std::vector<float> tris;
+    buildStrokeTriangles(s, tris);
+    RGBA color = {s.strokeR, s.strokeG, s.strokeB, (uint8_t)(s.strokeA * s.globalAlpha)};
+    rasterizeTriangles(c, tris, color);
     cpuModified(c);
 }
 
-void clipPath(dom::Canvas *c) {
+void strokeRect(dom::Canvas *c, float x, float y, float w, float h) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h)) return;
+    if (w == 0 && h == 0) return;
+    dom::CanvasStyle &s = c->state;
+    // strokeRect leaves the current path alone.
+    std::vector<float> px0, py0;
+    std::vector<uint32_t> ss0;
+    std::vector<uint8_t> sc0;
+    std::swap(px0, s.pathX);
+    std::swap(py0, s.pathY);
+    std::swap(ss0, s.subStart);
+    std::swap(sc0, s.subClosed);
+    const bool closed0 = s.pathClosed;
+    if (w == 0 || h == 0) {
+        newSubpath(s, x, y);
+        pushPoint(s, x + w, y + h);
+    } else {
+        rectPath(c, x, y, w, h);
+    }
+    strokePath(c);
+    dom::CanvasStyle &s2 = c->state;
+    std::swap(px0, s2.pathX);
+    std::swap(py0, s2.pathY);
+    std::swap(ss0, s2.subStart);
+    std::swap(sc0, s2.subClosed);
+    s2.pathClosed = closed0;
+}
+
+void clipPath(dom::Canvas *c, bool evenOdd) {
     CanvasStyle &s = c->state;
+    normalizePath(s);
+    s.fillEvenOdd = evenOdd;
     const size_t count = std::min(s.pathX.size(), s.pathY.size());
     if (count < 3) return;
 
@@ -2547,12 +3125,30 @@ void clipPath(dom::Canvas *c) {
     s.clipH = std::max(0.0f, maxY - minY);
 }
 
+bool isPointInPath(dom::Canvas *c, float x, float y, bool evenOdd) {
+    normalizePath(c->state);
+    std::vector<std::vector<Pt>> polys;
+    devicePolygons(c->state, polys);
+    return insidePolygons(polys, x, y, evenOdd);
+}
+
+bool isPointInStroke(dom::Canvas *c, float x, float y) {
+    normalizePath(c->state);
+    std::vector<float> tris;
+    buildStrokeTriangles(c->state, tris);
+    for (size_t t = 0; t + 5 < tris.size(); t += 6)
+        if (insideTriangle(x, y, &tris[t])) return true;
+    return false;
+}
+
 void setTransform(dom::Canvas *c, float a, float b, float cc,
                   float d, float e, float f) {
+    if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(cc) ||
+        !std::isfinite(d) || !std::isfinite(e) || !std::isfinite(f))
+        return;
     c->state.m00 = a; c->state.m10 = cc; c->state.m02 = e;
     c->state.m01 = b; c->state.m11 = d; c->state.m12 = f;
-    c->state.hasTransform = a != 1 || b != 0 || cc != 0 ||
-                            d != 1 || e != 0 || f != 0;
+    updateHasTransform(c->state);
 }
 
 // Canvas 2D composes transforms on the right: M' = M * S.
@@ -2562,58 +3158,63 @@ void setTransform(dom::Canvas *c, float a, float b, float cc,
 // so scaling X affects the first column (a,b), while scaling Y affects
 // the second column (c,d).
 void scaleTransform(dom::Canvas *c, float sx, float sy) {
+    if (!std::isfinite(sx) || !std::isfinite(sy)) return;
     c->state.m00 *= sx;
     c->state.m01 *= sx;
     c->state.m10 *= sy;
     c->state.m11 *= sy;
-    c->state.hasTransform =
-        c->state.m00 != 1 || c->state.m01 != 0 ||
-        c->state.m10 != 0 || c->state.m11 != 1 ||
-        c->state.m02 != 0 || c->state.m12 != 0;
+    updateHasTransform(c->state);
 }
 
 // Canvas 2D translation is also post-multiplied: M' = M * T.
 // Therefore the translation vector is expressed in the current basis.
 void translateTransform(dom::Canvas *c, float tx, float ty) {
+    if (!std::isfinite(tx) || !std::isfinite(ty)) return;
     c->state.m02 += c->state.m00 * tx + c->state.m10 * ty;
     c->state.m12 += c->state.m01 * tx + c->state.m11 * ty;
-    c->state.hasTransform =
-        c->state.m00 != 1 || c->state.m01 != 0 ||
-        c->state.m10 != 0 || c->state.m11 != 1 ||
-        c->state.m02 != 0 || c->state.m12 != 0;
+    updateHasTransform(c->state);
+}
+
+void multiplyTransform(dom::Canvas *c, float a, float b, float cc,
+                       float d, float e, float f) {
+    if (!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(cc) ||
+        !std::isfinite(d) || !std::isfinite(e) || !std::isfinite(f))
+        return;
+    dom::CanvasStyle &s = c->state;
+    const float m00 = s.m00, m01 = s.m01, m10 = s.m10, m11 = s.m11;
+    s.m00 = m00 * a + m10 * b;
+    s.m01 = m01 * a + m11 * b;
+    s.m10 = m00 * cc + m10 * d;
+    s.m11 = m01 * cc + m11 * d;
+    s.m02 += m00 * e + m10 * f;
+    s.m12 += m01 * e + m11 * f;
+    updateHasTransform(s);
+}
+
+void rotateTransform(dom::Canvas *c, float angle) {
+    if (!std::isfinite(angle)) return;
+    const float cs = std::cos(angle), sn = std::sin(angle);
+    multiplyTransform(c, cs, sn, -sn, cs, 0, 0);
+}
+
+void resetContext(dom::Canvas *c) {
+    c->state = dom::CanvasStyle{};
+    c->stack.clear();
+    clearRect(c, 0, 0, c->width, c->height);
 }
 
 bool parseColor(const std::string &spec, uint8_t &r, uint8_t &g, uint8_t &b,
                 uint8_t &a) {
     if (spec.empty()) { r = g = b = a = 0; return false; }
-    if (spec[0] == '#') {
-        if (spec.size() == 4) {
-            r = (uint8_t)(std::stoi(spec.substr(1, 1), nullptr, 16) * 17);
-            g = (uint8_t)(std::stoi(spec.substr(2, 1), nullptr, 16) * 17);
-            b = (uint8_t)(std::stoi(spec.substr(3, 1), nullptr, 16) * 17);
-            a = 255;
-            return true;
-        }
-        if (spec.size() == 7) {
-            r = (uint8_t)std::stoi(spec.substr(1, 2), nullptr, 16);
-            g = (uint8_t)std::stoi(spec.substr(3, 2), nullptr, 16);
-            b = (uint8_t)std::stoi(spec.substr(5, 2), nullptr, 16);
-            a = 255;
-            return true;
-        }
-    }
-    if (spec.rfind("rgba(", 0) == 0) {
-        float fr, fg, fb, fa;
-        if (sscanf(spec.c_str(), "rgba(%f,%f,%f,%f)", &fr, &fg, &fb, &fa) == 4) {
-            r = (uint8_t)std::min(255.f, std::max(0.f, fr));
-            g = (uint8_t)std::min(255.f, std::max(0.f, fg));
-            b = (uint8_t)std::min(255.f, std::max(0.f, fb));
-            a = (uint8_t)(std::min(1.f, std::max(0.f, fa)) * 255);
-            return true;
-        }
+    dom::RGBA c;
+    if (parseColorStrict(spec, c)) {
+        r = c.r; g = c.g; b = c.b; a = c.a;
+        return true;
     }
     r = g = b = 0; a = 255;
     return true; // unknown color -> black, don't fail boot
 }
+
+#include "canvas2d_effects.inc"
 
 } // namespace canvas2d

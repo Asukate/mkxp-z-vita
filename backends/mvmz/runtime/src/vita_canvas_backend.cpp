@@ -1852,21 +1852,46 @@ static bool pointInTriangle(const PathPoint &p, const PathPoint &a,
     return !(hasNeg && hasPos);
 }
 
-static bool triangulatePath(const dom::CanvasStyle &s,
-                            std::vector<float> &outVerts) {
-    const size_t rawCount = std::min(s.pathX.size(), s.pathY.size());
-    if (rawCount < 3) return false;
+enum class Tri { Ok, Empty, Failed };
 
+// A fan from points[0] is exact when every fan triangle turns the same way
+// (convex shapes, and pie slices drawn as moveTo(centre) + arc).
+static bool fanTriangulate(const dom::CanvasStyle &s, const std::vector<PathPoint> &points,
+                           std::vector<float> &outVerts) {
+    int sign = 0;
+    for (size_t i = 1; i + 1 < points.size(); ++i) {
+        const float cr = pathCross(points[0], points[i], points[i + 1]);
+        if (std::fabs(cr) < 1e-5f) continue;
+        const int sg = cr > 0 ? 1 : -1;
+        if (sign && sg != sign) return false;
+        sign = sg;
+    }
+    if (!sign) return false;
+    float ax, ay;
+    transformPoint(s, points[0].x, points[0].y, ax, ay);
+    for (size_t i = 1; i + 1 < points.size(); ++i) {
+        float bx, by, cx, cy;
+        transformPoint(s, points[i].x, points[i].y, bx, by);
+        transformPoint(s, points[i + 1].x, points[i + 1].y, cx, cy);
+        outVerts.insert(outVerts.end(), {ax, ay, bx, by, cx, cy});
+    }
+    return true;
+}
+
+// Triangles for sub-path points [begin, end), appended to outVerts.
+static Tri triangulateSubpath(const dom::CanvasStyle &s, size_t begin, size_t end,
+                              std::vector<float> &outVerts) {
     std::vector<PathPoint> points;
-    points.reserve(rawCount);
-    for (size_t i = 0; i < rawCount; ++i) {
+    points.reserve(end - begin);
+    for (size_t i = begin; i < end; ++i) {
         PathPoint p{s.pathX[i], s.pathY[i]};
         if (!points.empty() && samePoint(points.back(), p)) continue;
         points.push_back(p);
     }
     if (points.size() > 2 && samePoint(points.front(), points.back()))
         points.pop_back();
-    if (points.size() < 3) return false;
+    if (points.size() < 3) return Tri::Empty;
+    const size_t startSize = outVerts.size();
 
     float area2 = 0.0f;
     for (size_t i = 0; i < points.size(); ++i) {
@@ -1874,14 +1899,13 @@ static bool triangulatePath(const dom::CanvasStyle &s,
         const PathPoint &z = points[(i + 1) % points.size()];
         area2 += a.x * z.y - z.x * a.y;
     }
-    if (std::fabs(area2) < 1e-5f) return false;
+    if (std::fabs(area2) < 1e-5f) return Tri::Empty;
     const bool ccw = area2 > 0.0f;
 
     std::vector<int> indices(points.size());
     for (size_t i = 0; i < points.size(); ++i) indices[i] = (int)i;
 
-    outVerts.clear();
-    outVerts.reserve((points.size() - 2) * 6);
+    outVerts.reserve(startSize + (points.size() - 2) * 6);
     int guard = 0;
     while (indices.size() > 3 && guard++ < 4096) {
         bool clipped = false;
@@ -1916,7 +1940,10 @@ static bool triangulatePath(const dom::CanvasStyle &s,
             clipped = true;
             break;
         }
-        if (!clipped) return false;
+        if (!clipped) {
+            outVerts.resize(startSize);
+            return fanTriangulate(s, points, outVerts) ? Tri::Ok : Tri::Failed;
+        }
     }
 
     if (indices.size() == 3) {
@@ -1928,6 +1955,35 @@ static bool triangulatePath(const dom::CanvasStyle &s,
         transformPoint(s, bb.x, bb.y, bx, by);
         transformPoint(s, cc.x, cc.y, cx, cy);
         outVerts.insert(outVerts.end(), {ax, ay, bx, by, cx, cy});
+    }
+    return outVerts.size() > startSize ? Tri::Ok : Tri::Empty;
+}
+
+// Every sub-path as triangles. Separate sub-paths are drawn as a union, which
+// is right unless they overlap (holes, even-odd): those go to the CPU fill.
+static bool triangulatePath(const dom::CanvasStyle &s,
+                            std::vector<float> &outVerts) {
+    outVerts.clear();
+    const size_t count = canvas2d::subpathCount(s);
+    struct Box { float x0, y0, x1, y1; };
+    std::vector<Box> boxes;
+    for (size_t i = 0; i < count; ++i) {
+        size_t b, e;
+        bool closed;
+        canvas2d::subpathRange(s, i, b, e, closed);
+        if (e - b < 3) continue;
+        Box box{s.pathX[b], s.pathY[b], s.pathX[b], s.pathY[b]};
+        for (size_t k = b + 1; k < e; ++k) {
+            box.x0 = std::min(box.x0, s.pathX[k]);
+            box.x1 = std::max(box.x1, s.pathX[k]);
+            box.y0 = std::min(box.y0, s.pathY[k]);
+            box.y1 = std::max(box.y1, s.pathY[k]);
+        }
+        for (const Box &o : boxes)
+            if (box.x0 < o.x1 && o.x0 < box.x1 && box.y0 < o.y1 && o.y0 < box.y1)
+                return false;
+        boxes.push_back(box);
+        if (triangulateSubpath(s, b, e, outVerts) == Tri::Failed) return false;
     }
     if (outVerts.size() > 65536u * 6u) {
         cbLog("[canvas] path fill refused: %u floats exceeds the sanity cap\n",
@@ -5023,7 +5079,19 @@ public:
         if (s.hasGradientFill && solidPremultiply) return false;
 
         std::vector<float> verts;
-        if (!triangulatePath(s, verts)) return false;
+        if (!triangulatePath(s, verts)) {
+            // An empty or zero-area path draws nothing; anything else the
+            // GPU cannot triangulate goes to the CPU fill.
+            bool any = false;
+            for (size_t i = 0, n = canvas2d::subpathCount(s); i < n && !any; ++i) {
+                size_t b, e;
+                bool closed;
+                canvas2d::subpathRange(s, i, b, e, closed);
+                any = e - b >= 3;
+            }
+            if (!any) return true;
+            return false;
+        }
 
         GpuCanvas *target = ensureTarget(c);
         if (!target || !beginTarget(c, *target)) return false;
@@ -5064,7 +5132,7 @@ public:
         logSmallOp("strokePath", c, (int)c->state.pathX.size());
         const dom::CanvasStyle &s = c->state;
         const size_t count = std::min(s.pathX.size(), s.pathY.size());
-        if (count < 2 || s.lineWidth <= 0) return true;
+        if (count < 1 || s.lineWidth <= 0) return true;
 
         dom::CanvasStyle strokeStyle = s;
         strokeStyle.hasGradientFill = false;
@@ -5077,37 +5145,10 @@ public:
         bool premultiplyRgb = false;
         if (!applySolidBlend(strokeStyle, premultiplyRgb)) return false;
 
+        // Segments, joins, caps and dashes in canvas pixels (shared with the
+        // CPU stroke).
         std::vector<float> verts;
-        verts.reserve((count - 1) * 12);
-
-        float widthScale = 1.0f;
-        if (s.hasTransform) {
-            const float sx = std::sqrt(s.m00 * s.m00 + s.m01 * s.m01);
-            const float sy = std::sqrt(s.m10 * s.m10 + s.m11 * s.m11);
-            widthScale = std::max(0.001f, (sx + sy) * 0.5f);
-        }
-        const float halfWidth = std::max(0.5f, s.lineWidth * 0.5f * widthScale);
-
-        for (size_t seg = 1; seg < count; ++seg) {
-            float ax, ay, bx, by;
-            transformPoint(s, s.pathX[seg - 1], s.pathY[seg - 1], ax, ay);
-            transformPoint(s, s.pathX[seg], s.pathY[seg], bx, by);
-            const float dx = bx - ax, dy = by - ay;
-            const float len = std::sqrt(dx * dx + dy * dy);
-            if (len < 1e-5f) continue;
-
-            const float nx = -dy / len * halfWidth;
-            const float ny =  dx / len * halfWidth;
-            const float ax0 = ax + nx, ay0 = ay + ny;
-            const float ax1 = ax - nx, ay1 = ay - ny;
-            const float bx0 = bx + nx, by0 = by + ny;
-            const float bx1 = bx - nx, by1 = by - ny;
-
-            verts.insert(verts.end(), {
-                ax0, ay0, bx0, by0, ax1, ay1,
-                bx0, by0, bx1, by1, ax1, ay1
-            });
-        }
+        canvas2d::buildStrokeTriangles(s, verts);
         if (verts.empty()) return true;
 
         GpuCanvas *target = ensureTarget(c);

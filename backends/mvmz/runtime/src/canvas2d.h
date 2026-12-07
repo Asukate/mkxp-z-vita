@@ -292,22 +292,55 @@ float measureText(dom::Canvas *c, const std::string &text);
 bool buildTextRun(dom::Canvas *c, const std::string &text, float x, float y,
                   float maxWidth, bool stroke, TextRun &out, float rasterScale = 1.f);
 
-// Path API (beginPath, rect, arc, closePath, fill, clip).
+// Path API, as in a browser: several sub-paths, curves flattened to lines.
 void beginPath(dom::Canvas *c);
 void rectPath(dom::Canvas *c, float x, float y, float w, float h);
 void moveToPath(dom::Canvas *c, float x, float y);
 void lineToPath(dom::Canvas *c, float x, float y);
-void arcPath(dom::Canvas *c, float x, float y, float radius, float a0, float a1);
+void arcPath(dom::Canvas *c, float x, float y, float radius, float a0, float a1,
+             bool anticlockwise = false);
+void ellipsePath(dom::Canvas *c, float x, float y, float rx, float ry,
+                 float rotation, float a0, float a1, bool anticlockwise);
+void arcToPath(dom::Canvas *c, float x1, float y1, float x2, float y2, float radius);
+void quadraticCurvePath(dom::Canvas *c, float cpx, float cpy, float x, float y);
+void bezierCurvePath(dom::Canvas *c, float cp1x, float cp1y, float cp2x, float cp2y,
+                     float x, float y);
+// radii: x,y of the upper-left, upper-right, lower-right, lower-left corners.
+void roundRectPath(dom::Canvas *c, float x, float y, float w, float h, const float radii[8]);
 void closePath(dom::Canvas *c);
-void fillPath(dom::Canvas *c);
+void fillPath(dom::Canvas *c, bool evenOdd = false);
 void strokePath(dom::Canvas *c);
-void clipPath(dom::Canvas *c);
+void strokeRect(dom::Canvas *c, float x, float y, float w, float h);
+void clipPath(dom::Canvas *c, bool evenOdd = false);
+// x, y in canvas pixels; the path goes through the current transform.
+bool isPointInPath(dom::Canvas *c, float x, float y, bool evenOdd);
+bool isPointInStroke(dom::Canvas *c, float x, float y);
 void setTransform(dom::Canvas *c, float a, float b, float cc,
                   float d, float e, float f);
 void scaleTransform(dom::Canvas *c, float sx, float sy);
 void translateTransform(dom::Canvas *c, float tx, float ty);
+void rotateTransform(dom::Canvas *c, float angle);
+// transform(a, b, c, d, e, f): multiplies the current transform.
+void multiplyTransform(dom::Canvas *c, float a, float b, float cc,
+                       float d, float e, float f);
+// ctx.reset(): default state, empty path and stack, transparent pixels.
+void resetContext(dom::Canvas *c);
+
+// Sub-path i of the current path as [begin, end) point indices.
+size_t subpathCount(const dom::CanvasStyle &s);
+void subpathRange(const dom::CanvasStyle &s, size_t i, size_t &begin, size_t &end,
+                  bool &closed);
+// Triangles (x,y per vertex, canvas pixels) covering stroke() of the current
+// path with the style's width, joins, caps and dashes. Shared by the CPU and
+// GPU strokes.
+void buildStrokeTriangles(const dom::CanvasStyle &s, std::vector<float> &out);
 
 // Color helpers shared with the JS bridge.
+// A CSS color (hex, rgb/rgba, hsl/hsla, names, transparent) as straight
+// RGBA. False for anything else (the caller keeps its old value).
+bool parseColorStrict(const std::string &spec, dom::RGBA &out);
+// True when spec is "none" or a CSS filter list this runtime can draw.
+bool validFilter(const std::string &spec);
 bool parseColor(const std::string &spec, uint8_t &r, uint8_t &g, uint8_t &b,
                 uint8_t &a);
 
