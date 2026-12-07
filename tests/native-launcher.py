@@ -1425,6 +1425,12 @@ class NativeLauncher(unittest.TestCase):
         (p/'To the Moon.rgssad').write_bytes(b'archive')
         self.assertEqual(self.cmd('game', p)[0]['rgss'], 1)
         self.assertEqual(self.cmd('launch', p)['execName'], 'To the Moon')
+        # Some copies (issue 45) add a picker, Launcher.ini + Launcher.rgssad,
+        # whose [Launcher] Game= starts the real game: it is not the game.
+        (p/'Launcher.ini').write_text('[Game]\nLibrary=RGSS104E.dll\nScripts=Data\\Scripts.rxdata\n'
+                                      'Title=Launcher\n\n[Launcher]\nGame=To the Moon\n')
+        (p/'Launcher.rgssad').write_bytes(b'archive')
+        self.assertEqual(self.cmd('launch', p)['execName'], 'To the Moon')
         # Game.ini keeps winning whenever its own data is there.
         for own in ['Game.rgssad', 'Data']:
             q = self.games / ('Kept' + own.replace('.', '')); q.mkdir()

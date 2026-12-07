@@ -576,6 +576,14 @@ Json parseGameIni(const std::string &text) {
   }
   return result;
 }
+bool launcherIni(const std::string &text) {
+  std::istringstream stream(text);
+  std::string line;
+  while (std::getline(stream, line))
+    if (lower(trim(line)) == "[launcher]")
+      return true;
+  return false;
+}
 // RPG Maker MV or MZ, from the files an HTML5 deployment always has: MV's
 // js/rpg_core.js or MZ's js/rmmz_core.js, at the top (MZ, and MV for the
 // web) or under www/ (MV for Windows and Mac). list gives a subfolder's files.
@@ -678,7 +686,12 @@ std::string gameIniName(const std::vector<File> &fs,
     if (f.directory || !suffix(f.name, ".ini") || lower(f.name) == "game.ini" ||
         !relative(f.name) || f.name.find('/') != std::string::npos)
       continue;
-    auto values = parseGameIni(read(f.name));
+    auto text = read(f.name);
+    // A picker's ini (To the Moon's Launcher.ini: [Launcher] Game=To the
+    // Moon) runs a menu that starts the real game, which a Vita can't do.
+    if (launcherIni(text))
+      continue;
+    auto values = parseGameIni(text);
     if (values.as_object().empty() || !gameVersion(values, fs))
       continue;
     if (!game.empty() && !hasData(f.name))
