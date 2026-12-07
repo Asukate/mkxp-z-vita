@@ -75,7 +75,7 @@ extern "C" int vglInitWithCustomThreshold(int pool_size, int width, int height,
                                           int phycont_threshold,
                                           int cdlg_threshold, int msaa);
 #ifndef HARDRPG_BUILD_ID
-#define HARDRPG_BUILD_ID "b127f11b8b82f000d7a570afd6fca604eac9ccf1a7de083ace4698b0ef666667"
+#define HARDRPG_BUILD_ID "ff2ed10ffdf536b4bd9b9297fb3a349b5c5cb331dd72f1c3c921dee7b4a3c14e"
 #endif
 extern "C" __attribute__((used)) const char hardrpg_build_id[] = HARDRPG_BUILD_ID;
 #endif

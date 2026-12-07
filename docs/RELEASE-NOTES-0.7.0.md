@@ -89,3 +89,5 @@ the [compatibility list](COMPATIBILITY.md).
 
 - **Star it on GitHub:** a star at github.com/Asukate/mkxp-z-vita
   helps other PS Vita players find HardRPG.
+
+<!-- c3f063aac730cfa631355c1def5bbccca763aa8a74d2674348f67124c414d984 -->
