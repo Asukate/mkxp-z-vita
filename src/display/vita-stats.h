@@ -18,9 +18,18 @@ public:
     // games run at 40 fps, so 40 is full speed for them.
     void build(int level, int rgssVersion, const PerformanceMetrics::Reading &frames, std::string &headline,
                int &tone, std::vector<hardrpg::View::StatRow> &rows);
+    // The "Full stats" rows below the frame timing: CPU, GPU, memory, battery
+    // and power draw. The MV/MZ overlay adds the same rows under its own.
+    void appendDeviceRows(std::vector<hardrpg::View::StatRow> &rows);
+    // Reads the Vita at most once a second. Without memory it skips the
+    // heap and video memory, which only the game's own thread may read.
+    void sample(bool memory = true);
+    // One line for the power log: clocks, main thread load, battery.
+    std::string logLine();
+    // The thread whose load the CPU row shows (by default the first caller).
+    int thread = -1;
 
 private:
-    void sample();
     uint64_t sampledAt = 0, lastRun = 0;
     int cpu = -1, armMHz = 0, gpuMHz = 0;
     double heapUsed = 0, heapTotal = 0, freeRam = 0, vramUsed = 0, vramTotal = 0;
@@ -28,4 +37,16 @@ private:
     bool charging = false;
     int milliwatts = -1;
     std::deque<std::pair<uint64_t, int>> charge; // (time, mAh), the last few minutes
+    int busMHz = 0, xbarMHz = 0, mAhLeft = -1;
 };
+
+// The power log (setting "Power log", off by default): ux0:/data/hardrpg/power-log.txt, rewritten each time a game
+// starts. A low-priority thread adds a line every 30 seconds with the clocks,
+// the frame rate, how busy the game's main thread is and the battery
+// (charge, temperature, voltage, power drawn), so a hot or shut-down Vita can
+// be checked afterwards. Call start from the game's main thread.
+void vitaPowerLogStart(const char *engine, const std::string &game, bool powerSaving);
+// A frame was shown (counts the frame rate between lines).
+void vitaPowerLogFrame();
+// A line of its own, such as a CPU speed change from the in-game menu.
+void vitaPowerLogNote(const std::string &text);

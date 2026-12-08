@@ -53,11 +53,11 @@ struct InputFeedback {
     s.depth = (u.focus != Focus::Home) + (u.page != Page::Home) + u.home.details +
               (u.home.panel != Home::NoPanel) + u.gameOptions + bool(u.browser) + browserDepth +
               !u.errorReport.empty() + !u.releaseReport.empty() + u.controlsAdvanced + (u.controlsPad > 0) +
-              u.controlPicking + u.controlsTesting + int(u.model.stack.size()) + u.welcome.active + (u.cheatEditRow >= 0);
+              u.controlPicking + u.controlsTesting + int(u.model.stack.size()) + u.welcome.active + (u.cheatEditRow >= 0) + u.powerConfirm;
     s.place = {u.home.target, long(u.home.zone), u.home.toolbarFocus, u.home.topFocus, u.home.panelFocus,
                u.setting, u.gameSetting, u.rtpSelected, u.browserSelected, u.engineFilter, u.aboutScroll,
                u.errorScroll, u.releaseScroll, u.artRow, u.controlPickKey, u.removeStep ? long(u.removeStep) : 0,
-               u.welcome.slide, u.welcome.languageFocus, u.cheatEditDigit};
+               u.welcome.slide, u.welcome.languageFocus, u.cheatEditDigit, u.powerConfirmRow};
     s.values = {u.home.view, u.startView, u.home.sort, u.home.direction, u.home.favouritesOnly, u.home.unplayedOnly,
                 long(u.home.hiddenEngines), u.blurAdult, u.automaticUpdates, long(u.favourites.size()),
                 u.artPick[0], u.artPick[1], u.artPick[2], u.menuSounds, u.themeMusic, u.effectsVolume,
@@ -368,7 +368,7 @@ void UI::search(const std::string &text) {
     query.resize(512);
 }
 void UI::scroll(int rows) {
-  if (homeActive())
+  if (homeActive() || powerConfirm)
     return;
   if (savesPage()) {
     int count = saveRowsCount();
@@ -539,6 +539,14 @@ void UI::sheetTouch(int x, int y) {
         openControlPicker();
       else
         changeControl(1);
+    }
+    return;
+  }
+  if (powerConfirm) {
+    int r = rowAt(sheetRowH, 2);
+    if (r >= 0) {
+      powerConfirmRow = r;
+      action(Button::Cross);
     }
     return;
   }
@@ -1678,7 +1686,59 @@ void UI::changeDisplay(int step, bool reset) {
                 ? trf(inGame ? "Saved for {}. Applied now." : "Saved for {}. Applies on next launch.", {gameEntry.name})
                 : tr("Display settings saved for the next game launch.");
 }
+void UI::answerPowerSaving(bool yes) {
+  powerConfirm = false;
+  if (!yes) {
+    message = tr("Kept full speed.");
+    return;
+  }
+  Json value(true);
+  if (gameOptions)
+    model.changeGameSetting(gameEntry, "powerSaving", value, false);
+  else
+    model.changeDisplay("powerSaving", value);
+  displayValues = gameOptions ? model.gameSettings(gameEntry) : model.display();
+  inGameChanged = inGameChanged || gameOptions;
+  message = gameOptions ? trf(inGame ? "Saved for {}. Applied now." : "Saved for {}. Applies on next launch.", {gameEntry.name})
+                        : tr("Power saving saved for the next game launch.");
+}
 void UI::changeMetrics(int step, bool reset) {
+  if (setting == 5) {
+    // Power log: off unless switched on (asked for when a heat or battery
+    // problem is reported).
+    auto found = displayValues.as_object().find("powerLog");
+    bool on = found != displayValues.as_object().end() && found->second.is_boolean() && found->second.as_boolean();
+    Json value(reset ? false : !on);
+    if (gameOptions)
+      model.changeGameSetting(gameEntry, "powerLog", value, reset);
+    else
+      model.changeDisplay("powerLog", value);
+    displayValues = gameOptions ? model.gameSettings(gameEntry) : model.display();
+    message = gameOptions ? trf("Saved for {}. Applies on next launch.", {gameEntry.name})
+                          : tr("Power log saved for the next game launch.");
+    return;
+  }
+  if (setting == 4) {
+    // CPU speed: full speed unless Power saving was chosen. Turning it on
+    // asks first; turning it off (or the default) needs no question.
+    auto found = displayValues.as_object().find("powerSaving");
+    bool on = found != displayValues.as_object().end() && found->second.is_boolean() && found->second.as_boolean();
+    if (!on && !reset) {
+      powerConfirm = true;
+      powerConfirmRow = 0;
+      message.clear();
+      return;
+    }
+    Json value(false);
+    if (gameOptions)
+      model.changeGameSetting(gameEntry, "powerSaving", value, reset);
+    else
+      model.changeDisplay("powerSaving", value);
+    displayValues = gameOptions ? model.gameSettings(gameEntry) : model.display();
+    message = gameOptions ? trf(inGame ? "Saved for {}. Applied now." : "Saved for {}. Applies on next launch.", {gameEntry.name})
+                          : tr("Full speed saved for the next game launch.");
+    return;
+  }
   if (setting == 1 || setting == 2 || setting == 3) {
     // Fast forward (L+R in game), crash rescue and save backups: on unless
     // switched off.
@@ -2036,6 +2096,15 @@ void UI::action(Button b) {
   try {
     if (welcome.active) {
       welcomeAction(b);
+      return;
+    }
+    if (powerConfirm) {
+      if (b == Button::Up || b == Button::Down)
+        powerConfirmRow = b == Button::Up ? 0 : 1;
+      else if (b == Button::Cross)
+        answerPowerSaving(powerConfirmRow == 1);
+      else if (b == Button::Circle)
+        answerPowerSaving(false);
       return;
     }
     if (homeActive()) {

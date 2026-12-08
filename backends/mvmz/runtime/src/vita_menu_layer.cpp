@@ -4,6 +4,8 @@
 
 #include "vita_shader_binary.h"
 #include "display/fast-forward.h"
+#include "display/vita-stats.h"
+#include "vita-clocks.h"
 #include "input/vita-keyboard.h"
 #include "input/vita_controls.h"
 #include "native_launcher/game_menu.h"
@@ -121,6 +123,8 @@ vita_menu::Settings settingsFromJsonValue(const json5pp::value &v) {
     readBool("integerScalingActive", out.integerScalingActive);
     readBool("fastForward", out.fastForward);
     readBool("crashRescue", out.crashRescue);
+    readBool("powerSaving", out.powerSaving);
+    readBool("powerLog", out.powerLog);
     readInt("smoothScaling", out.smoothScaling, 0, 5);
     readInt("performanceMetrics", out.performanceMetrics, 0, 3);
     readInt("audioBoost", out.audioBoost, 100, 400);
@@ -532,6 +536,7 @@ hardrpg::GameKeyboard g_keyboard;
 GlOverlayTex g_borderIconsTex;
 GlOverlayTex g_ffBadgeTex;
 GlOverlayTex g_statsPanelTex;
+VitaStats g_deviceStats; // its CPU row reads the thread that draws the overlay (the game's)
 GlOverlayTex g_kbPanelTex;
 GlOverlayTex g_kbPreviewTex;
 std::map<uint64_t, GLuint> g_overlayDiscs;
@@ -735,6 +740,18 @@ void updateBorderIcons(int gameX, bool menuLit) {
     g_borderIconsTex.set(img, 0, 0);
 }
 
+void applyPowerSaving(bool powerSaving, bool fromMenu) {
+    hardrpg::applyClocks(powerSaving);
+    if (fromMenu)
+        vitaPowerLogNote(powerSaving ? "CPU speed changed in game: Power saving" : "CPU speed changed in game: Full speed");
+}
+
+void startPowerLog(const std::string &engine, const std::string &game, bool powerSaving) {
+    vitaPowerLogStart(engine.c_str(), game, powerSaving);
+}
+
+void countPowerLogFrame() { vitaPowerLogFrame(); }
+
 void updateStatsPanel(int metricsLevel, int gameX, double fps, double frameMs, double jsMs) {
     if (metricsLevel <= 0) {
         g_statsPanelTex.hide();
@@ -752,20 +769,10 @@ void updateStatsPanel(int metricsLevel, int gameX, double fps, double frameMs, d
         std::snprintf(msBuf, sizeof msBuf, "%.1f / %.1f ms", frameMs, jsMs);
         rows.push_back({"", msBuf, 0});
     }
-    if (metricsLevel >= 3) {
-        char cpu[32];
-        std::snprintf(cpu, sizeof cpu, "%d MHz", scePowerGetArmClockFrequency());
-        rows.push_back({hardrpg::tr("CPU"), cpu, 0});
-        const int bat = scePowerGetBatteryLifePercent();
-        if (bat >= 0) {
-            char batBuf[32];
-            std::snprintf(batBuf, sizeof batBuf, "%d%%", bat);
-            std::string val = batBuf;
-            if (scePowerIsBatteryCharging())
-                val += "\n" + std::string(hardrpg::tr("charging"));
-            rows.push_back({hardrpg::tr("Battery"), val, bat <= 10 ? 3 : bat <= 20 ? 2 : 0});
-        }
-    }
+    // Full stats: the same rows as the RGSS overlay (CPU load and clock,
+    // GPU and video memory, memory, battery with temperature, power drawn).
+    if (metricsLevel >= 3)
+        g_deviceStats.appendDeviceRows(rows);
     const int width = 104;
     const bool inBorder = gameX >= width + 8;
     const hardrpg::Image &panel = view->statsPanel(head, tone, rows, width, !inBorder);

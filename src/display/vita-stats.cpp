@@ -1,7 +1,10 @@
 #include "vita-stats.h"
 #include "native_launcher/i18n.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <ctime>
+#include <mutex>
 #include <malloc.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
@@ -19,14 +22,16 @@ std::string format(const char *pattern, double a, double b = 0) {
 }
 } // namespace
 
-void VitaStats::sample() {
+void VitaStats::sample(bool memory) {
     const uint64_t now = sceKernelGetProcessTimeWide();
     if (sampledAt && now - sampledAt < 1000000)
         return;
+    if (thread < 0)
+        thread = sceKernelGetThreadId();
     // The game's main thread: its run time against the time passed.
     SceKernelThreadInfo info = {};
     info.size = sizeof info;
-    if (sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) >= 0) {
+    if (sceKernelGetThreadInfo(thread, &info) >= 0) {
         const uint64_t run = info.runClocks;
         if (sampledAt && now > sampledAt)
             cpu = int(std::min<uint64_t>(100, (run - lastRun) * 100 / (now - sampledAt)));
@@ -35,15 +40,19 @@ void VitaStats::sample() {
     sampledAt = now;
     armMHz = scePowerGetArmClockFrequency();
     gpuMHz = scePowerGetGpuClockFrequency();
-    struct mallinfo heap = mallinfo();
-    heapUsed = heap.uordblks / 1048576.0;
-    heapTotal = _newlib_heap_size_user / 1048576.0;
-    SceKernelFreeMemorySizeInfo memory = {};
-    memory.size = sizeof memory;
-    if (sceKernelGetFreeMemorySize(&memory) >= 0)
-        freeRam = memory.size_user / 1048576.0;
-    vramTotal = vglMemTotal(VGL_MEM_VRAM) / 1048576.0;
-    vramUsed = vramTotal - vglMemFree(VGL_MEM_VRAM) / 1048576.0;
+    busMHz = scePowerGetBusClockFrequency();
+    xbarMHz = scePowerGetGpuXbarClockFrequency();
+    if (memory) {
+        struct mallinfo heap = mallinfo();
+        heapUsed = heap.uordblks / 1048576.0;
+        heapTotal = _newlib_heap_size_user / 1048576.0;
+        SceKernelFreeMemorySizeInfo free = {};
+        free.size = sizeof free;
+        if (sceKernelGetFreeMemorySize(&free) >= 0)
+            freeRam = free.size_user / 1048576.0;
+        vramTotal = vglMemTotal(VGL_MEM_VRAM) / 1048576.0;
+        vramUsed = vramTotal - vglMemFree(VGL_MEM_VRAM) / 1048576.0;
+    }
     battery = scePowerGetBatteryLifePercent();
     lifeMinutes = scePowerGetBatteryLifeTime();
     int temp = scePowerGetBatteryTemp(); // hundredths of a degree
@@ -53,6 +62,7 @@ void VitaStats::sample() {
     // Power drawn: the charge lost over the last few minutes, at the battery's
     // voltage. The charge is counted in whole mAh, so it needs a minute.
     const int mAh = scePowerGetBatteryRemainCapacity();
+    mAhLeft = mAh;
     if (charging || mAh <= 0) {
         charge.clear();
         milliwatts = -1;
@@ -88,6 +98,11 @@ void VitaStats::build(int level, int rgssVersion, const PerformanceMetrics::Read
                         frames.peakMs > (xp ? 75 : 50) ? 3 : frames.peakMs > (xp ? 37 : 25) ? 2 : 0});
     if (level < 3)
         return;
+    appendDeviceRows(rows);
+}
+
+void VitaStats::appendDeviceRows(std::vector<hardrpg::View::StatRow> &rows) {
+    using hardrpg::tr;
     sample();
     /* One narrow column: each value on its own line under a caption. */
     if (cpu >= 0)
@@ -112,4 +127,88 @@ void VitaStats::build(int level, int rgssVersion, const PerformanceMetrics::Read
                                          : std::string(tr("measuring...")),
                         0});
     }
+}
+
+std::string VitaStats::logLine() {
+    sample(false);
+    char text[200];
+    std::snprintf(text, sizeof text, "CPU %d MHz  bus %d  GPU %d  xbar %d  main thread %d%%  battery %d%%  %.1f C  %d mV  %d mAh",
+                  armMHz, busMHz, gpuMHz, xbarMHz, cpu, battery, tempTenths / 10.0, millivolts, mAhLeft);
+    std::string line = text;
+    if (charging)
+        line += "  charging";
+    else if (milliwatts > 0)
+        line += format("  %.2f W", milliwatts / 1000.0);
+    return line;
+}
+
+namespace {
+const char *const powerLogPath = "ux0:/data/hardrpg/power-log.txt";
+std::atomic<unsigned> powerLogFrames{0};
+std::atomic<bool> powerLogRunning{false};
+std::mutex powerLogWrite;
+uint64_t powerLogStart = 0;
+VitaStats powerLogStats;
+
+void appendPowerLog(const std::string &text) {
+    std::lock_guard<std::mutex> lock(powerLogWrite);
+    const uint64_t seconds = (sceKernelGetProcessTimeWide() - powerLogStart) / 1000000;
+    // Opened and closed for every line, so a sudden shutdown keeps what was
+    // written before it.
+    FILE *f = std::fopen(powerLogPath, "a");
+    if (!f)
+        return;
+    std::fprintf(f, "%3llu:%02llu  %s\n", (unsigned long long)(seconds / 60), (unsigned long long)(seconds % 60),
+                 text.c_str());
+    std::fclose(f);
+}
+
+int powerLogThread(SceSize, void *) {
+    uint64_t last = sceKernelGetProcessTimeWide();
+    unsigned lastFrames = powerLogFrames.load();
+    // The first line after 10 seconds, then one every 30.
+    sceKernelDelayThread(10 * 1000000);
+    for (;;) {
+        const uint64_t now = sceKernelGetProcessTimeWide();
+        const unsigned frames = powerLogFrames.load();
+        const double fps = now > last ? (frames - lastFrames) * 1e6 / double(now - last) : 0;
+        last = now;
+        lastFrames = frames;
+        appendPowerLog(format("%4.1f fps  ", fps) + powerLogStats.logLine());
+        sceKernelDelayThread(30 * 1000000);
+    }
+    return 0;
+}
+} // namespace
+
+void vitaPowerLogStart(const char *engine, const std::string &game, bool powerSaving) {
+    if (powerLogRunning.exchange(true))
+        return;
+    powerLogStart = sceKernelGetProcessTimeWide();
+    powerLogStats.thread = sceKernelGetThreadId();
+    if (FILE *f = std::fopen(powerLogPath, "w")) {
+        char when[32] = "";
+        const std::time_t now = std::time(nullptr);
+        if (const std::tm *utc = std::gmtime(&now))
+            std::strftime(when, sizeof when, "%Y-%m-%d %H:%M UTC", utc);
+        std::fprintf(f,
+                     "HardRPG power log\n%s game: %s\nStarted %s. CPU speed setting: %s.\n"
+                     "Every 30 s: frames per second, clocks in MHz, how busy the game's main thread is, battery "
+                     "charge, temperature, voltage and charge left, and the power drawn (shown after a minute "
+                     "off the charger).\n",
+                     engine, game.c_str(), when, powerSaving ? "Power saving" : "Full speed");
+        std::fclose(f);
+    }
+    appendPowerLog(powerLogStats.logLine());
+    // The lowest user priority: it never competes with the game.
+    const SceUID thread = sceKernelCreateThread("hardrpg_power_log", powerLogThread, 191, 0x4000, 0, 0, nullptr);
+    if (thread >= 0)
+        sceKernelStartThread(thread, 0, nullptr);
+}
+
+void vitaPowerLogFrame() { powerLogFrames.fetch_add(1, std::memory_order_relaxed); }
+
+void vitaPowerLogNote(const std::string &text) {
+    if (powerLogRunning.load())
+        appendPowerLog(text);
 }

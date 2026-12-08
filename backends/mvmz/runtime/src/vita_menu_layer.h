@@ -15,7 +15,16 @@ struct Settings {
     bool fastForward = true;
     int audioBoost = 100;        // 100..400 percent
     bool crashRescue = true;
+    bool powerSaving = false;    // CPU speed: the Vita's default clocks
+    bool powerLog = false;       // write ux0:/data/hardrpg/power-log.txt
 };
+
+// CPU speed: full speed (444 MHz) or the Vita's default clocks. From the
+// in-game menu the change is noted in the power log.
+void applyPowerSaving(bool powerSaving, bool fromMenu);
+// The power log (ux0:/data/hardrpg/power-log.txt, see src/display/vita-stats.h).
+void startPowerLog(const std::string &engine, const std::string &game, bool powerSaving);
+void countPowerLogFrame();
 
 struct MappedInput {
     // Active browser keyCodes currently held by the control profile.

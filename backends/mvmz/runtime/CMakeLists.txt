@@ -368,6 +368,7 @@ if(VITA)
         add_library(hardrpg_menu STATIC
             src/vita_menu_layer.cpp
             ${HARDRPG_LAUNCHER_SOURCES}
+            "${HARDRPG_SRC}/src/display/vita-stats.cpp"
             "${HARDRPG_SRC}/src/vita_pthread_once.c"
         )
         target_include_directories(hardrpg_menu PRIVATE

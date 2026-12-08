@@ -304,6 +304,10 @@ public:
   BrowseMode browseMode = BrowseMode::Games;
   std::unique_ptr<Browser> browser;
   std::string message, missingRtp;
+  // Asked before Power saving turns on: it slows every game down.
+  bool powerConfirm = false;
+  int powerConfirmRow = 0; // 0 keep full speed, 1 use power saving
+  void answerPowerSaving(bool yes);
   std::vector<std::string> errorReport;
   Json displayValues, rtpChoices;
   Entry controlsEntry;
@@ -357,7 +361,11 @@ public:
   void openCheats();
   void cheatRequest(const char *cmd, int row);
   // PC-98 games have no crash rescue (their runtimes keep no quick save).
-  int metricsRows() const { return gameOptions && gameEntry.version == formatPC98 ? 2 : 4; }
+  // RPG Maker 2000/2003 (EasyRPG) sets its own CPU speed and writes no power
+  // log, so it has neither row.
+  int metricsRows() const {
+    return gameOptions && gameEntry.version == formatPC98 ? 2 : gameOptions && gameEntry.version == 4 ? 4 : 6;
+  }
   // The menu opened over a running game (L+R+Start or the corner icon): the
   // game's page with Resume, Controls, Display, Audio, Performance and speed
   // and Back to library. Its changes apply at once (see inGameChanged).

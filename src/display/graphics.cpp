@@ -122,6 +122,7 @@ struct VitaGLTexturePrefix
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
 #include "game-menu-layer.h"
 #include "vita-stats.h"
+#include "vita-clocks.h"
 #include "native_launcher/game_menu.h"
 #include "input/vita_input.h"
 #include <psp2/touch.h>
@@ -1678,6 +1679,13 @@ struct GraphicsPrivate {
         number("performanceMetrics", config.performanceMetrics);
         flag("fastForward", ff);
         flag("crashRescue", config.crashRescue);
+        bool powerSaving = false; // a reset setting is back to full speed
+        flag("powerSaving", powerSaving);
+        if (powerSaving != config.powerSaving) {
+            config.powerSaving = powerSaving;
+            hardrpg::applyClocks(powerSaving);
+            vitaPowerLogNote(powerSaving ? "CPU speed changed in game: Power saving" : "CPU speed changed in game: Full speed");
+        }
         int boost = config.audioBoost;
         if (number("audioBoost", boost) && boost >= 100 && boost <= 400 && boost != config.audioBoost) {
             config.audioBoost = boost;
@@ -2046,6 +2054,9 @@ struct GraphicsPrivate {
         ffWork += nowUs() - ffWaitEnd;
         measureFastForward(true, ffWork);
         ffFrameEnd = nowUs();
+#if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
+        vitaPowerLogFrame();
+#endif
         if (threadData->config.performanceMetrics)
             performanceOverlay.present(uint64_t(double(SDL_GetPerformanceCounter()) *
                                       1000000 / SDL_GetPerformanceFrequency()), vitaStandbyEpoch());

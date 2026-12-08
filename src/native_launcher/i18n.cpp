@@ -1176,6 +1176,28 @@ const Text table[] = {
     {"Switches that are on", "Interruptores activados", "Interruptores ligados"},
     // Cheats: equip note.
     {"<cross> Type how many you want to have. Equip lists it only for characters whose class can use it.", "<cross> Escribe cuántos quieres tener. En Equipar solo aparece para los personajes cuya clase puede usarlo.", "<cross> Digite quantos quer ter. Em Equipar só aparece para personagens cuja classe pode usá-lo."},
+    // Performance and speed: CPU speed.
+    {"CPU speed", "Velocidad de CPU", "Velocidade da CPU"},
+    {"Power saving", "Ahorro de energía", "Economia de energia"},
+    {"Full speed (recommended)", "Máxima (recomendada)", "Máxima (recomendada)"},
+    {"Full speed: CPU 444 MHz, GPU 222 MHz, the fastest speeds Sony lets games use. Recommended.", "Máxima: CPU 444 MHz, GPU 222 MHz, lo más rápido que Sony permite a los juegos. Recomendada.", "Máxima: CPU 444 MHz, GPU 222 MHz, o mais rápido que a Sony permite aos jogos. Recomendada."},
+    {"Power saving: the Vita's default speeds (CPU 333 MHz, GPU 111 MHz). Cooler and longer battery life, but games run noticeably slower. RPG Maker 2000/2003 games always use full speed.", "Ahorro de energía: las velocidades normales de la Vita (CPU 333 MHz, GPU 111 MHz). Menos calor y más batería, pero los juegos van notablemente más lentos. Los juegos de RPG Maker 2000/2003 siempre usan la máxima.", "Economia de energia: as velocidades padrão do Vita (CPU 333 MHz, GPU 111 MHz). Menos calor e mais bateria, mas os jogos ficam bem mais lentos. Jogos de RPG Maker 2000/2003 sempre usam a máxima."},
+    {"Applied now.", "Aplicado ahora.", "Aplicado agora."},
+    {"Applies the next time a game starts.", "Se aplica la próxima vez que empiece un juego.", "Vale a partir da próxima vez que um jogo iniciar."},
+    {"Use Power saving?", "¿Usar ahorro de energía?", "Usar economia de energia?"},
+    {"Every game will run noticeably slower.", "Todos los juegos irán notablemente más lentos.", "Todos os jogos ficarão bem mais lentos."},
+    {"No, keep full speed (recommended)", "No, mantener la máxima (recomendado)", "Não, manter a máxima (recomendado)"},
+    {"Yes, use Power saving", "Sí, usar ahorro de energía", "Sim, usar economia de energia"},
+    {"The CPU drops from 444 to 333 MHz and the GPU from 222 to 111 MHz, the Vita's default speeds.", "La CPU baja de 444 a 333 MHz y la GPU de 222 a 111 MHz, las velocidades normales de la Vita.", "A CPU cai de 444 para 333 MHz e a GPU de 222 para 111 MHz, as velocidades padrão do Vita."},
+    {"Games that ran well before can stutter, slow down, load slower or have other problems.", "Juegos que antes iban bien pueden dar tirones, ir lentos, cargar más despacio o tener otros problemas.", "Jogos que antes rodavam bem podem engasgar, ficar lentos, carregar devagar ou ter outros problemas."},
+    {"Full speed is the fastest mode Sony lets games use, and the one HardRPG is tuned for. Only choose Power saving if your Vita gets too hot or the battery drains too fast.", "La máxima es el modo más rápido que Sony permite a los juegos, y para el que está ajustado HardRPG. Elige ahorro de energía solo si tu Vita se calienta demasiado o la batería se agota muy rápido.", "A máxima é o modo mais rápido que a Sony permite aos jogos, e aquele para o qual o HardRPG foi ajustado. Só escolha economia de energia se o seu Vita esquentar demais ou a bateria acabar rápido demais."},
+    {"Kept full speed.", "Se mantiene la máxima.", "Mantida a máxima."},
+    {"Power saving saved for the next game launch.", "Ahorro de energía guardado para el próximo inicio de un juego.", "Economia de energia salva para a próxima vez que um jogo iniciar."},
+    {"Power log", "Registro de energía", "Registro de energia"},
+    {"Power log saved for the next game launch.", "Registro de energía guardado para el próximo inicio de un juego.", "Registro de energia salvo para a próxima vez que um jogo iniciar."},
+    {"Writes ux0:/data/hardrpg/power-log.txt while a game runs: every 30 seconds the CPU and GPU speeds, frames per second, how busy the game is, and the battery's charge, temperature and power drawn.", "Escribe ux0:/data/hardrpg/power-log.txt mientras un juego está abierto: cada 30 segundos la velocidad de CPU y GPU, los fotogramas por segundo, cuánto trabaja el juego y la carga, temperatura y consumo de la batería.", "Grava ux0:/data/hardrpg/power-log.txt enquanto um jogo roda: a cada 30 segundos a velocidade da CPU e da GPU, os quadros por segundo, o quanto o jogo trabalha e a carga, temperatura e consumo da bateria."},
+    {"Turn it on when asked for it in a heat or battery report. Starting a game replaces the last log, so copy it first.", "Actívalo cuando te lo pidan en un informe de calor o batería. Al iniciar un juego se reemplaza el último registro, así que cópialo antes.", "Ative quando pedirem num relato de calor ou bateria. Iniciar um jogo substitui o último registro, então copie-o antes."},
+    {"Full speed saved for the next game launch.", "Máxima velocidad guardada para el próximo inicio de un juego.", "Velocidade máxima salva para a próxima vez que um jogo iniciar."},
 };
 
 struct CjkText {

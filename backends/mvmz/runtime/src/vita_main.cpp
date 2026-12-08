@@ -1049,6 +1049,7 @@ struct HardRpgDisplaySettings {
     bool fastForward = true;
     int audioBoost = 100;
     bool crashRescue = true;
+    bool powerSaving = false;    // CPU speed: the Vita's default clocks
 };
 
 static HardRpgDisplaySettings g_hrpgSettings;
@@ -1059,7 +1060,12 @@ static bool g_menuWanted = false;
 static bool g_oskWanted = false;
 static bool g_quickExitRequested = false;
 
-static void applyHardRpgSettings(const HardRpgDisplaySettings &st) {
+static void applyHardRpgSettings(const HardRpgDisplaySettings &st, bool fromMenu = false) {
+#ifdef HARDRPG_IN_GAME_MENU
+    // Boot already asked for full speed, so only a change sets the clocks.
+    if (st.powerSaving != g_hrpgSettings.powerSaving)
+        vita_menu::applyPowerSaving(st.powerSaving, fromMenu);
+#endif
     g_hrpgSettings = st;
     vita_audio::setMasterGain(static_cast<float>(st.audioBoost) / 100.0f);
     vita_rescue::setEnabled(st.crashRescue);
@@ -3459,7 +3465,13 @@ int main(int argc, char **argv) {
             ds.fastForward = ms.fastForward;
             ds.audioBoost = ms.audioBoost;
             ds.crashRescue = ms.crashRescue;
+            ds.powerSaving = ms.powerSaving;
             applyHardRpgSettings(ds);
+            if (ms.powerLog)
+                vita_menu::startPowerLog("RPG Maker MV/MZ", selected, ds.powerSaving);
+            logV("[boot] clocks arm=%d bus=%d gpu=%d xbar=%d powerSaving=%d\n", scePowerGetArmClockFrequency(),
+                 scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency(),
+                 scePowerGetGpuXbarClockFrequency(), ds.powerSaving ? 1 : 0);
             vita_menu::loadControlProfile(g_gameKey);
             logV("[boot] HardRPG settings aspect=%d int=%d filter=%d metrics=%d ff=%d boost=%d rescue=%d\n",
                  ds.fixedAspectRatio ? 1 : 0, ds.integerScalingActive ? 1 : 0,
@@ -3670,7 +3682,8 @@ int main(int argc, char **argv) {
                         ds.fastForward = ms.fastForward;
                         ds.audioBoost = ms.audioBoost;
                         ds.crashRescue = ms.crashRescue;
-                        applyHardRpgSettings(ds);
+                        ds.powerSaving = ms.powerSaving;
+                        applyHardRpgSettings(ds, true);
                         logV("[menu] settings aspect=%d int=%d filter=%d metrics=%d ff=%d boost=%d rescue=%d\n",
                              ds.fixedAspectRatio ? 1 : 0, ds.integerScalingActive ? 1 : 0,
                              ds.smoothScaling, ds.performanceMetrics, ds.fastForward ? 1 : 0,
@@ -3909,6 +3922,9 @@ int main(int argc, char **argv) {
         const uint64_t swapStart = sceKernelGetProcessTimeWide();
         perfPresentDrawUs += swapStart - presentStart;
         vglSwapBuffers(GL_FALSE);
+#ifdef HARDRPG_IN_GAME_MENU
+        vita_menu::countPowerLogFrame();
+#endif
         const uint64_t postSwapStart = sceKernelGetProcessTimeWide();
         perfSwapUs += postSwapStart - swapStart;
         vita_canvas_backend::noteScreenTarget();

@@ -54,7 +54,11 @@
 #include "vita_livearea.h"
 #include "vita_error_report.h"
 #include "vita_runtime_log.h"
+#include "vita-clocks.h"
 #include <psp2/power.h>
+#if defined(MKXPZ_PROTO_LAUNCHER)
+#include "display/vita-stats.h"
+#endif
 #endif
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
 #include <cstdio>
@@ -412,6 +416,17 @@ int main(int argc, char *argv[]) {
     vitaDiagLog("BOOTPERF", "config_ready rgss=%d", conf.rgssVersion);
 #ifdef __vita__
     vitaStartupTimerMark("config_ready");
+    /* Process start asked for full speed; the game's CPU speed setting wins. */
+    if (conf.powerSaving)
+        hardrpg::applyClocks(true);
+    fprintf(stderr, "Clocks: CPU %d bus %d GPU %d xbar %d MHz (setting %s)\n", scePowerGetArmClockFrequency(),
+            scePowerGetBusClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency(),
+            conf.powerSaving ? "power saving" : "full speed");
+#if defined(MKXPZ_PROTO_LAUNCHER)
+    if (conf.powerLog)
+        vitaPowerLogStart(conf.rgssVersion == 1 ? "RPG Maker XP" : conf.rgssVersion == 2 ? "RPG Maker VX" : "RPG Maker VX Ace",
+                          conf.gameFolder, conf.powerSaving);
+#endif
 #endif
     vitaDiagLog("CONFIG", "exec=%s game_folder=%s screen=%dx%d current=%s",
                 conf.execName.c_str(), conf.gameFolder.c_str(), conf.defScreenW,

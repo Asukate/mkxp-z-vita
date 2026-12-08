@@ -144,6 +144,8 @@ void Config::read(int argc, char *argv[]) {
         {"performanceMetrics", 0},
         {"fastForward", true},
         {"crashRescue", true},
+        {"powerSaving", false},
+        {"powerLog", false},
         {"audioBoost", 100},
         {"textureDepth", 16},
         {"winResizable", true},
@@ -403,6 +405,8 @@ try { exp } catch (...) {}
     if (performanceMetrics < 0 || performanceMetrics > 3) performanceMetrics = 0;
     SET_OPT(fastForward, boolean);
     SET_OPT(crashRescue, boolean);
+    SET_OPT(powerSaving, boolean);
+    SET_OPT(powerLog, boolean);
     SET_OPT(audioBoost, integer);
     if (audioBoost < 100 || audioBoost > 400)
         audioBoost = 100;

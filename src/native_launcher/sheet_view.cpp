@@ -445,8 +445,23 @@ void View::buildSheet(const UI &u) {
       row(Row::Toggle, "Crash rescue", "", boolean("crashRescue", true));
       row(Row::Toggle, "Save backups", "", boolean("saveBackups", true));
     }
+    if (u.metricsRows() > 4)
+      row(Row::Choice, "CPU speed", boolean("powerSaving", false) ? "Power saving" : "Full speed (recommended)");
+    if (u.metricsRows() > 5)
+      row(Row::Toggle, "Power log", "", boolean("powerLog", false));
     focusRow = u.setting;
-    if (u.setting == 3)
+    if (u.setting == 5)
+      notes = {tr("Writes ux0:/data/hardrpg/power-log.txt while a game runs: every 30 seconds the CPU and GPU speeds, "
+                  "frames per second, how busy the game is, and the battery's charge, temperature and power drawn."),
+               tr("Turn it on when asked for it in a heat or battery report. Starting a game replaces the last log, "
+                  "so copy it first."),
+               tr("Applies the next time a game starts.")};
+    else if (u.setting == 4)
+      notes = {tr("Full speed: CPU 444 MHz, GPU 222 MHz, the fastest speeds Sony lets games use. Recommended."),
+               tr("Power saving: the Vita's default speeds (CPU 333 MHz, GPU 111 MHz). Cooler and longer battery "
+                  "life, but games run noticeably slower. RPG Maker 2000/2003 games always use full speed."),
+               tr(u.inGame ? "Applied now." : "Applies the next time a game starts.")};
+    else if (u.setting == 3)
       notes = {tr("Keeps the save a game replaces, outside the game folder, so an overwritten save can be put back and "
                   "removing a game keeps its saves."),
                tr(u.gameOptions && !u.inGame ? "The saves are on this game's page, Saves." : "The saves are in Settings, Save backups.")};
@@ -498,7 +513,19 @@ void View::buildSheet(const UI &u) {
             hint("btn-triangle-26", "Check again", Button::Triangle), back};
   };
 
-  if (!u.releaseReport.empty()) {
+  if (u.powerConfirm) {
+    section = tr("Performance and speed");
+    title = tr("Use Power saving?");
+    subtitle = tr("Every game will run noticeably slower.");
+    row(Row::Primary, "No, keep full speed (recommended)");
+    row(Row::Danger, "Yes, use Power saving");
+    focusRow = u.powerConfirmRow;
+    notes = {tr("The CPU drops from 444 to 333 MHz and the GPU from 222 to 111 MHz, the Vita's default speeds."),
+             tr("Games that ran well before can stutter, slow down, load slower or have other problems."),
+             tr("Full speed is the fastest mode Sony lets games use, and the one HardRPG is tuned for. Only choose "
+                "Power saving if your Vita gets too hot or the battery drains too fast.")};
+    left = {hint("btn-cross-26", "Answer", Button::Cross), hint("btn-circle-26", "Cancel", Button::Circle)};
+  } else if (!u.releaseReport.empty()) {
     section = tr(u.releaseIsNews ? "What's new" : "Update");
     title = u.releaseIsNews ? std::string("HardRPG ") + HARDRPG_VERSION : "HardRPG " + u.releaseNotice.tag;
     subtitle = u.releaseIsNews ? tr(releaseNewsHeadline) : tr("A newer release is out");
