@@ -550,3 +550,138 @@ HardRPGCompat.add('Langscore CSV and sequential load') do
 
   true
 end
+
+# Event "Script" commands whose text does not parse because a closing quote
+# went missing, as machine and fan translations often leave them: Demoness
+# Litty's English patch writes `$wrkword = "\e> [Uncle]` ... `\e> Splat!`
+# with no `"` after the last line. RGSS on Windows stops with the same
+# SyntaxError, so this goes past it only where the game would otherwise end:
+# the stock interpreter's text (the 355 line and its 655 continuation lines,
+# each ending in a newline) must not compile, and the repair closes the open
+# string at the end of the latest line that makes the whole script compile.
+# A syntax error means none of the script ran, so the command runs again from
+# its first line with the repaired text, which also replaces the event's own
+# copy so the next run is a plain eval.
+module HardRPGEventScriptRepair
+  QUOTES = ['"', "'"].freeze
+
+  def self.compiles?(source)
+    RubyVM::InstructionSequence.compile(source)
+    true
+  rescue SyntaxError
+    false
+  end
+
+  def self.join(lines) = lines.map { |line| "#{line}\n" }.join
+
+  # The repaired lines, or nil when the text compiles already or nothing
+  # below fixes it. Tried in order, the first that compiles wins:
+  # 1. a closing quote at the end of a line, latest line first;
+  # 2. a lost opening quote after `name =`: `"` at the start of the next
+  #    line and at the end of the same or a later one, latest pair first;
+  # 3. a quote lost inside a line (`"Rate)+n+"%)"` for `"Rate)"+n+"%)"`):
+  #    one `"` at each place in a line, latest line, earliest place first.
+  def self.repair(lines)
+    return nil if lines.empty? || compiles?(join(lines))
+    last = lines.size - 1
+    QUOTES.each do |quote|
+      last.downto(0) do |i|
+        found = attempt(lines, i => "#{lines[i]}#{quote}")
+        return found if found
+      end
+    end
+    last.downto(1) do |i|
+      next unless lines[i - 1] =~ /=\s*\z/ # only a value left after `name =`
+      last.downto(i) do |j|
+        changed = { i => "\"#{lines[i]}" }
+        changed[j] = "#{changed[j] || lines[j]}\""
+        found = attempt(lines, changed)
+        return found if found
+      end
+    end
+    last.downto(0) do |i|
+      next unless lines[i].include?('"') # only a line that has quotes already
+      (0...lines[i].size).each do |at|
+        found = attempt(lines, i => lines[i].dup.insert(at, '"'))
+        return found if found
+      end
+    end
+    nil
+  end
+
+  def self.attempt(lines, changed)
+    candidate = lines.dup
+    changed.each { |i, text| candidate[i] = text }
+    compiles?(join(candidate)) ? candidate : nil
+  end
+
+  # The command at list[index] and the 655 lines after it.
+  def self.commands(list, index)
+    first = list[index]
+    return [] unless first && first.code == 355
+    found = [first]
+    found << list[index + found.size] while list[index + found.size]&.code == 655
+    found
+  end
+
+  # Rewrites the event's script text in place; true when it changed.
+  def self.repair_list(list, index)
+    cmds = commands(list, index)
+    fixed = repair(cmds.map { |cmd| cmd.parameters[0].to_s })
+    return false unless fixed
+    cmds.zip(fixed) do |cmd, text|
+      next if cmd.parameters[0] == text
+      HardRPGCompat.report('event script quote repair', "fixed: #{text.strip[0, 60]}")
+      params = cmd.parameters.dup
+      params[0] = text
+      cmd.parameters = params
+    end
+    true
+  end
+
+  module Interpreter
+    def command_355
+      start = @index
+      super
+    rescue SyntaxError
+      # repair_list refuses text that compiles: then the error came from
+      # inside the script (a nested eval) and is the game's own.
+      raise unless @list && HardRPGEventScriptRepair.repair_list(@list, start)
+      @index = start
+      super
+    end
+  end
+end
+
+HardRPGCompat.add('event script quote repair') do
+  changed = false
+  %i[Game_Interpreter Interpreter].each do |name|
+    next unless Object.const_defined?(name)
+    cls = Object.const_get(name)
+    next unless cls.is_a?(Class) && cls.method_defined?(:command_355)
+    next if cls.ancestors.include?(HardRPGEventScriptRepair::Interpreter)
+    cls.prepend(HardRPGEventScriptRepair::Interpreter)
+    changed = true
+  end
+  changed
+end
+
+# A message escape the stock parser cannot read, such as `\ >` (a space
+# typed after the backslash, from Demoness Litty's English patch): VX Ace's
+# obtain_escape_code finds no code and returns nil, and every
+# process_escape_character then stops on nil.upcase, on Windows as well.
+# An empty code matches no escape, so the backslash is dropped and the rest
+# of the line is drawn as text; codes the game knows are untouched.
+module HardRPGEscapeCode
+  def obtain_escape_code(*args)
+    super || ''
+  end
+end
+
+HardRPGCompat.add('unreadable message escape') do
+  next false unless Object.const_defined?(:Window_Base) && Window_Base.is_a?(Class) &&
+                    Window_Base.method_defined?(:obtain_escape_code)
+  next false if Window_Base.ancestors.include?(HardRPGEscapeCode)
+  Window_Base.prepend(HardRPGEscapeCode)
+  true
+end
