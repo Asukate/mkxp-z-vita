@@ -398,6 +398,21 @@ struct ControlProfile {
     return p;
   }
 };
+// RPG Maker MV and MZ have no X, Y or Z buttons: without a profile Start
+// opens the menu and Select is Tab. Their defaults keep that (X sends the
+// X key, which is MV/MZ's menu key), and a profile still holding the RGSS
+// defaults for those two (Y and Z, which MV/MZ ignore) gets them too.
+inline void adaptControlsForWeb(ControlProfile &p) {
+  if (p.buttons[4] == 16 && p.buttons[5] == 15) {
+    p.buttons[4] = controlKeyBase + 43; // Tab key
+    p.buttons[5] = 14;                  // X: the menu
+  }
+}
+inline ControlProfile webControlDefaults() {
+  ControlProfile p;
+  adaptControlsForWeb(p);
+  return p;
+}
 struct ControlContact {
   int id;
   float x, y;
@@ -417,8 +432,136 @@ struct ControlResult {
   bool pointer = false;
   float x = 0.5f, y = 0.5f;
 };
+// Front-screen touch as a mouse, Android style: one finger is the left
+// button where it touches, and two fingers tapped together are one cancel.
+// A lone finger waits briefly (kJoinMs) for a second one before it presses,
+// so a two-finger tap never clicks first; a quick tap inside that wait
+// still clicks, pressed on the frame the finger lifts and released on the
+// next. Contacts are in 0..1 over the area the caller cares about; a first
+// finger landing outside it is ignored until every finger lifts.
+class TouchGesture {
+  enum State { Idle, Pending, Primary, Pair, Ignore } state = Idle;
+  uint64_t since = 0;
+  int primaryId = -1;
+  float x = 0, y = 0, x0 = 0, y0 = 0;
+  bool releaseNext = false;
+  std::vector<std::pair<int, std::pair<float, float>>> starts;
+  float moved = 0;
+  void track(const std::vector<ControlContact> &c) {
+    for (auto &t : c) {
+      bool known = false;
+      for (auto &st : starts)
+        if (st.first == t.id) {
+          known = true;
+          moved = std::max(moved, std::max(std::fabs(t.x - st.second.first),
+                                           std::fabs(t.y - st.second.second)));
+        }
+      if (!known)
+        starts.push_back({t.id, {t.x, t.y}});
+    }
+  }
+
+public:
+  static constexpr uint64_t kJoinMs = 80, kTapMs = 600;
+  static constexpr float kMove = .03f, kTapMove = .06f;
+  struct Out {
+    bool down = false, cancel = false;
+    float x = 0, y = 0;
+  };
+  void reset() {
+    state = Idle;
+    releaseNext = false;
+    starts.clear();
+  }
+  // True while a touch is in progress (pending, pressed or a pair).
+  bool active() const { return state != Idle || releaseNext; }
+  Out update(uint64_t ms, const std::vector<ControlContact> &c) {
+    Out out;
+    out.x = x;
+    out.y = y;
+    if (releaseNext) {
+      releaseNext = false;
+      return out; // the quick tap's release frame
+    }
+    const size_t n = c.size();
+    auto inside = [](const ControlContact &t) {
+      return t.x >= 0 && t.x <= 1 && t.y >= 0 && t.y <= 1;
+    };
+    if (state == Idle) {
+      if (!n)
+        return out;
+      since = ms;
+      starts.clear();
+      moved = 0;
+      if (n >= 2) {
+        state = Pair;
+      } else if (!inside(c[0])) {
+        state = Ignore;
+        return out;
+      } else {
+        state = Pending;
+        primaryId = c[0].id;
+        x = x0 = c[0].x;
+        y = y0 = c[0].y;
+      }
+      track(c);
+    }
+    switch (state) {
+    case Ignore:
+      if (!n)
+        state = Idle;
+      break;
+    case Pending:
+      if (n >= 2) {
+        state = Pair;
+        track(c);
+        break;
+      }
+      if (!n) {
+        // A quick tap: press now, release next frame.
+        state = Idle;
+        releaseNext = true;
+        out.down = true;
+        break;
+      }
+      x = c[0].x;
+      y = c[0].y;
+      if (ms - since >= kJoinMs || std::fabs(x - x0) > kMove ||
+          std::fabs(y - y0) > kMove) {
+        state = Primary;
+        out.down = true;
+      }
+      break;
+    case Primary:
+      if (!n) {
+        state = Idle;
+        break;
+      }
+      for (auto &t : c)
+        if (t.id == primaryId) {
+          x = std::max(0.f, std::min(t.x, 1.f));
+          y = std::max(0.f, std::min(t.y, 1.f));
+        }
+      out.down = true;
+      break;
+    case Pair:
+      track(c);
+      if (!n) {
+        state = Idle;
+        out.cancel = ms - since <= kTapMs && moved <= kTapMove;
+      }
+      break;
+    default:
+      break;
+    }
+    out.x = x;
+    out.y = y;
+    return out;
+  }
+};
 class ControlState {
   bool armed = false, run = false;
+  TouchGesture frontGesture;
   uint16_t previous = 0;
   uint64_t last = 0;
   float px = 0.5f, py = 0.5f;
@@ -469,6 +612,12 @@ class ControlState {
   }
 
 public:
+  // Moves the pointer, e.g. to where a front tap landed while a stick or
+  // the rear pad drives it, so it does not jump back afterwards.
+  void setPointer(float x, float y) {
+    px = std::max(0.f, std::min(x, 1.f));
+    py = std::max(0.f, std::min(y, 1.f));
+  }
   void reset(unsigned reason = 1) {
     (void)reason;
     armed = false;
@@ -480,6 +629,7 @@ public:
     rearKnown.clear();
     zoneOf[0].clear();
     zoneOf[1].clear();
+    frontGesture.reset();
   }
   ControlResult update(const ControlProfile &p, const ControlSample &s) {
     ControlResult out;
@@ -616,14 +766,17 @@ public:
       }
       zoneOf[0] = next;
     }
-    if (p.front == 2 && !s.front.empty()) {
-      auto &c = s.front[0];
-      if (c.x >= 0 && c.x <= 1 && c.y >= 0 && c.y <= 1) {
-        px = c.x;
-        py = c.y;
-        press(38);
-        out.pointer = true;
+    if (p.front == 2) {
+      // The front screen as the mouse; a two-finger tap is Cancel (B).
+      auto g = frontGesture.update(s.milliseconds, s.front);
+      if (g.down || frontGesture.active()) {
+        px = g.x;
+        py = g.y;
       }
+      if (g.down)
+        press(38);
+      if (g.cancel)
+        press(12);
     }
     std::vector<int> now;
     std::vector<std::pair<int, int>> rearZones;

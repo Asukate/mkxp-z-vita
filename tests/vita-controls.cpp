@@ -66,6 +66,11 @@ int main() {
   s.front = {{1, .7f, .2f}};
   s.milliseconds += 16;
   o = state.update(p, s);
+  // The pointer goes to the finger at once; the press waits briefly in case
+  // a second finger joins (a two-finger tap is Cancel).
+  assert(o.pointer && !o.actions[38] && o.x == .7f && o.y == .2f);
+  s.milliseconds += 100;
+  o = state.update(p, s);
   assert(o.pointer && o.actions[38] && o.x == .7f && o.y == .2f);
   s.front.clear();
   s.milliseconds += 16;
@@ -437,6 +442,92 @@ int main() {
     }
     assert(refused);
   }
+  {
+    // MV and MZ: Start keeps the menu and Select keeps Tab; a profile still on
+    // the RGSS defaults for those two gets them, a changed one is kept.
+    ControlProfile web = webControlDefaults();
+    assert(web.buttons[5] == 14 && web.buttons[4] == controlKeyBase + 43);
+    assert(web.buttons[0] == ControlProfile().buttons[0]);
+    ControlProfile old;
+    adaptControlsForWeb(old);
+    assert(old.buttons[5] == 14 && old.buttons[4] == controlKeyBase + 43);
+    ControlProfile mine;
+    mine.buttons[5] = 12;
+    adaptControlsForWeb(mine);
+    assert(mine.buttons[5] == 12 && mine.buttons[4] == 16);
+    // The pointer: right stick moves it, mapped Mouse left presses.
+    ControlProfile pp;
+    pp.enabled = true;
+    pp.rightStick = RightStickPointer;
+    pp.buttons[2] = 38;
+    ControlState ps;
+    ControlSample m;
+    m.milliseconds = 10;
+    ps.update(pp, m);
+    m.rx = 255;
+    m.buttons = 4;
+    m.milliseconds += 40;
+    auto r = ps.update(pp, m);
+    assert(r.pointer && r.x > 0.5f && r.actions[38]);
+  }
+  {
+    // Android-style touch: one finger clicks, two fingers tapped are cancel.
+    using C = std::vector<ControlContact>;
+    TouchGesture g;
+    // A quick tap inside the join wait: pressed on lift, released next frame.
+    assert(!g.update(0, C{{1, .2f, .3f}}).down);
+    auto t = g.update(30, C{});
+    assert(t.down && !t.cancel && t.x == .2f && t.y == .3f);
+    assert(!g.update(46, C{}).down && !g.active());
+    // A held finger presses after the wait and follows the finger.
+    assert(!g.update(100, C{{2, .5f, .5f}}).down);
+    assert(g.update(190, C{{2, .5f, .5f}}).down);
+    t = g.update(206, C{{2, .6f, .5f}});
+    assert(t.down && t.x == .6f);
+    assert(!g.update(222, C{}).down);
+    // A drag presses at once, without waiting.
+    assert(!g.update(300, C{{3, .5f, .5f}}).down);
+    assert(g.update(316, C{{3, .56f, .5f}}).down);
+    g.update(332, C{});
+    // Two fingers landing a frame apart: no click, one cancel on lift.
+    assert(!g.update(400, C{{4, .3f, .5f}}).down);
+    t = g.update(416, C{{4, .3f, .5f}, {5, .7f, .5f}});
+    assert(!t.down && !t.cancel);
+    t = g.update(480, C{{5, .7f, .5f}});
+    assert(!t.down && !t.cancel);
+    t = g.update(496, C{});
+    assert(!t.down && t.cancel);
+    assert(!g.update(512, C{}).cancel);
+    // Two fingers that drag (a swipe) or stay down long are no cancel.
+    g.update(600, C{{6, .3f, .5f}, {7, .7f, .5f}});
+    g.update(616, C{{6, .4f, .5f}, {7, .8f, .5f}});
+    assert(!g.update(632, C{}).cancel);
+    g.update(700, C{{8, .3f, .5f}, {9, .7f, .5f}});
+    assert(!g.update(1400, C{}).cancel);
+    // A first finger outside the area does nothing until all lift.
+    assert(!g.update(1500, C{{10, -.1f, .5f}}).down);
+    assert(!g.update(1600, C{{10, -.1f, .5f}, {11, .5f, .5f}}).cancel);
+    assert(!g.update(1616, C{}).cancel && !g.update(1632, C{}).down);
+    // In a profile's pointer mode (front 2) the pair is Cancel (B).
+    ControlProfile fp;
+    fp.enabled = true;
+    fp.front = 2;
+    ControlState fs;
+    ControlSample f;
+    f.milliseconds = 10;
+    fs.update(fp, f);
+    f.milliseconds = 30;
+    f.front = {{1, .4f, .4f}, {2, .6f, .4f}};
+    auto fr = fs.update(fp, f);
+    assert(!fr.actions[38] && !fr.actions[12]);
+    f.milliseconds = 46;
+    f.front.clear();
+    fr = fs.update(fp, f);
+    assert(fr.actions[12] && !fr.actions[38]);
+    f.milliseconds = 62;
+    fr = fs.update(fp, f);
+    assert(!fr.actions[12]);
+  }
   std::cout << "Control transitions, touch filtering, key mappings, right stick, turbo, profile "
-               "validation and release ordering passed\n";
+               "validation, MV/MZ defaults, pointer, two-finger cancel and release ordering passed\n";
 }

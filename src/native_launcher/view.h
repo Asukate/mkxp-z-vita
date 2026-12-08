@@ -80,6 +80,10 @@ public:
   // buttons in the left border (drawGameButtons: no font needed).
   const Image &keyboardPanel(const GameKeyboard &);
   const Image &keyPreview(const std::string &text, int w, int h);
+  // A drawn touch button of the control profile (front modes 1 and 3) for
+  // the MV/MZ runtime: the same dark box with a light top line and label
+  // that launcher/vita_controls.rb draws in RGSS games.
+  const Image &touchButton(const std::string &text, int w, int h);
   // The achievement popup's card (AchievementToasts::width x height).
   const Image &achievementToast(const AchievementToasts::Toast &);
   bool gpu = false;      // the presenter draws scene; pixels hold nothing
@@ -184,6 +188,7 @@ private:
   int shoulderX[2] = {0, 0}, shoulderY[2] = {0, 0};
   const Image &shoulder(int side, int &x, int &y);
   Layer statsLayer, previewLayer, toastLayer;
+  std::map<std::string, Layer> touchButtonCache;
   std::list<std::pair<std::string, Image>> keyboardImages; // newest first
   void centredLabel(float cx, float cy, const std::string &text, int size);
   const Image *heroShown = nullptr, *heroFading = nullptr;

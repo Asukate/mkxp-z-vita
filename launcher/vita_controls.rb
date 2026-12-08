@@ -3,6 +3,12 @@
 if Input.respond_to?(:vita_controls) && Input.vita_controls[0]
   module HardRPGControlOverlay
     PROFILE = Input.vita_controls.freeze
+    # The pointer: a white arrow with a black outline, tip at (0, 0), the
+    # same pixels as the MV/MZ runtime's arrow.
+    ARROW = ['B', 'BB', 'BWB', 'BWWB', 'BWWWB', 'BWWWWB', 'BWWWWWB', 'BWWWWWWB',
+             'BWWWWWWWB', 'BWWWWWWWWB', 'BWWWWWWWWWB', 'BWWWWWWBBBBB', 'BWWWBWWB',
+             'BWWBBWWB', 'BWB  BWWB', 'BB   BWWB', 'B     BWWB', '      BWWB',
+             '       BB'].freeze
     def self.box(x, y, w, h, label)
       sprite = Sprite.new
       sprite.bitmap = Bitmap.new(w, h)
@@ -35,17 +41,32 @@ if Input.respond_to?(:vita_controls) && Input.vita_controls[0]
         end
         if profile[3]
           @pointer = Sprite.new
-          @pointer.bitmap = Bitmap.new(13, 13)
+          @pointer.bitmap = Bitmap.new(12, ARROW.size)
           @bitmaps << @pointer.bitmap
-          @pointer.bitmap.fill_rect(0, 6, 13, 1, Color.new(255, 255, 255))
-          @pointer.bitmap.fill_rect(6, 0, 1, 13, Color.new(255, 255, 255))
+          ink = { 'B' => Color.new(0, 0, 0), 'W' => Color.new(255, 255, 255) }
+          ARROW.each_with_index do |row, py|
+            row.each_char.with_index do |c, px|
+              @pointer.bitmap.fill_rect(px, py, 1, 1, ink[c]) if ink[c]
+            end
+          end
           @pointer.z = 1_000_000
           @sprites << @pointer
         end
       end
       if @pointer
-        @pointer.x = [[Input.mouse_x, 0].max, w - 1].min - 6
-        @pointer.y = [[Input.mouse_y, 0].max, h - 1].min - 6
+        x = [[Input.mouse_x, 0].max, w - 1].min
+        y = [[Input.mouse_y, 0].max, h - 1].min
+        # Shown while it moves or a mouse button is held, then 2 s later it
+        # fades out over half a second until the next move or click.
+        # Some games replace Input.press? with their own mouse script.
+        held = defined?(Input::MOUSELEFT) &&
+               ((Input.press?(Input::MOUSELEFT) || Input.press?(Input::MOUSERIGHT)) rescue false)
+        if x != @pointer.x || y != @pointer.y || held || !@pointer_moved
+          @pointer_moved = Graphics.frame_count
+        end
+        @pointer.x, @pointer.y = x, y
+        idle = Graphics.frame_count - @pointer_moved
+        @pointer.opacity = idle <= 120 ? 255 : [255 - (idle - 120) * 255 / 30, 0].max
       end
     end
   end

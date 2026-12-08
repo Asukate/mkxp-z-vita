@@ -1444,8 +1444,12 @@ static JSValue js_doc_addEventListener(JSContext *ctx, JSValueConst this_val,
                                        int argc, JSValueConst *argv) {
     if (argc < 2) return JS_UNDEFINED;
     std::string type = toStr(ctx, argv[0]);
+    // Mouse listeners too: TouchInput (MV and MZ) registers mousedown,
+    // mousemove and mouseup on document, and dispatchPointerEvent feeds them
+    // the Vita's touch screen and the control profile's pointer.
     if (type != "keydown" && type != "keyup" && type != "keypress" &&
-        type != "blur")
+        type != "blur" && type != "mousedown" && type != "mousemove" &&
+        type != "mouseup")
         return JS_UNDEFINED;
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue arr = JS_GetPropertyStr(ctx, global, "__keyListeners");
@@ -2244,6 +2248,65 @@ void dispatchKeyEvent(JSContext *ctx, bool isDown, int keyCode) {
         }
     }
     JS_FreeValue(ctx, arr);
+    JS_FreeValue(ctx, global);
+}
+
+// Builds a browser mouse event at a point of the game picture (u, v in 0..1)
+// and calls the document listeners of that type. pageX/pageY are chosen so
+// the game's own Graphics.pageToCanvasX/Y gives back the canvas pixel.
+static const char kPointerEventJs[] =
+    // PIXI's interaction manager tests `event instanceof MouseEvent`, so the
+    // events are MouseEvent objects (a minimal one when the page has none).
+    "(function(){var g=globalThis;"
+    "if(typeof g.MouseEvent!=='function'){g.MouseEvent=function MouseEvent(type,init){"
+    "this.type=type;if(init)for(var k in init)this[k]=init[k];};}"
+    "g.__hrpgPointerEvent=function(type,u,v,button,buttons){"
+    "var G=typeof Graphics!=='undefined'?Graphics:null;"
+    "var w=(G&&(G._width||G.width))||816,h=(G&&(G._height||G.height))||624;"
+    "var cx=Math.min(w-1,Math.max(0,u*w)),cy=Math.min(h-1,Math.max(0,v*h));"
+    "var c=G&&G._canvas;"
+    "if(c&&typeof c.offsetLeft!=='number'){try{c.offsetLeft=0;c.offsetTop=0;}catch(e){}}"
+    "var s=(G&&G._realScale)||1,ox=(c&&c.offsetLeft)||0,oy=(c&&c.offsetTop)||0;"
+    "var px=cx*s+ox,py=cy*s+oy,nop=function(){};"
+    "var ev=Object.create(g.MouseEvent.prototype),f0={type:type,pageX:px,pageY:py,clientX:px,clientY:py,screenX:px,screenY:py,"
+    "x:px,y:py,offsetX:cx,offsetY:cy,button:button,buttons:buttons,which:button+1,"
+    "target:c||null,currentTarget:document,ctrlKey:false,shiftKey:false,altKey:false,"
+    "metaKey:false,defaultPrevented:false,preventDefault:nop,stopPropagation:nop,"
+    "stopImmediatePropagation:nop};for(var k in f0)ev[k]=f0[k];"
+    "var L=g.__keyListeners;if(!L)return;"
+    "for(var i=0;i<L.length;i++){var f=L[i];if(f&&f.__evtType===type){"
+    "try{f.call(document,ev);}catch(e){console.log('[input] error in '+type+' handler: '+e);}}}"
+    "};})();";
+
+void dispatchPointerEvent(JSContext *ctx, const char *type, float u, float v,
+                          int button, int buttons) {
+    if (!ctx) return;
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue fn = JS_GetPropertyStr(ctx, global, "__hrpgPointerEvent");
+    if (!JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        JSValue r = JS_Eval(ctx, kPointerEventJs, sizeof(kPointerEventJs) - 1,
+                            "<pointer-event>", JS_EVAL_TYPE_GLOBAL);
+        if (JS_IsException(r)) JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, r);
+        fn = JS_GetPropertyStr(ctx, global, "__hrpgPointerEvent");
+    }
+    if (JS_IsFunction(ctx, fn)) {
+        JSValue args[5] = {
+            JS_NewString(ctx, type), JS_NewFloat64(ctx, u), JS_NewFloat64(ctx, v),
+            JS_NewInt32(ctx, button), JS_NewInt32(ctx, buttons)};
+        JSValue ret = JS_Call(ctx, fn, JS_UNDEFINED, 5, args);
+        if (JS_IsException(ret)) {
+            JSValue exc = JS_GetException(ctx);
+            const char *msg = JS_ToCString(ctx, exc);
+            printf("[input] pointer %s failed: %s\n", type, msg ? msg : "?");
+            if (msg) JS_FreeCString(ctx, msg);
+            JS_FreeValue(ctx, exc);
+        }
+        JS_FreeValue(ctx, ret);
+        for (JSValue &a : args) JS_FreeValue(ctx, a);
+    }
+    JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, global);
 }
 

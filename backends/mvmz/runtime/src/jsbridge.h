@@ -104,6 +104,11 @@ void dispatchKeyEvent(JSContext *ctx, bool isDown, int keyCode);
 // Dispatch a genuine printable keypress event (Unicode code point).
 void dispatchCharEvent(JSContext *ctx, uint32_t codePoint);
 
+// Dispatch a DOM mouse event ("mousedown", "mousemove", "mouseup") at a point
+// of the game picture, u and v from 0 to 1. button: 0 left, 2 right.
+void dispatchPointerEvent(JSContext *ctx, const char *type, float u, float v,
+                          int button, int buttons);
+
 // Clear RPG Maker Input / TouchInput held state after modal overlays or virtual keyboard close.
 void clearGameInput(JSContext *ctx);
 

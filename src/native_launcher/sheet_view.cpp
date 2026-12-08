@@ -1629,7 +1629,7 @@ void View::buildSheet(const UI &u) {
       static const char *names[] = {"Custom controls", "", "", "", "", "", "", "", "", "", "", "", "",
                                     "Tap to walk", "", "Rear touch pad", "Sticks and pointer", "Test inputs",
                                     "Reset everything"};
-      std::string value = row == 0 ? tr(u.controls.enabled ? "On" : "Off") : row == 13 ? tr(u.controls.tapToWalk ? "On" : "Off")
+      std::string value = row == 0 ? tr(u.controls.enabled ? "On" : "Off") : row == 13 ? (Model::webGame(u.controlsEntry) ? tr("Built in") : tr(u.controls.tapToWalk ? "On" : "Off"))
                           : row == 15 ? u.controlValue(15) : row == 18 ? tr("Back to defaults") : tr("Open");
       std::string key = std::string("mappill|") + names[row] + "|" + value + "|" + languageCode(language());
       auto &l = rowCache[key];

@@ -1056,6 +1056,8 @@ static HardRpgDisplaySettings g_hrpgSettings;
 static std::string g_gameKey;
 static std::string g_gameEngine;
 static int g_lastGameX = 0;
+// Where the first (game) canvas was drawn on the 960x544 screen last frame.
+static float g_gameRectX = 0.f, g_gameRectY = 0.f, g_gameRectW = 960.f, g_gameRectH = 544.f;
 static bool g_menuWanted = false;
 static bool g_oskWanted = false;
 static bool g_quickExitRequested = false;
@@ -2047,6 +2049,7 @@ static bool bootGame(const std::string &root) {
     // libraries or PixiJS v7 (e.g. Karryn's Prison, OMORI) load their exact
     // script list without failing on missing stock files (e.g. fpsmeter.js).
     std::vector<std::string> mvScripts;
+    std::vector<std::string> mvInline; // bodies of inline <script> blocks
     {
         const std::vector<char> htmlBuf = readEntireFile(root + "/index.html");
         const std::string html(htmlBuf.begin(), htmlBuf.end());
@@ -2069,7 +2072,22 @@ static bool bootGame(const std::string &root) {
                 std::string tag = clean.substr(pos, tagEnd - pos);
                 pos = tagEnd + 1;
                 size_t srcPos = tag.find("src=");
-                if (srcPos == std::string::npos) continue;
+                if (srcPos == std::string::npos) {
+                    // An inline <script> block (e.g. Your Turn To Die sets
+                    // $dataFolder there): run it in page order, like a browser.
+                    size_t bodyEnd = clean.find("</script", pos);
+                    if (bodyEnd == std::string::npos) break;
+                    std::string body = clean.substr(pos, bodyEnd - pos);
+                    pos = bodyEnd;
+                    const size_t typePos = tag.find("type=");
+                    if (typePos != std::string::npos &&
+                        tag.find("javascript", typePos) == std::string::npos)
+                        continue;
+                    if (body.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+                    mvScripts.push_back(std::string(1, '\x01') + std::to_string(mvInline.size()));
+                    mvInline.push_back(std::move(body));
+                    continue;
+                }
                 size_t q = srcPos + 4;
                 while (q < tag.size() && (tag[q] == ' ' || tag[q] == '\t')) ++q;
                 if (q >= tag.size() || (tag[q] != '"' && tag[q] != '\'')) continue;
@@ -2086,8 +2104,14 @@ static bool bootGame(const std::string &root) {
             }
         }
     }
-    if (mvScripts.empty()) {
-        mvScripts = {
+    size_t mvSrcCount = 0;
+    for (const std::string &s : mvScripts)
+        if (s.empty() || s[0] != '\x01') ++mvSrcCount;
+    if (mvSrcCount == 0) {
+        mvScripts.erase(std::remove_if(mvScripts.begin(), mvScripts.end(),
+                                       [](const std::string &s) { return !s.empty() && s[0] != '\x01'; }),
+                        mvScripts.end());
+        mvScripts.insert(mvScripts.end(), {
             "libs/pixi.js",
             "libs/pixi-tilemap.js",
             "libs/pixi-picture.js",
@@ -2100,7 +2124,7 @@ static bool bootGame(const std::string &root) {
             "rpg_scenes.js",
             "rpg_sprites.js",
             "rpg_windows.js",
-        };
+        });
     }
     // Load plugins.js first so background SD prefetch of js/plugins/*.js runs
     // in parallel while pixi + rpg_*.js evaluate on the main thread.
@@ -2108,6 +2132,23 @@ static bool bootGame(const std::string &root) {
     logV("[boot] MV scripts (%u from %s)\n", (unsigned)mvScripts.size(),
          mvScripts.size() > 13 ? "index.html" : "index.html/default");
     for (const std::string &s : mvScripts) {
+        if (!s.empty() && s[0] == '\x01') {
+            const std::string &code = mvInline[std::stoul(s.substr(1))];
+            JSValue r = JS_Eval(g_ctx, code.c_str(), code.size(), "<index.html inline>",
+                                JS_EVAL_TYPE_GLOBAL);
+            if (JS_IsException(r)) {
+                // A browser reports the error and goes on with the page.
+                JSValue exc = JS_GetException(g_ctx);
+                const char *msg = JS_ToCString(g_ctx, exc);
+                logV("[boot] inline index.html script error: %s\n", msg ? msg : "?");
+                if (msg) JS_FreeCString(g_ctx, msg);
+                JS_FreeValue(g_ctx, exc);
+            } else {
+                logV("[boot] ran inline index.html script (%u bytes)\n", (unsigned)code.size());
+            }
+            JS_FreeValue(g_ctx, r);
+            continue;
+        }
         if (!loadScript(jsDir + "/" + s)) return false;
         if (s == "libs/pixi.js") {
             static const char kGuardPixi[] =
@@ -2712,8 +2753,103 @@ static void startPadSampler() {
     logV("[input] pad sampler %s\n", th >= 0 ? "on" : "failed");
 }
 
+// Mouse pointer the game sees (MV/MZ TouchInput listens to document mouse
+// events). Fed by the front touch screen, or by the control profile's
+// pointer (touch, rear trackpad, right stick) and Mouse left/right mappings.
+struct PointerState {
+    bool known = false;
+    float u = 0.5f, v = 0.5f; // game picture, 0..1
+    bool left = false, right = false;
+};
+static PointerState g_ptr;
+
+static void updatePointer(bool has, float u, float v, bool left, bool right) {
+    if (!g_ctx) return;
+    u = std::max(0.f, std::min(u, 1.f));
+    v = std::max(0.f, std::min(v, 1.f));
+    if (!has && !g_ptr.known) left = right = false;
+    const int buttons = (left ? 1 : 0) | (right ? 2 : 0);
+    if (has && (!g_ptr.known || std::fabs(u - g_ptr.u) > 1e-4f || std::fabs(v - g_ptr.v) > 1e-4f)) {
+        g_ptr.known = true;
+        g_ptr.u = u;
+        g_ptr.v = v;
+        jsbridge::dispatchPointerEvent(g_ctx, "mousemove", u, v, 0, buttons);
+    }
+    if (left != g_ptr.left)
+        jsbridge::dispatchPointerEvent(g_ctx, left ? "mousedown" : "mouseup", g_ptr.u, g_ptr.v, 0, buttons);
+    if (right != g_ptr.right)
+        jsbridge::dispatchPointerEvent(g_ctx, right ? "mousedown" : "mouseup", g_ptr.u, g_ptr.v, 2, buttons);
+    g_ptr.left = left;
+    g_ptr.right = right;
+}
+
+// Plain front touch as the mouse, Android style (hardrpg::TouchGesture): one
+// finger is the left button where it touches, two fingers tapped together
+// are a right click, MV/MZ's cancel. A touch that starts outside the game
+// picture (black borders) is ignored. Returns true while touch owns the
+// pointer, so a stick or rear-pad pointer leaves it alone meanwhile.
+static bool g_touchOwnsPointer = false;
+static bool updateTouchPointer(bool overlayCaptured) {
+#ifdef HARDRPG_IN_GAME_MENU
+    vita_menu::TouchPoint points[SCE_TOUCH_MAX_REPORT];
+#else
+    struct { int id; float x, y; } points[SCE_TOUCH_MAX_REPORT];
+#endif
+    int count = 0;
+    SceTouchData tdata{};
+    const bool off = overlayCaptured || g_gameRectW <= 0.f || g_gameRectH <= 0.f;
+    if (!off && sceTouchPeek(SCE_TOUCH_PORT_FRONT, &tdata, 1) >= 0) {
+        for (unsigned i = 0; i < tdata.reportNum && i < SCE_TOUCH_MAX_REPORT; ++i)
+            points[count++] = {(int)tdata.report[i].id,
+                               (tdata.report[i].x * 0.5f - g_gameRectX) / g_gameRectW,
+                               (tdata.report[i].y * 0.5f - g_gameRectY) / g_gameRectH};
+    }
+#ifdef HARDRPG_IN_GAME_MENU
+    const auto g = vita_menu::frontTouchGesture(sceKernelGetProcessTimeWide() / 1000,
+                                                points, count, off);
+#else
+    // Without the HardRPG layer: one finger as the left button, no gestures.
+    struct { bool down, cancel, active; float x, y; } g{false, false, false, 0.f, 0.f};
+    if (count > 0 && (g_touchOwnsPointer || (points[0].x >= 0.f && points[0].x <= 1.f &&
+                                             points[0].y >= 0.f && points[0].y <= 1.f))) {
+        g.down = g.active = true;
+        g.x = std::max(0.f, std::min(points[0].x, 1.f));
+        g.y = std::max(0.f, std::min(points[0].y, 1.f));
+    }
+#endif
+    bool owns = g.active;
+    if (g.down) {
+        updatePointer(true, g.x, g.y, true, false);
+#ifdef HARDRPG_IN_GAME_MENU
+        vita_menu::syncPointer(g.x, g.y);
+#endif
+        g_touchOwnsPointer = true;
+        owns = true;
+    } else if (g_touchOwnsPointer) {
+        updatePointer(false, 0.f, 0.f, false, false); // the finger lifted
+        g_touchOwnsPointer = false;
+        owns = true;
+    }
+    if (g.cancel && g_ctx) {
+        jsbridge::dispatchPointerEvent(g_ctx, "mousedown", g_ptr.u, g_ptr.v, 2, 2);
+        jsbridge::dispatchPointerEvent(g_ctx, "mouseup", g_ptr.u, g_ptr.v, 2, 0);
+        owns = true;
+    }
+    return owns;
+}
+
+static void releasePointer() {
+    if (!g_ctx) return;
+    if (g_ptr.left)
+        jsbridge::dispatchPointerEvent(g_ctx, "mouseup", g_ptr.u, g_ptr.v, 0, g_ptr.right ? 2 : 0);
+    if (g_ptr.right)
+        jsbridge::dispatchPointerEvent(g_ctx, "mouseup", g_ptr.u, g_ptr.v, 2, 0);
+    g_ptr.left = g_ptr.right = false;
+}
+
 static void releaseAllHeldKeys() {
     if (!g_ctx) return;
+    releasePointer();
     flushPendingReleases();
     for (int i = 0; i < kBtnMapLen; ++i) {
         if (g_prevPadButtons & kBtnMap[i].sce)
@@ -2850,7 +2986,26 @@ static void pollInput() {
     const bool chordModifier = (liveButtons & (SCE_CTRL_START | SCE_CTRL_SELECT)) != 0;
 
     if (vita_menu::customControlsEnabled()) {
-        auto mapped = vita_menu::pollMappedControls(pad, true, true);
+        vita_menu::GameRect gameRect{g_gameRectX, g_gameRectY, g_gameRectW, g_gameRectH};
+        auto mapped = vita_menu::pollMappedControls(pad, true, true, &gameRect);
+        vita_menu::updateTouchButtons(gameRect);
+        if (mapped.pointer) {
+            // A stick / rear-pad pointer; a front tap still clicks where it
+            // lands when the profile gives the front screen nothing else.
+            const bool touched = !vita_menu::profileUsesFrontTouch() &&
+                                 updateTouchPointer(vita_menu::overlayTouchCaptured());
+            if (!touched)
+                updatePointer(true, mapped.px, mapped.py, mapped.mouseLeft, mapped.mouseRight);
+        } else if (!vita_menu::profileUsesFrontTouch()) {
+            updateTouchPointer(vita_menu::overlayTouchCaptured());
+        } else {
+            updatePointer(false, 0.f, 0.f, mapped.mouseLeft, mapped.mouseRight);
+        }
+        const bool cursor = mapped.pointer && vita_menu::pointerCursorWanted() && g_ptr.known;
+        vita_menu::setPointerCursor(cursor,
+            (int)std::lround(g_gameRectX + g_ptr.u * g_gameRectW),
+            (int)std::lround(g_gameRectY + g_ptr.v * g_gameRectH),
+            g_ptr.left || g_ptr.right);
         vita_menu::updateFastForward(lHeld, rHeld, chordModifier, mapped.fastForward);
         // Dispatch keydown for newly held codes, defer keyup for released codes.
         for (int kc : mapped.keyCodes) {
@@ -2871,6 +3026,9 @@ static void pollInput() {
         return;
     }
     vita_menu::updateFastForward(lHeld, rHeld, chordModifier, false);
+    vita_menu::setPointerCursor(false, 0, 0);
+    vita_menu::updateTouchButtons(vita_menu::GameRect{0.f, 0.f, 0.f, 0.f});
+    updateTouchPointer(vita_menu::overlayTouchCaptured());
     // Suppress game buttons while L+R are held together for chords / fast-forward.
     if (lHeld && rHeld) {
         pad.buttons &= ~(SCE_CTRL_LTRIGGER | SCE_CTRL_RTRIGGER | SCE_CTRL_START | SCE_CTRL_SELECT);
@@ -3262,6 +3420,10 @@ static void presentGameCanvases(bool nativeMovieBlocking) {
         const bool up = firstCanvas && g_hrpgSettings.smoothScaling == 5 && presentScale > 1.01f;
         if (firstCanvas) {
             g_lastGameX = (int)px;
+            g_gameRectX = px;
+            g_gameRectY = py;
+            g_gameRectW = dw;
+            g_gameRectH = dh;
 #ifdef HARDRPG_IN_GAME_MENU
             if (g_gameKey.size() == 16)
                 vita_menu::updateBorderIcons(g_lastGameX, false);

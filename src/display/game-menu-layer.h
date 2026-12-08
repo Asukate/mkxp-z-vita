@@ -46,6 +46,11 @@ class GameMenuLayer {
     // The in-game keyboard's frosted glass: the game behind it, halved
     // twice into small targets and stretched back (bilinear), which blurs.
     GLuint glassProgram = 0;
+    // Brightness cap for glass behind white text (0 = none). Over a bright
+    // game the frosted glass turns dark grey so the labels stay readable;
+    // over a dark one nothing changes.
+    GLint glassCap = -1;
+    static constexpr float textGlassCap = 0.36f;
     GLint glassRect = -1, glassUv = -1, glassShape = -1, glassImage = -1;
     bool glassFailed = false, glassFresh = false;
     TEXFBO glassHalf, glassQuarter;
@@ -301,8 +306,10 @@ public:
             "void main(){local=corner;tc=mix(uv.xy,uv.zw,corner);vec2 p=rect.xy+corner*rect.zw;"
             "gl_Position=vec4(p.x/480.0-1.0,1.0-p.y/272.0,0.0,1.0);}",
             "precision mediump float; varying vec2 local; varying vec2 tc; uniform sampler2D image; "
-            "uniform vec3 shape; "
+            "uniform vec3 shape; uniform float cap; "
             "void main(){vec4 c=texture2D(image,tc);"
+            "float l=dot(c.rgb,vec3(0.299,0.587,0.114));"
+            "if(cap>0.0&&l>cap){c.rgb*=cap/l;}"
             "vec2 p=local*shape.xy; vec2 q=min(p,shape.xy-p); float r=shape.z; float k=1.0;"
             "if(q.x<r&&q.y<r){k=clamp(r+0.5-length(vec2(r,r)-q),0.0,1.0);}"
             "gl_FragColor=vec4(c.rgb*k,k);}",
@@ -316,6 +323,7 @@ public:
         glassUv = glGetUniformLocation(glassProgram, "uv");
         glassShape = glGetUniformLocation(glassProgram, "shape");
         glassImage = glGetUniformLocation(glassProgram, "image");
+        glassCap = glGetUniformLocation(glassProgram, "cap");
         try {
             for (TEXFBO *t : {&glassHalf, &glassQuarter}) {
                 const auto area = hardrpg::GameKeyboard::glassArea();
@@ -350,6 +358,7 @@ public:
         glState.blend.pushSet(false);
         glState.program.set(glassProgram);
         glUniform1i(glassImage, 0);
+        glUniform1f(glassCap, 0.f); // blur passes copy the game as it is
         gl.ActiveTexture(GL_TEXTURE0);
         glBindBuffer(GL_ARRAY_BUFFER, unitSquare);
         glEnableVertexAttribArray(0);
@@ -431,9 +440,11 @@ public:
             const auto area = toastArea();
             glState.program.set(glassProgram);
             glUniform1i(glassImage, 0);
+            glUniform1f(glassCap, textGlassCap);
             glBindTexture(GL_TEXTURE_2D, toastQuarter.tex.gl);
             glassQuad(x, y, w, h, (x - area.x) / area.w, (y - area.y) / area.h, (x + w - area.x) / area.w,
                       (y + h - area.y) / area.h, 16);
+            glUniform1f(glassCap, 0.f);
             glState.program.set(program);
         } else
             quad(x, y, w, h, 0.05f, 0.06f, 0.08f, 0.55f * std::max(alpha, 0.4f), 16, nullptr);
@@ -468,6 +479,7 @@ public:
         glState.blend.pushSet(false);
         glState.program.set(glassProgram);
         glUniform1i(glassImage, 0);
+        glUniform1f(glassCap, 0.f); // blur passes copy the game as it is
         gl.ActiveTexture(GL_TEXTURE0);
         glBindBuffer(GL_ARRAY_BUFFER, unitSquare);
         glEnableVertexAttribArray(0);
@@ -518,9 +530,11 @@ public:
         if (glassFresh && glassProgram) {
             glState.program.set(glassProgram);
             glUniform1i(glassImage, 0);
+            glUniform1f(glassCap, textGlassCap);
             glBindTexture(GL_TEXTURE_2D, glassQuarter.tex.gl);
             for (const auto &p : layout.panels)
                 frosted(p, 16);
+            glUniform1f(glassCap, 0.f);
             glState.program.set(program);
         } else {
             // No blur this frame (or none at all): a darker tint instead.
@@ -540,8 +554,10 @@ public:
         if (showPreview) {
             if (glassFresh && glassProgram) {
                 glState.program.set(glassProgram);
+                glUniform1f(glassCap, textGlassCap);
                 glBindTexture(GL_TEXTURE_2D, glassQuarter.tex.gl);
                 frosted(previewAt, 12);
+                glUniform1f(glassCap, 0.f);
                 glState.program.set(program);
             } else {
                 quad(previewAt.x, previewAt.y, previewAt.w, previewAt.h, 0.05f, 0.06f, 0.08f, 0.55f, 12, nullptr);

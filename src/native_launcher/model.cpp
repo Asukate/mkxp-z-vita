@@ -1618,8 +1618,16 @@ void Model::removeSearchFolder(const std::string &p) {
 }
 ControlProfile Model::controls(const Entry &entry) const {
   auto path=paths.at("controls/"+key(entry.node.identity(paths))+".json");
-  if(!regular(path))return {};
-  return ControlProfile::parse(json5pp::parse(readFile(path,8192)));
+  if(!regular(path))return defaultControls(entry);
+  auto profile=ControlProfile::parse(json5pp::parse(readFile(path,8192)));
+  if(webGame(entry))adaptControlsForWeb(profile);
+  return profile;
+}
+bool Model::webGame(const Entry &entry) {
+  return entry.version==formatMV || entry.version==formatMZ;
+}
+ControlProfile Model::defaultControls(const Entry &entry) const {
+  return webGame(entry) ? webControlDefaults() : ControlProfile{};
 }
 void Model::saveControls(const Entry &entry,const ControlProfile &profile) {
   if(entry.kind!=Kind::Game)throw std::runtime_error(tr("Select a game to configure controls."));

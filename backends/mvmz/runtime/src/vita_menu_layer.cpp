@@ -297,6 +297,7 @@ struct GlOverlayTex {
     int w = 0, h = 0;
     int x = 0, y = 0;
     bool shown = false;
+    float alpha = 1.0f;
 
     void set(const hardrpg::Image &img, int px, int py) {
         if (img.empty()) {
@@ -336,7 +337,7 @@ struct GlOverlayTex {
     void draw(const float proj[16]) const {
         if (!shown || !id || w <= 0 || h <= 0) return;
         g_uiProg.drawTexPart(proj, id, float(x), float(y), float(w), float(h),
-                             0.f, 0.f, 1.f, 1.f, 1.0f);
+                             0.f, 0.f, 1.f, 1.f, alpha);
     }
 };
 
@@ -536,7 +537,9 @@ hardrpg::GameKeyboard g_keyboard;
 GlOverlayTex g_borderIconsTex;
 GlOverlayTex g_ffBadgeTex;
 GlOverlayTex g_statsPanelTex;
-VitaStats g_deviceStats; // its CPU row reads the thread that draws the overlay (the game's)
+GlOverlayTex g_cursorTex;
+GlOverlayTex g_touchButtonTex[2];
+hardrpg::Image g_cursorImg;
 GlOverlayTex g_kbPanelTex;
 GlOverlayTex g_kbPreviewTex;
 std::map<uint64_t, GLuint> g_overlayDiscs;
@@ -668,6 +671,7 @@ void loadControlProfile(const std::string &gameKey) {
     if (text.empty()) return;
     try {
         g_profile = hardrpg::ControlProfile::parse(json5pp::parse5(text));
+        hardrpg::adaptControlsForWeb(g_profile);
     } catch (...) {
         g_profile = {};
     }
@@ -677,9 +681,38 @@ bool customControlsEnabled() { return g_profile.enabled; }
 
 void resetControls() { g_controlState.reset(); }
 
-MappedInput pollMappedControls(const SceCtrlData &pad, bool frontTouch, bool rearTouch) {
+bool pointerCursorWanted() {
+    return g_profile.enabled &&
+           (g_profile.rear == 2 || g_profile.rightStick == hardrpg::RightStickPointer);
+}
+
+bool profileUsesFrontTouch() { return g_profile.enabled && g_profile.front != 0; }
+void syncPointer(float u, float v) { g_controlState.setPointer(u, v); }
+TouchTap frontTouchGesture(uint64_t ms, const TouchPoint *points, int count, bool reset) {
+    static hardrpg::TouchGesture gesture;
+    if (reset) gesture.reset();
+    std::vector<hardrpg::ControlContact> contacts;
+    for (int i = 0; i < count; ++i) contacts.push_back({points[i].id, points[i].x, points[i].y});
+    const auto g = gesture.update(ms, contacts);
+    TouchTap t;
+    t.down = g.down;
+    t.cancel = g.cancel;
+    t.active = gesture.active();
+    t.x = g.x;
+    t.y = g.y;
+    return t;
+}
+
+MappedInput pollMappedControls(const SceCtrlData &pad, bool frontTouch, bool rearTouch,
+                               const GameRect *game) {
     MappedInput out;
     auto sample = sampleFrom(pad, frontTouch, rearTouch);
+    if (game && game->w > 0.f && game->h > 0.f && g_profile.front < 4) {
+        for (auto &c : sample.front) {
+            c.x = (c.x * 960.f - game->x) / game->w;
+            c.y = (c.y * 544.f - game->y) / game->h;
+        }
+    }
     auto res = g_controlState.update(g_profile, sample);
     const auto &a = res.actions;
     const auto &k = res.keys;
@@ -709,6 +742,11 @@ MappedInput pollMappedControls(const SceCtrlData &pad, bool frontTouch, bool rea
     if (a[28]) pushUnique(119); // F8
     if (a[29]) pushUnique(120); // F9
     out.fastForward = a[hardrpg::controlFastForward];
+    out.pointer = res.pointer;
+    out.px = res.x;
+    out.py = res.y;
+    out.mouseLeft = a[38];
+    out.mouseRight = a[40];
     for (size_t sc = 0; sc < k.size(); ++sc) {
         if (!k[sc]) continue;
         const int dom = usbScancodeToDomKeyCode(static_cast<int>(sc));
@@ -810,10 +848,108 @@ bool g_borderKbTouch = false;
 void drawFloatingDockOverlay(const float proj[16]);
 void drawKeyboardOverlay(const float proj[16]);
 
+// A plain arrow, white with a black outline, drawn pixel by pixel so every
+// edge is a clean straight or 45-degree line. Its tip is pixel (0, 0).
+static void buildCursorImage(hardrpg::Image &img) {
+    static const char *const kRows[] = {
+        "B",
+        "BB",
+        "BWB",
+        "BWWB",
+        "BWWWB",
+        "BWWWWB",
+        "BWWWWWB",
+        "BWWWWWWB",
+        "BWWWWWWWB",
+        "BWWWWWWWWB",
+        "BWWWWWWWWWB",
+        "BWWWWWWBBBBB",
+        "BWWWBWWB",
+        "BWWBBWWB",
+        "BWB  BWWB",
+        "BB   BWWB",
+        "B     BWWB",
+        "      BWWB",
+        "       BB",
+    };
+    const int W = 12, H = int(sizeof(kRows) / sizeof(kRows[0]));
+    img.width = W;
+    img.height = H;
+    img.rgba.assign(size_t(W) * H * 4, 0);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; kRows[y][x]; ++x) {
+            const char c = kRows[y][x];
+            if (c != 'B' && c != 'W') continue;
+            uint8_t *p = &img.rgba[(size_t(y) * W + x) * 4];
+            p[0] = p[1] = p[2] = c == 'W' ? 255 : 0;
+            p[3] = 255;
+        }
+    img.touch();
+}
+
+// The arrow shows while the pointer moves or a mouse button is held, stays
+// 2 s after that, then fades out over half a second and hides until the
+// next move or click.
+void setPointerCursor(bool shown, int x, int y, bool pressed) {
+    static int lastX = -1, lastY = -1;
+    static uint64_t activeUs = 0;
+    constexpr uint64_t kHoldUs = 2000000, kFadeUs = 500000;
+    if (!shown) {
+        g_cursorTex.hide();
+        lastX = lastY = -1;
+        return;
+    }
+    const uint64_t now = sceKernelGetProcessTimeWide();
+    if (x != lastX || y != lastY || pressed || !activeUs) {
+        lastX = x;
+        lastY = y;
+        activeUs = now;
+    }
+    const uint64_t idle = now - activeUs;
+    if (idle >= kHoldUs + kFadeUs) {
+        g_cursorTex.hide();
+        return;
+    }
+    if (g_cursorImg.empty()) buildCursorImage(g_cursorImg);
+    // The image has a one-pixel outline left and above the tip.
+    g_cursorTex.set(g_cursorImg, x, y);
+    g_cursorTex.alpha = idle <= kHoldUs ? 1.f : 1.f - float(idle - kHoldUs) / float(kFadeUs);
+}
+
+void updateTouchButtons(const GameRect &game) {
+    const int mode = g_profile.enabled ? g_profile.front : 0;
+    if ((mode != 1 && mode != 3) || game.w <= 0.f || game.h <= 0.f) {
+        g_touchButtonTex[0].hide();
+        g_touchButtonTex[1].hide();
+        return;
+    }
+    hardrpg::View *view = ensureUiView();
+    if (!view) return;
+    // The zones ControlState presses (game picture coordinates), as
+    // launcher/vita_controls.rb draws them in RGSS games.
+    const int bw = int(game.w * 0.25f), bh = int(game.h * 0.2f);
+    const int right = int(game.x + game.w) - bw, bottom = int(game.y + game.h) - bh;
+    if (mode == 1) {
+        g_touchButtonTex[0].set(view->touchButton(hardrpg::tr(hardrpg::controlName(g_profile.frontLeft)), bw, bh),
+                                int(game.x), bottom);
+    } else {
+        const int dw = int(game.w * 0.36f), dh = int(game.h * 0.45f);
+        g_touchButtonTex[0].set(view->touchButton(hardrpg::tr("D-pad"), dw, dh), int(game.x),
+                                int(game.y + game.h) - dh);
+    }
+    g_touchButtonTex[1].set(view->touchButton(hardrpg::tr(hardrpg::controlName(g_profile.frontRight)), bw, bh),
+                            right, bottom);
+}
+
+bool overlayTouchCaptured() {
+    return g_dockCapturing || g_borderMenuTouch || g_borderKbTouch;
+}
+
 void drawOverlays(const float proj[16], int gameX, bool ffActive) {
     const bool useFloatingDock = (gameX < 64);
     const bool kbVis = g_keyboard.visible();
-    if (!g_borderIconsTex.shown && !g_statsPanelTex.shown && !ffActive && !useFloatingDock && !kbVis)
+    if (!g_borderIconsTex.shown && !g_statsPanelTex.shown && !ffActive && !useFloatingDock && !kbVis &&
+        !g_cursorTex.shown && !g_touchButtonTex[0].shown)
         return;
     if (!g_uiProg.ensure()) return;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -825,6 +961,8 @@ void drawOverlays(const float proj[16], int gameX, bool ffActive) {
     glBlendEquation(GL_FUNC_ADD);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
                         GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    g_touchButtonTex[0].draw(proj);
+    g_touchButtonTex[1].draw(proj);
     if (!useFloatingDock) {
         updateBorderIcons(gameX, g_borderMenuTouch);
         g_borderIconsTex.draw(proj);
@@ -845,10 +983,14 @@ void drawOverlays(const float proj[16], int gameX, bool ffActive) {
     if (kbVis) {
         drawKeyboardOverlay(proj);
     }
+    g_cursorTex.draw(proj);
 }
 
 void releaseOverlays() {
     g_borderIconsTex.release();
+    g_cursorTex.release();
+    g_touchButtonTex[0].release();
+    g_touchButtonTex[1].release();
     g_dockTabTex.release();
     g_dockSliceTex.release();
     g_ffBadgeTex.release();

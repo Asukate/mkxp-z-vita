@@ -1302,16 +1302,21 @@ void Input::update()
         float w = shState->graphics().width() * scale;
         float h = shState->graphics().height() * scale;
         for (auto &contact : sample.front) {
-            float x = (contact.x * 960 - rt.screenOffset.x) * rt.sizeResoRatio.x / w;
-            float y = (contact.y * 544 - rt.screenOffset.y) * rt.sizeResoRatio.y / h;
-            if (x < 0 || x > 1 || y < 0 || y > 1)
-                continue;
-            p->vitaResult.pointer = true;
-            p->vitaResult.x = x;
-            p->vitaResult.y = y;
-            p->vitaResult.actions[Input::MouseLeft] = true;
-            break;
+            contact.x = (contact.x * 960 - rt.screenOffset.x) * rt.sizeResoRatio.x / w;
+            contact.y = (contact.y * 544 - rt.screenOffset.y) * rt.sizeResoRatio.y / h;
         }
+        /* One finger taps where it touches; two fingers tapped together
+         * are Cancel (B), as on Android. */
+        static hardrpg::TouchGesture gesture;
+        auto g = gesture.update(sample.milliseconds, sample.front);
+        if (g.down) {
+            p->vitaResult.pointer = true;
+            p->vitaResult.x = g.x;
+            p->vitaResult.y = g.y;
+            p->vitaResult.actions[Input::MouseLeft] = true;
+        }
+        if (g.cancel)
+            p->vitaResult.actions[Input::B] = true;
     }
     vitaSetMappedKeys(p->vitaResult.keys);
     vitaSetFastForwardHeld(p->vitaResult.actions[hardrpg::controlFastForward]);
@@ -1338,6 +1343,12 @@ void Input::update()
         state.pressed |= p->vitaResult.actions[Input::MouseLeft];
         state.released = old.pressed && !state.pressed;
         state.triggered = state.pressed && !old.pressed;
+        auto &cancel = p->getState(Input::B);
+        auto &oldCancel = p->getOldState(Input::B);
+        cancel.pressed |= p->vitaResult.actions[Input::B];
+        cancel.released = oldCancel.pressed && !cancel.pressed;
+        cancel.triggered = cancel.pressed && !oldCancel.pressed;
+        if (cancel.triggered && repeatCand == None) repeatCand = Input::B;
     }
 #endif
     

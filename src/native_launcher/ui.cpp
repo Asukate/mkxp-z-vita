@@ -1493,7 +1493,8 @@ std::string UI::controlValue(int row) const {
       return controls.turbo & (1u << (row - 1)) ? trf("Turbo {}", {controlText(controls.buttons[row - 1])})
                                                 : controlText(controls.buttons[row - 1]);
     return tr(row == 0 ? (controls.enabled ? "On" : "Off (game's own controls)")
-              : row == 13 ? (controls.tapToWalk ? "On (tap the map to walk there)" : "Off")
+              : row == 13 ? (Model::webGame(controlsEntry) ? "Built into MV and MZ games"
+                             : controls.tapToWalk ? "On (tap the map to walk there)" : "Off")
               : row == 14 ? frontModeNames[controls.front]
               : row == 15 ? rearModeNames[controls.rear]
               : row == 16 || row == 17 ? "Open" : row == 19 ? rightStickName() : "Back to defaults, off");
@@ -1555,14 +1556,18 @@ void UI::changeControl(int step) {
     }
     if (setting == 0)
       controls.enabled = !controls.enabled;
-    else if (setting == 13) {
+    else if (setting == 13 && Model::webGame(controlsEntry)) {
+      // MV and MZ walk to a tapped spot themselves: a tap is a mouse click.
+      message = tr("MV and MZ games walk where you tap by themselves; nothing to turn on.");
+      return;
+    } else if (setting == 13) {
       controls.tapToWalk = !controls.tapToWalk;
       if (controls.tapToWalk && controls.front != 0 && controls.front != 2) {
         controls.front = 0;
         message = tr("Tap to walk on; front touch zones turned off. Next launch.");
       }
     } else
-      controls = {};
+      controls = model.defaultControls(controlsEntry);
   } else {
     switch (setting) {
     case 0:

@@ -310,6 +310,18 @@ const Image &View::keyPreview(const std::string &text, int w, int h) {
   return previewLayer.image;
 }
 
+const Image &View::touchButton(const std::string &text, int w, int h) {
+  Layer &layer = touchButtonCache[text + "|" + std::to_string(w) + "x" + std::to_string(h)];
+  if (beginLayer(layer, text, w, h)) {
+    Canvas cv{surface, surfaceW, surfaceH};
+    glassFill(cv, 0, 0, float(w), float(h), 0, {24, 8, 12}, 150);
+    glassFill(cv, 0, 0, float(w), 2, 0, {255, 210, 210}, 200);
+    centredLabel(w / 2.f, h / 2.f, text, 14);
+    endLayer();
+  }
+  return layer.image;
+}
+
 // The achievement popup's card: the keyboard's glass (a light tint and a
 // bright rim over the blur, with a little shade so white text reads over a
 // bright game), the icon, then "Achievement unlocked", the name and the

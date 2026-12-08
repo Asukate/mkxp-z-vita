@@ -158,6 +158,10 @@ public:
   // no copy yet is reported (rtpName names the RTP for an RTP ZIP).
   std::string prepareZip(const Node &, Progress = {}, const std::string &rtpName = "");
   ControlProfile controls(const Entry &) const;
+  // What Reset gives a game: MV and MZ keep Start for the menu and Select for Tab.
+  ControlProfile defaultControls(const Entry &) const;
+  // An RPG Maker MV or MZ game (the MV/MZ runtime, not an RGSS engine).
+  static bool webGame(const Entry &);
   void saveControls(const Entry &, const ControlProfile &);
   Json display() const;
   void changeDisplay(const std::string &, const Json &);
