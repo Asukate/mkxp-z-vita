@@ -1712,7 +1712,9 @@ static bool installVitaSceneTransitionGcPatch() {
             var nextName = this._nextScene && this._nextScene.constructor &&
                            this._nextScene.constructor.name;
             this._scene.terminate();
-            this._scene.detachReservation();
+            // MV before 1.5 has no image reservations (detachReservation).
+            if (typeof this._scene.detachReservation === 'function')
+                this._scene.detachReservation();
             this._previousClass = this._scene.constructor;
             this._scene = null;
             this.__vitaSceneGcWaiting = true;
@@ -2301,6 +2303,19 @@ static bool bootGame(const std::string &root) {
         fileFlagPresent("ux0:/data/runtime_bench.js")) {
         g_runtimeBench = true;
         if (!loadScript("ux0:/data/runtime_bench.js")) return false;
+    }
+    {
+        // Old MV (before 1.5) font check: see __hrpgFontLoaded in jsbridge.cpp.
+        // Wraps whatever Graphics.isFontLoaded is now (stock or a plugin's), so
+        // a font the canvas really loaded reports true; anything else keeps the
+        // game's own answer.
+        static const char kFontCheck[] =
+            "(function(){if(typeof Graphics==='undefined'||typeof Graphics.isFontLoaded!=='function'"
+            "||typeof __hrpgFontLoaded!=='function')return;var o=Graphics.isFontLoaded;"
+            "Graphics.isFontLoaded=function(n){if(__hrpgFontLoaded(String(n)))return true;"
+            "return o.apply(this,arguments);};})();";
+        JS_FreeValue(g_ctx, JS_Eval(g_ctx, kFontCheck, sizeof(kFontCheck) - 1, "<font-check>",
+                                    JS_EVAL_TYPE_GLOBAL));
     }
     logV("[boot] main.js loaded, firing onload\n");
     jsbridge::fireOnload(g_ctx);

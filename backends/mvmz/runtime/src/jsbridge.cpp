@@ -7328,6 +7328,24 @@ void install(JSContext *ctx, dom::Window *win) {
         JS_SetPropertyStr(ctx, fonts, "ready", ready);
         JS_SetPropertyStr(ctx, doc, "fonts", fonts);
     }
+    // __hrpgFontLoaded(name): true when the native canvas has that font
+    // family registered. MV before 1.5 checks fonts by comparing
+    // measureText of "GameFont, sans-serif" with "sans-serif", but the
+    // canvas has no separate system sans-serif (it falls back to the game
+    // font), so the widths always match; Graphics.isFontLoaded asks this.
+    JS_SetPropertyStr(ctx, global, "__hrpgFontLoaded",
+        JS_NewCFunction(ctx, [](JSContext *c2, JSValueConst, int argc, JSValueConst *av) {
+            if (argc < 1) return JS_FALSE;
+            const char *s = JS_ToCString(c2, av[0]);
+            if (!s) return JS_FALSE;
+            std::string name(s);
+            JS_FreeCString(c2, s);
+            while (!name.empty() && (name.front() == '"' || name.front() == '\'' || name.front() == ' '))
+                name.erase(name.begin());
+            while (!name.empty() && (name.back() == '"' || name.back() == '\'' || name.back() == ' '))
+                name.pop_back();
+            return JS_NewBool(c2, canvas2d::isFontLoaded(name));
+        }, "__hrpgFontLoaded", 1));
 
     // Image constructor (must be constructible: engine uses `new Image()`)
     JSCFunctionType imageCtorFt = { .generic = js_image_new };
