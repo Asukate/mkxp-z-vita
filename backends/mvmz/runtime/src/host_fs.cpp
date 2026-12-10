@@ -65,6 +65,7 @@ void *stbiRealloc(void *p, size_t n) {
 #include "host_fs.h"
 #include "host_iface.h"
 #include <cstdio>
+#include <cstdarg>
 #include <algorithm>
 #include <cstring>
 #include <cctype>
@@ -73,6 +74,11 @@ void *stbiRealloc(void *p, size_t n) {
 #include <new>
 #ifdef VITA
 #include <malloc.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/processmgr.h>
+#include <unordered_map>
+#include <unordered_set>
 #endif
 #include <string>
 #include <sys/stat.h>
@@ -82,9 +88,12 @@ void *stbiRealloc(void *p, size_t n) {
 namespace host {
 
 static std::string g_root;
+#ifdef VITA
+namespace slowdir { void forget(const std::string &full); }
+#endif
 
 namespace hostimpl {
-void setGameRoot(const std::string &root) { g_root = root; }
+void setGameRoot(const std::string &root);
 const std::string &gameRoot() { return g_root; }
 
 } // namespace hostimpl
@@ -129,6 +138,10 @@ std::string resolvePath(const std::string &path) {
 
 bool renameFreshFile(const std::string &source, const std::string &destination) {
     const std::string src = resolveUrl(source), dst = resolveUrl(destination);
+#ifdef VITA
+    slowdir::forget(src);
+    slowdir::forget(dst);
+#endif
     struct stat info{};
     if (stat(dst.c_str(), &info) == 0) return false;
     return rename(src.c_str(), dst.c_str()) == 0;
@@ -474,11 +487,298 @@ bool prepareVorbisStreamFile(const std::string &path, std::string *outPath,
 
 
 #ifdef VITA
+// Slow game folders. Opening a name the Vita has not looked up since boot
+// scans its folder from the start, and the scan time grows with the number of
+// files: in Noelle Does Her Best! (32,293 files in img/pictures) each first
+// open took 0.1-2.8 s, so its first menu open (41 small pictures) took 53 s.
+// Opens on several threads do not overlap (16 files on 4 threads: 29 s), and
+// listing the folder does not help (sceIoDread restarts the scan every call:
+// 202 s for one listing). A name opened once opens in 2 ms until the Vita
+// reboots. (Issue 50.)
+//
+// So files whose open was slow are copied into a per-game pack,
+// ux0:/data/hardrpg/cache/fs/<root hash>.pack, and read from it later: after
+// a reboot they never scan the folder again. The pack is dropped when
+// data/System.json changes (RPG Maker rewrites it on every project save) or a
+// cached folder's modification time changes. Only files up to 2 MB are kept,
+// up to 48 MB per game. Missing names in a slow folder are remembered for the
+// session, and the case-insensitive fallback never lists a slow folder: Vita
+// file systems already ignore case.
+extern "C" void vita_log(const char *msg);
+namespace slowdir {
+// Lines go to the game log (stderr is not kept on the Vita).
+__attribute__((format(printf, 1, 2)))
+static void plog(const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    vita_log(buf);
+}
+constexpr uint64_t kSlowOpenUs = 150000;
+constexpr uint32_t kMaxFileBytes = 2u << 20;
+constexpr uint64_t kMaxPackBytes = 48ull << 20;
+constexpr uint32_t kRecFile = 0x31434552u;   // "REC1"
+constexpr uint32_t kRecDir = 0x31524944u;    // "DIR1"
+static const char kMagic[8] = {'H', 'R', 'P', 'G', 'F', 'S', 'P', '1'};
+
+struct Entry { uint32_t off, size; };
+struct RecHead { uint32_t kind, pathLen, size, pad; SceDateTime mtime; };   // 32 bytes
+struct PackHead { char magic[8]; uint32_t sysSize, pad; SceDateTime sysMtime; };  // 32 bytes
+
+static SceUID g_mu = -1;
+static bool g_tried = false, g_disabled = false;
+static SceUID g_fd = -1;
+static uint64_t g_end = 0;
+static std::string g_packRoot;
+static std::unordered_map<std::string, Entry> g_files;
+static std::unordered_set<std::string> g_packDirs, g_slowDirs, g_missing;
+static uint32_t g_loaded = 0, g_added = 0, g_hits = 0;
+
+static uint64_t nowUs() { return sceKernelGetProcessTimeWide(); }
+static void lock() { if (g_mu >= 0) sceKernelLockMutex(g_mu, 1, nullptr); }
+static void unlock() { if (g_mu >= 0) sceKernelUnlockMutex(g_mu, 1); }
+static std::string dirOf(const std::string &full) {
+    const size_t slash = full.find_last_of('/');
+    return slash == std::string::npos ? std::string() : full.substr(0, slash);
+}
+static bool sameTime(const SceDateTime &a, const SceDateTime &b) {
+    return memcmp(&a, &b, sizeof(SceDateTime)) == 0;
+}
+static uint64_t hashPath(const std::string &s) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; }
+    return h;
+}
+static bool underRoot(const std::string &full) {
+    return !g_root.empty() && full.size() > g_root.size() + 1 &&
+           full.compare(0, g_root.size(), g_root) == 0 && full[g_root.size()] == '/' &&
+           full.compare(g_root.size() + 1, 5, "save/") != 0;   // saves change
+}
+
+// Caller holds the lock.
+static bool readExact(SceUID fd, void *buf, uint32_t n, uint64_t off) {
+    return n == 0 || sceIoPread(fd, buf, n, (SceOff)off) == (int)n;
+}
+static void resetPack(const std::string &path, const SceIoStat &sys, const char *why) {
+    if (g_fd >= 0) sceIoClose(g_fd);
+    g_files.clear();
+    g_packDirs.clear();
+    g_fd = sceIoOpen(path.c_str(), SCE_O_RDWR | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (g_fd < 0) { g_disabled = true; return; }
+    PackHead h{};
+    memcpy(h.magic, kMagic, sizeof(kMagic));
+    h.sysSize = (uint32_t)sys.st_size;
+    h.sysMtime = sys.st_mtime;
+    if (sceIoPwrite(g_fd, &h, sizeof(h), 0) != (int)sizeof(h)) {
+        sceIoClose(g_fd); g_fd = -1; g_disabled = true; return;
+    }
+    g_end = sizeof(h);
+    plog("[fs-pack] new pack %s (%s)\n", path.c_str(), why);
+}
+static void openPack() {
+    g_tried = true;
+    g_packRoot = g_root;
+    SceIoStat sys{};
+    if (sceIoGetstat((g_root + "/data/System.json").c_str(), &sys) < 0) { g_disabled = true; return; }
+    sceIoMkdir("ux0:/data/hardrpg", 0777);
+    sceIoMkdir("ux0:/data/hardrpg/cache", 0777);
+    sceIoMkdir("ux0:/data/hardrpg/cache/fs", 0777);
+    char name[96];
+    snprintf(name, sizeof(name), "ux0:/data/hardrpg/cache/fs/%016llx.pack",
+             (unsigned long long)hashPath(g_root));
+    const std::string path = name;
+    const uint64_t t0 = nowUs();
+    g_fd = sceIoOpen(path.c_str(), SCE_O_RDWR, 0);
+    if (g_fd < 0) { resetPack(path, sys, "none yet"); return; }
+    PackHead h{};
+    const SceOff fileEnd = sceIoLseek(g_fd, 0, SCE_SEEK_END);
+    if (fileEnd < (SceOff)sizeof(h) || !readExact(g_fd, &h, sizeof(h), 0) ||
+        memcmp(h.magic, kMagic, sizeof(kMagic)) != 0) {
+        resetPack(path, sys, "bad header"); return;
+    }
+    if (h.sysSize != (uint32_t)sys.st_size || !sameTime(h.sysMtime, sys.st_mtime)) {
+        resetPack(path, sys, "game changed"); return;
+    }
+    uint64_t off = sizeof(h);
+    uint64_t bytes = 0;
+    std::vector<char> pathBuf;
+    while (off + sizeof(RecHead) <= (uint64_t)fileEnd) {
+        RecHead r{};
+        if (!readExact(g_fd, &r, sizeof(r), off) || r.pathLen == 0 || r.pathLen > 1024 ||
+            (r.kind != kRecFile && r.kind != kRecDir)) break;
+        const uint64_t dataOff = off + sizeof(r) + r.pathLen;
+        if (dataOff + r.size > (uint64_t)fileEnd) break;   // torn tail: drop it
+        pathBuf.resize(r.pathLen);
+        if (!readExact(g_fd, pathBuf.data(), r.pathLen, off + sizeof(r))) break;
+        std::string full = g_root + "/" + std::string(pathBuf.data(), r.pathLen);
+        if (r.kind == kRecDir) {
+            SceIoStat ds{};
+            if (sceIoGetstat(full.c_str(), &ds) < 0 || !sameTime(ds.st_mtime, r.mtime)) {
+                resetPack(path, sys, "folder changed"); return;
+            }
+            g_packDirs.insert(full);
+            g_slowDirs.insert(full);
+        } else {
+            g_files[full] = Entry{(uint32_t)dataOff, r.size};
+            bytes += r.size;
+        }
+        off = dataOff + r.size;
+    }
+    g_end = off;
+    g_loaded = (uint32_t)g_files.size();
+    plog("[fs-pack] %s files=%u bytes=%llu dirs=%u ms=%.1f\n", path.c_str(),
+            g_loaded, (unsigned long long)bytes, (unsigned)g_packDirs.size(),
+            (nowUs() - t0) / 1000.0);
+}
+// Caller holds the lock.
+static bool ready() {
+    if (g_disabled || g_root.empty()) return false;
+    if (g_tried && g_packRoot != g_root) {   // a different game: start over
+        if (g_fd >= 0) sceIoClose(g_fd);
+        g_fd = -1; g_tried = false; g_files.clear(); g_packDirs.clear();
+        g_slowDirs.clear(); g_missing.clear();
+    }
+    if (!g_tried) openPack();
+    return !g_disabled && g_fd >= 0;
+}
+static bool appendRec(uint32_t kind, const std::string &rel, const void *data, uint32_t size,
+                      const SceDateTime *mtime) {
+    RecHead r{};
+    r.kind = kind; r.pathLen = (uint32_t)rel.size(); r.size = size;
+    if (mtime) r.mtime = *mtime;
+    const uint64_t off = g_end;
+    if (sceIoPwrite(g_fd, &r, sizeof(r), (SceOff)off) != (int)sizeof(r) ||
+        sceIoPwrite(g_fd, rel.data(), r.pathLen, (SceOff)(off + sizeof(r))) != (int)r.pathLen ||
+        (size && sceIoPwrite(g_fd, data, size, (SceOff)(off + sizeof(r) + r.pathLen)) != (int)size)) {
+        g_disabled = true;   // card full or write error: stop caching
+        plog("[fs-pack] write failed; caching off\n");
+        return false;
+    }
+    g_end = off + sizeof(r) + r.pathLen + size;
+    if (kind == kRecFile) {
+        g_files[g_root + "/" + rel] = Entry{(uint32_t)(off + sizeof(r) + r.pathLen), size};
+    }
+    return true;
+}
+
+void init() { if (g_mu < 0) g_mu = sceKernelCreateMutex("hrpg_fspack", 0, 0, nullptr); }
+
+// The runtime wrote, removed or renamed `full`: never serve the old copy.
+// (On disk the pack keeps it; the folder's new modification time drops the
+// whole pack at the next start.)
+void forget(const std::string &full) {
+    lock();
+    g_files.erase(full);
+    g_missing.erase(full);
+    unlock();
+}
+
+// A cached copy of `full`, or nullptr.
+FileData *read(const std::string &full) {
+    if (!underRoot(full)) return nullptr;
+    lock();
+    FileData *out = nullptr;
+    if (ready()) {
+        auto it = g_files.find(full);
+        if (it != g_files.end()) {
+            out = new (std::nothrow) FileData();
+            if (out) {
+                out->size = it->second.size;
+                out->data = new (std::nothrow) uint8_t[out->size ? out->size : 1];
+                if (!out->data || !readExact(g_fd, out->data, it->second.size, it->second.off)) {
+                    delete[] out->data; delete out; out = nullptr;
+                } else if (++g_hits <= 8 || (g_hits & 63) == 0) {
+                    plog("[fs-pack] hit %s (hits=%u)\n",
+                            full.c_str() + g_root.size() + 1, g_hits);
+                }
+            }
+        }
+    }
+    unlock();
+    return out;
+}
+bool cachedSize(const std::string &full, long long *size) {
+    if (!underRoot(full)) return false;
+    lock();
+    bool hit = false;
+    if (ready()) {
+        auto it = g_files.find(full);
+        if (it != g_files.end()) { hit = true; if (size) *size = it->second.size; }
+    }
+    unlock();
+    return hit;
+}
+bool knownMissing(const std::string &full) {
+    lock();
+    const bool m = g_missing.count(full) != 0;
+    unlock();
+    return m;
+}
+bool slowDir(const std::string &dir) {
+    lock();
+    const bool slow = g_slowDirs.count(dir) != 0;
+    unlock();
+    return slow;
+}
+// An open of `full` took `openUs`; `data` is its content. Every file read
+// from a slow folder is kept, fast opens included: those names are only warm
+// until the Vita reboots.
+void noteOpen(const std::string &full, uint64_t openUs, const uint8_t *data, size_t size) {
+    if (!underRoot(full)) return;
+    const std::string dir = dirOf(full);
+    lock();
+    if (openUs >= kSlowOpenUs) g_slowDirs.insert(dir);
+    if (g_slowDirs.count(dir) && data && size <= kMaxFileBytes && ready() && !g_files.count(full) &&
+        g_end + size + 2048 <= kMaxPackBytes) {
+        const std::string rel = full.substr(g_root.size() + 1);
+        bool ok = true;
+        if (!g_packDirs.count(dir)) {
+            SceIoStat ds{};
+            ok = sceIoGetstat(dir.c_str(), &ds) >= 0 &&
+                 appendRec(kRecDir, dir.substr(g_root.size() + 1), nullptr, 0, &ds.st_mtime);
+            if (ok) g_packDirs.insert(dir);
+        }
+        if (ok && appendRec(kRecFile, rel, data, (uint32_t)size, nullptr)) {
+            ++g_added;
+            plog("[fs-pack] cached %s open_ms=%.1f bytes=%u total=%u\n", rel.c_str(),
+                    openUs / 1000.0, (unsigned)size, (unsigned)g_files.size());
+        }
+    }
+    unlock();
+}
+// A missing name; remembered only in slow folders (a miss there scans the
+// whole folder, ~3 s in Noelle).
+void noteMissing(const std::string &full, uint64_t us) {
+    const std::string dir = dirOf(full);
+    lock();
+    if (us >= kSlowOpenUs) g_slowDirs.insert(dir);
+    if (g_slowDirs.count(dir)) g_missing.insert(full);
+    unlock();
+}
+} // namespace slowdir
+#endif
+
+namespace hostimpl {
+void setGameRoot(const std::string &root) {
+#ifdef VITA
+    slowdir::init();
+#endif
+    g_root = root;
+}
+} // namespace hostimpl
+
+#ifdef VITA
 // newlib's fread moved big files in small pieces (Troops.json, 12.5 MB, read
 // at 3.8 MB/s); sceIoRead takes the whole buffer in large reads.
 static FileData *readFileSceIo(const std::string &full) {
+    if (FileData *cached = slowdir::read(full)) return cached;
+    if (slowdir::knownMissing(full)) return nullptr;
+    const uint64_t openStart = slowdir::nowUs();
     SceUID fd = sceIoOpen(full.c_str(), SCE_O_RDONLY, 0);
-    if (fd < 0) return nullptr;
+    const uint64_t openUs = slowdir::nowUs() - openStart;
+    if (fd < 0) { slowdir::noteMissing(full, openUs); return nullptr; }
     const SceOff end = sceIoLseek(fd, 0, SCE_SEEK_END);
     if (end < 0 || end > 0x7fffffff || sceIoLseek(fd, 0, SCE_SEEK_SET) != 0) {
         sceIoClose(fd);
@@ -503,6 +803,7 @@ static FileData *readFileSceIo(const std::string &full) {
         freeFile(fd2);
         return nullptr;
     }
+    slowdir::noteOpen(full, openUs, fd2->data, fd2->size);
     return fd2;
 }
 #endif
@@ -553,6 +854,11 @@ static std::string resolveCaseInsensitive(const std::string &full) {
             cur = std::move(candidate);
             continue;
         }
+#ifdef VITA
+        // Vita file systems ignore case, and listing a big folder costs
+        // minutes (sceIoDread rescans per entry).
+        if (slowdir::slowDir(cur)) return full;
+#endif
         DIR *dp = opendir(cur.c_str());
         if (!dp) return full;
         std::string matched;
@@ -598,6 +904,7 @@ FileData *readFile(const std::string &path) {
     if (isInvalidFsPath(full)) return nullptr;
 #ifdef VITA
     if (FileData *fast = readFileSceIo(full)) return fast;
+    if (slowdir::knownMissing(full)) return nullptr;
 #endif
     FILE *f = fopen(full.c_str(), "rb");
     if (!f) {
@@ -672,7 +979,15 @@ bool fileExists(const std::string &path) {
     struct stat st;
     std::string full = resolveUrl(path);
     if (isInvalidFsPath(full)) return false;
+#ifdef VITA
+    if (slowdir::cachedSize(full, nullptr)) return true;
+    if (slowdir::knownMissing(full)) return false;
+    const uint64_t t0 = slowdir::nowUs();
     if (stat(full.c_str(), &st) == 0) return true;
+    slowdir::noteMissing(full, slowdir::nowUs() - t0);
+#else
+    if (stat(full.c_str(), &st) == 0) return true;
+#endif
     std::string ci = resolveCaseInsensitive(full);
     return ci != full && stat(ci.c_str(), &st) == 0;
 }
@@ -691,6 +1006,9 @@ bool mkdirs(const std::string &path) {
 
 bool writeFile(const std::string &path, const uint8_t *data, size_t size) {
     std::string full = resolveUrl(path);
+#ifdef VITA
+    slowdir::forget(full);
+#endif
     // ensure parent dirs
     size_t slash = full.find_last_of('/');
     if (slash != std::string::npos) mkdirs(full.substr(0, slash));
@@ -703,6 +1021,9 @@ bool writeFile(const std::string &path, const uint8_t *data, size_t size) {
 
 bool removeFile(const std::string &path) {
     std::string full = resolveUrl(path);
+#ifdef VITA
+    slowdir::forget(full);
+#endif
     if (std::remove(full.c_str()) == 0) return true;
     std::string ci = resolveCaseInsensitive(full);
     if (ci != full && std::remove(ci.c_str()) == 0) return true;
@@ -969,6 +1290,9 @@ std::vector<std::string> listDir(const std::string &path) {
 
 bool appendFile(const std::string &path, const uint8_t *data, size_t size) {
     std::string full = resolveUrl(path);
+#ifdef VITA
+    slowdir::forget(full);
+#endif
     size_t slash = full.find_last_of('/');
     if (slash != std::string::npos) mkdirs(full.substr(0, slash));
     FILE *f = fopen(full.c_str(), "ab");
@@ -983,6 +1307,15 @@ StatInfo statPath(const std::string &path) {
     if (isInvalidFsPath(path)) return info;
     std::string full = resolveUrl(path);
     if (isInvalidFsPath(full)) return info;
+#ifdef VITA
+    long long cachedBytes = 0;
+    if (slowdir::cachedSize(full, &cachedBytes)) {
+        info.exists = true;
+        info.size = cachedBytes;
+        return info;
+    }
+    if (slowdir::knownMissing(full)) return info;
+#endif
     struct stat st;
     if (stat(full.c_str(), &st) == 0) {
         info.exists = true;

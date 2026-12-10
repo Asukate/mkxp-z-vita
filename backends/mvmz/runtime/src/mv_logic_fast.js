@@ -2319,6 +2319,46 @@ function __hrpgApplyLogicFast() {
             var isMzParse = isMzJe &&
                 jeParseSrc === 'function(json){returnthis._decode(JSON.parse(json));}' &&
                 (jeDecSrc.indexOf('value["@"]') !== -1 || jeDecSrc.indexOf("value['@']") !== -1);
+            // Revived save objects must stay fast V8 objects. Copying the
+            // saved properties with a computed key (dst[k] = ...) turns an
+            // object into a dictionary (hash table) object after about a
+            // dozen properties. A Game_Event has ~80, so after a load every
+            // event, the player and the map were dictionary objects and map
+            // logic ran ~1.8x slower per event (issue 50: Noelle Does Her
+            // Best! map 3, 60 fps on a new game, 30-49 after a load or crash
+            // rescue resume). One compiled builder per class and key list
+            // stores the properties by name, in the saved order, the way a
+            // constructor does. Hash-like plain objects (self switch tables,
+            // id-keyed maps) keep the keyed copy.
+            var shapeBuilders = new Map(), shapeBuilderCount = 0, shapeBuilderOff = false;
+            var shapeIdentRe = /^[A-Za-z_$][\w$]*$/;
+            var shapeBuilderFor = function(cls, keys, plain) {
+                if (shapeBuilderOff || keys.length === 0 || keys.length > 120) return null;
+                if (plain && keys.length < 8) return null;   // small: already fast
+                var sig = cls + '|' + keys.join('\u0001');
+                var b = shapeBuilders.get(sig);
+                if (b !== undefined) return b;
+                b = null;
+                var ok = true;
+                for (var i = 0; i < keys.length && ok; i++) {
+                    var key = keys[i];
+                    if (key === '__proto__' || /^(0|[1-9][0-9]*)$/.test(key)) ok = false;
+                    else if (plain && !shapeIdentRe.test(key)) ok = false;
+                }
+                if (ok && shapeBuilderCount < 4096) {
+                    var body = '';
+                    for (var j = 0; j < keys.length; j++) {
+                        var q = JSON.stringify(keys[j]);
+                        body += 'd[' + q + ']=f(o[' + q + '],d,' + q + ');';
+                    }
+                    try { b = new Function('d', 'o', 'f', body); ++shapeBuilderCount; }
+                    catch (e) { b = null; }
+                    if (shapeBuilderCount >= 4096) console.log('[logic-fast] JsonEx shape builder cap reached');
+                }
+                shapeBuilders.set(sig, b);
+                return b;
+            };
+            if (window.__hrpgNoShapeBuilders) shapeBuilderOff = true;
             if (isMvParse) {
                 var origJsonExParseMv = JsonEx.parse;
                 var decodeMvNode = function(val, circular, registry) {
@@ -2345,6 +2385,24 @@ function __hrpgApplyLogicFast() {
                     var ctor = ctorName ? window[ctorName] : null;
                     var dst = (ctor && ctor.prototype) ? Object.create(ctor.prototype) : {};
                     if (cid !== undefined) registry[cid] = dst;
+                    var mvKeys = [];
+                    for (var kk in val) {
+                        if (kk !== '@' && kk !== '@c' && Object.prototype.hasOwnProperty.call(val, kk)) mvKeys.push(kk);
+                    }
+                    var mvBuild = shapeBuilderFor((ctor && ctor.prototype) ? ctorName : '', mvKeys, !(ctor && ctor.prototype));
+                    if (mvBuild) {
+                        mvBuild(dst, val, function(child, d, key) {
+                            if (!child || typeof child !== 'object') return child;
+                            if (child['@a']) {
+                                var abody2 = child['@a'];
+                                if (child['@c'] !== undefined) registry[child['@c']] = abody2;
+                                return decodeMvNode(abody2, circular, registry);
+                            }
+                            if (child['@r'] !== undefined) { circular.push([key, d, child['@r']]); return null; }
+                            return decodeMvNode(child, circular, registry);
+                        });
+                        return dst;
+                    }
                     for (var k in val) {
                         if (k === '@' || k === '@c' || !Object.prototype.hasOwnProperty.call(val, k)) continue;
                         var child = val[k];
@@ -2388,6 +2446,9 @@ function __hrpgApplyLogicFast() {
                 console.log('[logic-fast] non-deleting fast JsonEx.parse on (MV)');
             } else if (isMzParse) {
                 var origJsonExParseMz = JsonEx.parse;
+                var mzChild = function(child) {
+                    return (child && typeof child === 'object') ? decodeMzNode(child) : child;
+                };
                 var decodeMzNode = function(val) {
                     if (!val || typeof val !== 'object') return val;
                     if (Array.isArray(val)) {
@@ -2402,6 +2463,15 @@ function __hrpgApplyLogicFast() {
                         var ctor = window[ctorName];
                         if (ctor && ctor.prototype) {
                             var dst = Object.create(ctor.prototype);
+                            var mzKeys = [];
+                            for (var kk in val) {
+                                if (kk !== '@' && Object.prototype.hasOwnProperty.call(val, kk)) mzKeys.push(kk);
+                            }
+                            var mzBuild = shapeBuilderFor(ctorName, mzKeys, false);
+                            if (mzBuild) {
+                                mzBuild(dst, val, mzChild);
+                                return dst;
+                            }
                             for (var k in val) {
                                 if (k === '@' || !Object.prototype.hasOwnProperty.call(val, k)) continue;
                                 var child = val[k];
