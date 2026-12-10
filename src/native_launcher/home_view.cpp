@@ -498,6 +498,8 @@ const ButtonToken buttonTokens[] = {
     {"l", nullptr, "L"},                  {"r", nullptr, "R"},                  {"up", nullptr, "\xe2\x86\x91"},
     {"down", nullptr, "\xe2\x86\x93"},   {"left", nullptr, "\xe2\x86\x90"},   {"right", nullptr, "\xe2\x86\x92"},
     {"rs", nullptr, "RS"},
+    // A Vita button itself (the game controls pages): never exchanged.
+    {"vcross", "btn-cross-26", nullptr}, {"vcircle", "btn-circle-26", nullptr},
 };
 // The token starting at s[i], or null; len is its length with the brackets.
 const ButtonToken *buttonToken(const std::string &s, size_t i, size_t &len) {
@@ -526,7 +528,11 @@ void View::drawToken(const void *token, int x, int y, int size, int alpha) {
   auto &t = *static_cast<const ButtonToken *>(token);
   int line = size + size / 5; // about the height of a line of text
   if (t.icon) {
-    blit(icon(std::string("btn-") + t.name + "@" + std::to_string(size + 2)), x + 1, y + (line - size - 2) / 2, alpha);
+    // "<cross>" is the confirm button and "<circle>" the back button.
+    std::string name = t.name[0] == 'v' ? t.name + 1 : t.name;
+    if (confirmIsCircle() && (name == "cross" || name == "circle") && t.name[0] != 'v')
+      name = name == "cross" ? "circle" : "cross";
+    blit(icon("btn-" + name + "@" + std::to_string(size + 2)), x + 1, y + (line - size - 2) / 2, alpha);
     return;
   }
   int small = std::max(9, size * 2 / 3), w = tokenWidth(token, size) - 4, h = small + 8;
@@ -614,7 +620,10 @@ void View::label(int x, int y, const std::string &s, int size, Color color, int 
 }
 
 // Layers: redraw into a transparent image only when the key changes.
-bool View::beginLayer(Layer &layer, const std::string &key, int w, int h) {
+bool View::beginLayer(Layer &layer, const std::string &plainKey, int w, int h) {
+  // Button icons in a layer follow the confirm button, so it is part of the key.
+  const std::string circleKey = confirmIsCircle() ? plainKey + "\x01O" : std::string();
+  const std::string &key = circleKey.empty() ? plainKey : circleKey;
   if (layer.key == key && layer.image.width == w && layer.image.height == h)
     return false;
 #if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
@@ -1193,7 +1202,7 @@ void View::buildHome(const UI &u) {
     if (beginLayer(buttonsLayer, std::string("buttons|") + languageCode(language()), optionsX + optionsW - playX, buttonH)) {
       int ox = optionsX - playX, iy = (buttonH - 30) / 2;
       rect(0, 0, playW, buttonH, ruby, 255, 7);
-      blit(icon("btn-cross@30"), 12, iy);
+      blit(icon(confirmGlyph("btn-cross@30")), 12, iy);
       label(50, (buttonH - 22) / 2, tr("Play"), 20, white, 255, false, -1, playW - 56);
       rect(ox, 0, optionsW, buttonH, white, 31, 7);
       blit(icon("btn-triangle@30"), ox + 12, iy);
@@ -1858,7 +1867,7 @@ void View::hintBar(const UI &u, const std::vector<Hint> &left, const std::vector
     u.hintHit.clear();
     int x = 14;
     for (auto &h : left) {
-      blit(icon(h.glyph), x, 8);
+      blit(icon(confirmGlyph(h.glyph)), x, 8);
       label(x + 32, 12, h.text, 15, {214, 214, 216});
       int w = 32 + measure(h.text, 15) + 18;
       u.hintHit.push_back({x - 4, w, h.button});

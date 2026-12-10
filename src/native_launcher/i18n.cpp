@@ -64,6 +64,18 @@ const Text table[] = {
     {"Skip", "Saltar", "Pular"},
     {"Start playing", "Empezar a jugar", "Começar a jogar"},
     {"Language", "Idioma", "Idioma"},
+    {"Confirm button", "Botón de confirmar", "Botão de confirmar"},
+    {"System (Cross)", "Sistema (X)", "Sistema (X)"},
+    {"System (Circle)", "Sistema (Círculo)", "Sistema (Círculo)"},
+    {"Which button confirms in HardRPG's library and menus. System follows the Vita's own setting. Games keep their own controls.",
+     "Qué botón confirma en la biblioteca y los menús de HardRPG. Sistema sigue el ajuste de la propia Vita. Los juegos mantienen sus controles.",
+     "Qual botão confirma na biblioteca e nos menus do HardRPG. Sistema segue a configuração do próprio Vita. Os jogos mantêm seus controles."},
+    {"Cross confirms and Circle goes back in HardRPG's menus. Games keep their own controls.",
+     "X confirma y Círculo vuelve atrás en los menús de HardRPG. Los juegos mantienen sus controles.",
+     "X confirma e Círculo volta nos menus do HardRPG. Os jogos mantêm seus controles."},
+    {"Circle confirms and Cross goes back in HardRPG's menus. Games keep their own controls.",
+     "Círculo confirma y X vuelve atrás en los menús de HardRPG. Los juegos mantienen sus controles.",
+     "Círculo confirma e X volta nos menus do HardRPG. Os jogos mantêm seus controles."},
 
     // Engines and the library.
     {"Unknown engine", "Motor desconocido", "Motor desconhecido"},
@@ -483,12 +495,12 @@ const Text table[] = {
     {"Sticks and pointer", "Sticks y puntero", "Analógicos e ponteiro"},
     {"Pointer options need a game that reads the mouse.", "Las opciones del puntero necesitan un juego que use el ratón.",
      "As opções do ponteiro precisam de um jogo que use o mouse."},
-    {"<cross> Cross gives this button a keyboard key or an RPG Maker action.", "<cross> X asigna a este botón una tecla o una acción de RPG Maker.",
-     "<cross> X atribui a este botão uma tecla ou uma ação do RPG Maker."},
+    {"<cross> gives this button a keyboard key or an RPG Maker action.", "<cross> asigna a este botón una tecla o una acción de RPG Maker.",
+     "<cross> atribui a este botão uma tecla ou uma ação do RPG Maker."},
     {"Each button does what is shown. Saved for this game.", "Cada botón hace lo que se muestra. Guardado para este juego.",
      "Cada botão faz o que aparece. Salvo para este jogo."},
-    {"Pick a button and press <cross> Cross to map it to any keyboard key.", "Elige un botón y pulsa <cross> X para asignarle cualquier tecla.",
-     "Escolha um botão e aperte <cross> X para atribuir qualquer tecla."},
+    {"Pick a button and press <cross> to map it to any keyboard key.", "Elige un botón y pulsa <cross> para asignarle cualquier tecla.",
+     "Escolha um botão e aperte <cross> para atribuir qualquer tecla."},
     {"Mode", "Modo", "Modo"},
     {"The back of the console, left and right as you hold it", "La parte trasera, izquierda y derecha tal como sujetas la consola",
      "A parte de trás, esquerda e direita como você segura o console"},
@@ -620,11 +632,11 @@ const Text table[] = {
      "Avanço rápido salvo para o próximo jogo."},
     {"Performance metrics saved for the next game launch.", "Datos de rendimiento guardados para el próximo juego.",
      "Dados de desempenho salvos para o próximo jogo."},
-    {"{} - <circle> Circle: cancel", "{} - <circle> Círculo: cancelar", "{} - <circle> Círculo: cancelar"},
+    {"{} - <circle> cancel", "{} - <circle> cancelar", "{} - <circle> cancelar"},
     {"Preparing ZIP", "Preparando ZIP", "Preparando ZIP"},
-    {"{}: {}% - <circle> Circle: cancel", "{}: {}% - <circle> Círculo: cancelar", "{}: {}% - <circle> Círculo: cancelar"},
-    {"{}: reading contents - <circle> Circle: cancel", "{}: leyendo contenido - <circle> Círculo: cancelar", "{}: lendo conteúdo - <circle> Círculo: cancelar"},
-    {"Scanning folder {} - <circle> Circle: cancel", "Buscando en la carpeta {} - <circle> Círculo: cancelar", "Procurando na pasta {} - <circle> Círculo: cancelar"},
+    {"{}: {}% - <circle> cancel", "{}: {}% - <circle> cancelar", "{}: {}% - <circle> cancelar"},
+    {"{}: reading contents - <circle> cancel", "{}: leyendo contenido - <circle> cancelar", "{}: lendo conteúdo - <circle> cancelar"},
+    {"Scanning folder {} - <circle> cancel", "Buscando en la carpeta {} - <circle> cancelar", "Procurando na pasta {} - <circle> cancelar"},
     {"{} RTP location saved. Files stay in place.", "Ubicación del RTP {} guardada. Los archivos no se mueven.",
      "Local do RTP {} salvo. Os arquivos ficam onde estão."},
     {"Choose an RTP folder or ZIP first", "Primero elige una carpeta o ZIP del RTP", "Escolha antes uma pasta ou ZIP do RTP"},
@@ -1273,6 +1285,40 @@ int systemLanguage() {
     return Chinese;
 #endif
   return English;
+}
+
+namespace {
+int confirmChoice = ConfirmSystem;
+const char *const confirmCodes[] = {"system", "cross", "circle"};
+} // namespace
+int confirmButton() { return confirmChoice; }
+void setConfirmButton(int choice) {
+  confirmChoice = choice >= 0 && choice < confirmButtonCount ? choice : ConfirmSystem;
+}
+bool systemConfirmIsCircle() {
+#ifdef __vita__
+  static int circle = -1;
+  if (circle < 0) {
+    int enter = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
+    circle = sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &enter) >= 0 &&
+             enter == SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE;
+  }
+  return circle == 1;
+#else
+  return false;
+#endif
+}
+bool confirmIsCircle() {
+  return confirmChoice == ConfirmCircle || (confirmChoice == ConfirmSystem && systemConfirmIsCircle());
+}
+const char *confirmButtonCode(int choice) {
+  return confirmCodes[choice >= 0 && choice < confirmButtonCount ? choice : 0];
+}
+int confirmButtonFromCode(const std::string &code) {
+  for (int i = 0; i < confirmButtonCount; ++i)
+    if (code == confirmCodes[i])
+      return i;
+  return -1;
 }
 
 const char *trc(const char *context, const char *english) {

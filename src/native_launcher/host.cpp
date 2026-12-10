@@ -980,6 +980,7 @@ int main(int argc, char **argv) {
     state.as_object()["welcomeSlide"] = ui.welcome.slide;
     state.as_object()["welcomeSeen"] = ui.welcomeSeen;
     state.as_object()["autoGameInfo"] = ui.autoGameInfo;
+    state.as_object()["confirmButton"] = std::string(confirmButtonCode(confirmButton()));
     {
       // Save backups: the pages' state and what is on disk for the open game.
       auto saves = object();

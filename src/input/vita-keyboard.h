@@ -25,6 +25,8 @@ struct KeyboardRect {
 // arrows, editing keys) are pages of the same grid.
 class GameKeyboard {
 public:
+  // Circle types and Cross closes (set from the Confirm button setting).
+  bool circleConfirms = false;
   enum Action { Symbols = -1, Functions = -2, Letters = -3 };
   enum Page { LetterPage, SymbolPage, FunctionPage };
   enum Kind { Char, Word, Icon };
@@ -163,13 +165,18 @@ public:
   // Returns a newly entered printable character for Input.gets clients.
   // Key-polling clients use heldKeys, including the modifier transitions.
   char step(const ControlSample &sample) {
+    // Cross types and Circle closes, or the other way round when Circle
+    // confirms (circleConfirms, the launcher's Confirm button setting).
+    uint16_t buttons = sample.buttons;
+    if (circleConfirms)
+      buttons = uint16_t((buttons & ~3u) | ((buttons & 1u) << 1) | ((buttons & 2u) >> 1));
     const bool down = !sample.front.empty();
     if (!shown) {
-      draining = draining && (down || sample.buttons);
+      draining = draining && (down || buttons);
       return 0;
     }
     if (!armed) {
-      armed = !down && !sample.buttons;
+      armed = !down && !buttons;
       if (armed) {
         prevButtons = 0;
         prevTouch = false;
@@ -177,9 +184,9 @@ public:
       return 0;
     }
 
-    const uint16_t edges = sample.buttons & ~prevButtons;
+    const uint16_t edges = buttons & ~prevButtons;
     const bool tapped = down && !prevTouch;
-    prevButtons = sample.buttons;
+    prevButtons = buttons;
     prevTouch = down;
     now = sample.milliseconds;
     constexpr uint16_t Cross = 1u << 0, Circle = 1u << 1;
@@ -189,7 +196,7 @@ public:
       close();
       return 0;
     }
-    if (heldCode && (heldByTouch ? !down : !(sample.buttons & Cross))) {
+    if (heldCode && (heldByTouch ? !down : !(buttons & Cross))) {
       heldCode = 0;
       releasedAt = now;
       if (shiftedKey && !caps)

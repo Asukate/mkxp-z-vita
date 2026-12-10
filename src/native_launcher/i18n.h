@@ -18,6 +18,32 @@ const char *languageCode(int);
 int systemLanguage();
 // -1 when the code is not a language the launcher has.
 int languageFromCode(const std::string &);
+// Which face button confirms in HardRPG's own screens (launcher and the
+// in-game menu). ConfirmSystem follows the Vita's setting, which Japanese
+// consoles set to Circle. Games keep their own key mappings.
+enum ConfirmButton { ConfirmSystem, ConfirmCross, ConfirmCircle, confirmButtonCount };
+int confirmButton();
+void setConfirmButton(int);
+// True when Circle confirms and Cross goes back.
+bool confirmIsCircle();
+// The Vita's own setting (read once); false off the Vita.
+bool systemConfirmIsCircle();
+// The code saved in the preferences ("system", "cross", "circle"), and back
+// (-1 for an unknown code).
+const char *confirmButtonCode(int);
+int confirmButtonFromCode(const std::string &);
+// A ui icon name for a confirm or back hint: "btn-cross-26" (confirm) is
+// drawn as "btn-circle-26" when Circle confirms, and the other way round.
+inline std::string confirmGlyph(const char *name) {
+  std::string s = name ? name : "";
+  if (!confirmIsCircle())
+    return s;
+  if (s.compare(0, 9, "btn-cross") == 0)
+    return "btn-circle" + s.substr(9);
+  if (s.compare(0, 10, "btn-circle") == 0)
+    return "btn-cross" + s.substr(10);
+  return s;
+}
 // The text in the current language; the English text when it has none.
 const char *tr(const char *english);
 std::string tr(const std::string &english);

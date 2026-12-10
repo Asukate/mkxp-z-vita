@@ -169,6 +169,25 @@ int main() {
     keyboard.step({});
     assert(!keyboard.capturing());
 
+    // Circle confirms (the Confirm button setting): Circle types, Cross closes.
+    keyboard.circleConfirms = true;
+    keyboard.open();
+    keyboard.step(idle());
+    for (int i = 0; i < 4; ++i) {
+        pad.buttons = 1u << 6;
+        keyboard.step(pad);
+        keyboard.step(idle());
+    }
+    pad.buttons = 1u << 1;
+    keyboard.step(pad);
+    assert(keyboard.visible() && keyboard.downCode() > 0);
+    keyboard.step(idle());
+    pad.buttons = 1u << 0;
+    keyboard.step(pad);
+    assert(!keyboard.visible() && keyboard.downCode() == 0);
+    keyboard.step({});
+    keyboard.circleConfirms = false;
+
     // Border buttons: large, apart, and the menu one hands over to the menu.
     for (int gameX : {120, 80, 52}) {
         hardrpg::KeyboardRect menu;

@@ -597,14 +597,14 @@ void View::buildSheet(const UI &u) {
                    ? tr("Same as left stick: the right stick moves like the left one. Mouse pointer: it moves the "
                         "pointer, for games played with the mouse. Or map each direction below to any action or key.")
                : u.controlsAdvanced && u.setting <= 4
-                   ? tr("<cross> Cross gives this direction an RPG Maker action or a keyboard key. <square> Square: same as the left stick again.")
+                   ? tr("<cross> gives this direction an RPG Maker action or a keyboard key. <square> Square: same as the left stick again.")
                : u.controlsAdvanced && u.setting == 8
                    ? tr("How fast turbo buttons repeat. Turn turbo on for a button with <square> Square in its key "
                         "list, or map a button to Turbo and press it with the button to repeat.")
                : tr(u.controlsAdvanced ? "Pointer options need a game that reads the mouse."
-                    : u.setting >= 1 && u.setting <= 12 ? "<cross> Cross gives this button a keyboard key or an RPG Maker action."
+                    : u.setting >= 1 && u.setting <= 12 ? "<cross> gives this button a keyboard key or an RPG Maker action."
                     : u.controls.enabled ? "Each button does what is shown. Saved for this game."
-                                         : "Pick a button and press <cross> Cross to map it to any keyboard key.")};
+                                         : "Pick a button and press <cross> to map it to any keyboard key.")};
       left = {cross, back};
       if (u.controlsAdvanced && u.setting <= 4)
         left = {cross, hint("btn-square-26", "Mirror left stick", Button::Square), back};
@@ -1173,6 +1173,10 @@ void View::buildSheet(const UI &u) {
         row(Row::Choice, "Library opens in", views[u.startView + 1]);
       }
       row(Row::Choice, "Language", languageName(language()));
+      row(Row::Choice, "Confirm button", confirmButton() == ConfirmCross    ? "Cross"
+                                         : confirmButton() == ConfirmCircle ? "Circle"
+                                         : systemConfirmIsCircle()          ? "System (Circle)"
+                                                                            : "System (Cross)");
       row(Row::Nav, "Welcome guide");
       row(Row::Nav, "Sound", u.menuSounds && u.themeMusic ? "On"
                              : u.menuSounds              ? "Menu sounds only"
@@ -1182,6 +1186,9 @@ void View::buildSheet(const UI &u) {
       row(Row::Action, "Exit HardRPG");
       focusRow = u.setting;
       first = u.settingFirst;
+      if (u.setting == 9)
+        notes = {tr("Which button confirms in HardRPG's library and menus. System follows the Vita's own setting. "
+                    "Games keep their own controls.")};
       left = {cross, back};
     }
   }

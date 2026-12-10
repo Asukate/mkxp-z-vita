@@ -124,6 +124,7 @@ struct VitaGLTexturePrefix
 #include "vita-stats.h"
 #include "vita-clocks.h"
 #include "native_launcher/game_menu.h"
+#include "native_launcher/i18n.h"
 #include "input/vita_input.h"
 #include <psp2/touch.h>
 #endif
@@ -1625,6 +1626,7 @@ struct GraphicsPrivate {
         }
         gameKeyboard.setGameOffset(scOffset.x);
         if (gameKeyboard.capturing()) {
+            gameKeyboard.circleConfirms = hardrpg::confirmIsCircle();
             const char ch = gameKeyboard.step(sample);
             vitaSetKeyboardOverlay(gameKeyboard.heldKeys(), gameKeyboard.capturing());
             if (ch && text) {

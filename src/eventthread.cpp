@@ -60,6 +60,7 @@
 #include <string.h>
 #if defined(__vita__) && defined(MKXPZ_PROTO_LAUNCHER)
 #include <psp2/ctrl.h>
+#include "native_launcher/pad_script.h"
 #endif
 
 typedef void (ALC_APIENTRY *LPALCDEVICEPAUSESOFT) (ALCdevice *device);
@@ -283,7 +284,7 @@ void EventThread::process(RGSSThreadData &rtData)
             returnHoldActive = menuHoldActive = false;
         } else if (playingGame) {
             SceCtrlData pad = {};
-            int result = sceCtrlPeekBufferPositive(0, &pad, 1);
+            int result = hardrpg::peekPad(&pad);
             if (result > 0 && (pad.buttons & menuButtons) == menuButtons) {
                 if (!menuHoldActive) {
                     menuHeldAt = SDL_GetTicks();

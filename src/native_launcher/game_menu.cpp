@@ -8,6 +8,7 @@
 #ifdef __vita__
 #include "../input/vita_input.h"
 #include <psp2/ctrl.h>
+#include "pad_script.h"
 #include <psp2/kernel/processmgr.h>
 #include <psp2/power.h>
 #include <psp2/rtc.h>
@@ -41,7 +42,7 @@ struct GameMenu::Impl {
   Button button() {
 #ifdef __vita__
     SceCtrlData pad{};
-    sceCtrlPeekBufferPositive(0, &pad, 1);
+    peekPad(&pad);
     uint32_t held = pad.buttons;
     if (pad.lx < 80)
       held |= SCE_CTRL_LEFT;
@@ -69,7 +70,7 @@ struct GameMenu::Impl {
       previous = held;
       for (int i = 0; i < 12; ++i)
         if (edge & masks[i])
-          return buttons[i];
+          return confirmSwapped(buttons[i]);
     }
     const uint32_t dpad = masks[0] | masks[1] | masks[6] | masks[7];
     if (held == previous && (held & dpad) && int32_t(now - repeatAt) >= 0) {
@@ -121,6 +122,9 @@ void useLauncherLanguage() {
     auto it = o.find("language");
     if (it != o.end() && it->second.is_string())
       lang = languageFromCode(it->second.as_string());
+    it = o.find("confirmButton");
+    setConfirmButton(it != o.end() && it->second.is_string() ? confirmButtonFromCode(it->second.as_string())
+                                                             : ConfirmSystem);
   } catch (...) {
   }
   setLanguage(lang >= 0 ? lang : systemLanguage());

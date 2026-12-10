@@ -30,6 +30,15 @@ enum class Button {
   Paths
 };
 // Home is the home screen; Settings and About are sheets over it.
+// Cross and Circle exchanged when Circle confirms (the Confirm button
+// setting): the screens treat Cross as "confirm" and Circle as "back".
+// Applied to each press, after edges are found on the real buttons, so a
+// press that changes the setting is not seen again under the new mapping.
+inline Button confirmSwapped(Button b) {
+  if (!confirmIsCircle())
+    return b;
+  return b == Button::Cross ? Button::Circle : b == Button::Circle ? Button::Cross : b;
+}
 enum class Focus { Home, Settings, About };
 enum class Page {
   Home,
@@ -106,7 +115,7 @@ inline std::string buttonText(int index) {
 }
 // The token that draws a Vita button's icon in text (controlSources order).
 inline const char *buttonIcon(int index) {
-  static const char *const tokens[] = {"<cross>", "<circle>", "<square>", "<triangle>", "<select>", "<start>",
+  static const char *const tokens[] = {"<vcross>", "<vcircle>", "<square>", "<triangle>", "<select>", "<start>",
                                        "<up>",    "<down>",   "<left>",   "<right>",    "<l>",      "<r>"};
   return index >= 0 && index < 12 ? tokens[index] : "";
 }
@@ -272,6 +281,8 @@ public:
   void setView(int view, bool remember);
   // The settings row's choices, in order: last used, then each view.
   void changeStartView(int step);
+  // Settings, Confirm button: System, Cross, Circle, round and round.
+  void changeConfirmButton(int step);
   // Scrolls the list or grid so its selection shows, after input that moved it.
   void followList();
   void followGrid();
@@ -600,7 +611,7 @@ public:
   // Touch on the sheets (every screen but home).
   void sheetTouch(int x, int y);
   // Rows on the settings page; the last is Exit.
-  int settingsRows() const { return 13; }
+  int settingsRows() const { return 14; }
   // Rows on the Sound page.
   static constexpr int soundRows = 4;
   void changeSound(int step, bool reset = false);

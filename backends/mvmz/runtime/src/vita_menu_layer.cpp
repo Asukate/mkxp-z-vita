@@ -1337,6 +1337,7 @@ KeyboardStep stepKeyboard(const SceCtrlData &pad, int gameX) {
     }
     g_kbPrevTouch = tDown;
 
+    g_keyboard.circleConfirms = hardrpg::confirmIsCircle();
     out.typedChar = g_keyboard.step(sample);
     out.menuWanted = g_keyboard.takeMenuRequest();
     out.capturing = g_keyboard.capturing();

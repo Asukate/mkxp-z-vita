@@ -783,7 +783,7 @@ class NativeLauncher(unittest.TestCase):
         self.assertIn(b'while off', [p.read_bytes() for p in slot2.iterdir() if p.suffix == '.rvdata2'])
         self.assertTrue(any(json.loads(p.read_text()).get('why') == 'removed' for p in slot2.glob('2*.json')))
         # Settings, Save backups lists it as not in the library.
-        listing = SETTINGS + ',down' * 11 + ',cross'
+        listing = SETTINGS + ',down' * 12 + ',cross'
         state = self.ui(listing)
         self.assertEqual(state['page'], 19)
         self.assertEqual([(g['name'], g['installed'], g['slots']) for g in state['saves']['games']], [('Ace', False, 2)])
@@ -903,10 +903,10 @@ class NativeLauncher(unittest.TestCase):
         self.assertEqual(saved['language'], 'es')
         self.assertFalse(guide()['welcomeActive'])
         # Settings, Welcome guide (row 9) shows it again; Start skips it.
-        state = guide(SETTINGS+',down'*9+',cross')
+        state = guide(SETTINGS+',down'*10+',cross')
         self.assertTrue(state['welcomeActive'])
         self.assertEqual(state['welcomeSlide'], 0)
-        state = guide(SETTINGS+',down'*9+',cross,start')
+        state = guide(SETTINGS+',down'*10+',cross,start')
         self.assertFalse(state['welcomeActive'])
         self.assertEqual(state['focus'], 1)   # back on Settings
         # Start on the first start skips it too, and that counts as seen.
@@ -1122,7 +1122,7 @@ class NativeLauncher(unittest.TestCase):
     def test_sound_settings(self):
         self.game(self.games/'One',3,'One')
         prefs=self.root/'launcher-preferences.json'
-        sound=SETTINGS+',down'*10+',cross'    # Settings: Sound is row 10
+        sound=SETTINGS+',down'*11+',cross'    # Settings: Sound is row 11
         state=self.ui(sound)
         self.assertEqual(state['page'],13)
         self.assertEqual((state['menuSounds'],state['menuSoundVolume'],state['themeMusic'],state['musicVolume']),
@@ -1177,7 +1177,16 @@ class NativeLauncher(unittest.TestCase):
         self.assertTrue(self.ui()['autoGameInfo'])
         info=page+',down'
 
-        self.assertTrue(self.ui(SETTINGS+',down'*12+',cross')['exitRequested'])
+        self.assertTrue(self.ui(SETTINGS+',down'*13+',cross')['exitRequested'])
+        # Confirm button (row 9): System, Cross, Circle, saved; Left goes back.
+        self.assertEqual(self.ui(SETTINGS+',down'*9+',cross')['confirmButton'],'cross')
+        self.assertEqual(json.loads(prefs.read_text())['confirmButton'],'cross')
+        self.assertEqual(self.ui(SETTINGS+',down'*9+',right')['confirmButton'],'circle')
+        self.assertEqual(json.loads(prefs.read_text())['confirmButton'],'circle')
+        self.assertEqual(self.ui('')['confirmButton'],'circle')
+        self.assertEqual(self.ui(SETTINGS+',down'*9+',cross')['confirmButton'],'system')
+        self.assertEqual(self.ui(SETTINGS+',down'*9+',left')['confirmButton'],'circle')
+        self.assertEqual(self.ui(SETTINGS+',down'*9+',left,left')['confirmButton'],'system')
         # The blur starts off; an old file's "blurAdult": true is not read.
         prefs.write_text('{"blurAdult": true}')
         self.assertFalse(self.ui()['blurAdult'])

@@ -23,6 +23,7 @@
 #include <psp2/appmgr.h>
 #include <psp2/common_dialog.h>
 #include <psp2/ctrl.h>
+#include "pad_script.h"
 #include <psp2/gxm.h>
 #include <psp2/ime_dialog.h>
 #include <psp2/kernel/threadmgr.h>
@@ -790,7 +791,7 @@ public:
         quit = true;
 #ifdef __vita__
     SceCtrlData pad{};
-    sceCtrlPeekBufferPositive(0, &pad, 1);
+    peekPad(&pad);
     uint32_t held = pad.buttons;
     if (pad.lx < 80)
       held |= SCE_CTRL_LEFT;
@@ -838,7 +839,7 @@ public:
         return Button::Paths;
       for (int i = 0; i < 12; ++i)
         if (edge & masks[i])
-          return buttons[i];
+          return confirmSwapped(buttons[i]);
     }
     if (held == previous && (held & (masks[0] | masks[1] | masks[6] | masks[7])) &&
         int32_t(now - repeatAt) >= 0) {

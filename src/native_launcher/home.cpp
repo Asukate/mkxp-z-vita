@@ -94,6 +94,13 @@ void UI::changeStartView(int step) {
     savePreferences();
 }
 
+void UI::changeConfirmButton(int step) {
+  setConfirmButton((confirmButton() + step + confirmButtonCount) % confirmButtonCount);
+  savePreferences();
+  message = tr(confirmIsCircle() ? "Circle confirms and Cross goes back in HardRPG's menus. Games keep their own controls."
+                                 : "Cross confirms and Circle goes back in HardRPG's menus. Games keep their own controls.");
+}
+
 std::vector<std::string> UI::artFolders(const Entry &e) const {
   // Art lives in art/<name>/ under any of these names; the slug spellings
   // are forgiving: lower case, runs of other characters as one dash.
@@ -256,6 +263,9 @@ void UI::loadHome() {
         newsSeen = o.at("newsSeen").as_string();
       if (o.count("autoGameInfo") && o.at("autoGameInfo").is_boolean())
         autoGameInfo = o.at("autoGameInfo").as_boolean();
+      setConfirmButton(o.count("confirmButton") && o.at("confirmButton").is_string()
+                           ? confirmButtonFromCode(o.at("confirmButton").as_string())
+                           : ConfirmSystem);
       // The view used last ("homeView"; before the list view, "homeGrid"),
       // and the one chosen in Settings to open in, if any.
       lastView = Home::Carousel;
@@ -300,6 +310,7 @@ void UI::savePreferences() {
   o["homeStartView"] = std::string(startView >= 0 ? viewNames[startView] : "last");
   o["homeGrid"] = lastView == Home::Grid; // read by 0.4.0
   o["autoGameInfo"] = autoGameInfo;
+  o["confirmButton"] = std::string(confirmButtonCode(confirmButton()));
   o["menuSounds"] = menuSounds;
   o["menuSoundVolume"] = Json::integer_type(effectsVolume);
   o["themeMusic"] = themeMusic;

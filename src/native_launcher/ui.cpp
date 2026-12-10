@@ -1800,17 +1800,17 @@ void UI::changeAudio(int step, bool reset) {
 }
 void UI::preparation(const std::string &label) {
   preparationLabel = tr(label);
-  message = trf("{} - <circle> Circle: cancel", {preparationLabel});
+  message = trf("{} - <circle> cancel", {preparationLabel});
   if (progressPump) progressPump();
 }
 void UI::progress(uint64_t done, uint64_t total) {
   auto label = preparationLabel.empty() ? std::string(tr("Preparing ZIP")) : preparationLabel;
-  message = total ? trf("{}: {}% - <circle> Circle: cancel", {label, std::to_string(done * 100 / total)})
-                  : trf("{}: reading contents - <circle> Circle: cancel", {label});
+  message = total ? trf("{}: {}% - <circle> cancel", {label, std::to_string(done * 100 / total)})
+                  : trf("{}: reading contents - <circle> cancel", {label});
   if (progressPump) progressPump();
 }
 void UI::scanProgress(size_t count, const std::string &) {
-  message = trf("Scanning folder {} - <circle> Circle: cancel", {std::to_string(count)});
+  message = trf("Scanning folder {} - <circle> cancel", {std::to_string(count)});
   if (progressPump)
     progressPump();
 }
@@ -1930,18 +1930,22 @@ void UI::openSetting() {
       return;
     }
     if (setting == 9) {
-      openWelcome();
+      changeConfirmButton(1);
       return;
     }
     if (setting == 10) {
-      openPage(Page::Sound);
+      openWelcome();
       return;
     }
     if (setting == 11) {
-      openBackups();
+      openPage(Page::Sound);
       return;
     }
     if (setting == 12) {
+      openBackups();
+      return;
+    }
+    if (setting == 13) {
       exitRequested = true;
       return;
     }
@@ -2232,6 +2236,10 @@ void UI::action(Button b) {
     }
     if ((b == Button::Left || b == Button::Right) && page == Page::Home && setting == 8) {
       changeLanguage(b == Button::Left ? -1 : 1);
+      return;
+    }
+    if ((b == Button::Left || b == Button::Right) && page == Page::Home && setting == 9) {
+      changeConfirmButton(b == Button::Left ? -1 : 1);
       return;
     }
     if ((b == Button::Left || b == Button::Right) && page == Page::Sound) {
