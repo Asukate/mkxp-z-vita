@@ -3296,12 +3296,38 @@ static bool screenYPure(VALUE c) {
            !RB_SPECIAL_CONST_P(map) && slotOk(g_slots[S_MAP_scroll_type], rb_class_of(map)) &&
            slotOk(g_slots[S_MAP_height], rb_class_of(map)) && slotOk(g_slots[S_GFX_height], rb_class_of(g_graphics));
 }
+/* The anchor test below (x, y more than a screen out) only proves a sprite draws nothing there when
+ * its picture reaches at most one screen from that anchor point. Whole-map images shown as event
+ * graphics (A New Game's "@am08" overlay at tile 0,0: 2560x1920) have their anchor far out while
+ * they cover the screen; parking froze them in place on screen, so they moved with the camera. */
+static bool drawnWithinScreen(VALUE spr, double w, double h) {
+    Sprite *sp = getPrivateDataNoRaise<Sprite>(spr);
+    if (!sp || sp->isDisposed() || sp->getWaveAmp() != 0 || std::fmod(sp->getAngle(), 360.0f) != 0)
+        return false;
+    const Rect &r = sp->getSrcRect();
+    double zx = std::fabs(sp->getZoomX()), zy = std::fabs(sp->getZoomY());
+    double ox = sp->getOX(), oy = sp->getOY();
+    double sw = r.width, sh = r.height;
+    if (sw < 0 || sh < 0)
+        return false;
+    return ox * zx <= w && (sw - ox) * zx <= w && -ox * zx <= w &&
+           oy * zy <= h && (sh - oy) * zy <= h && -oy * zy <= h;
+}
+static inline bool sameGraphic(VALUE spr, VALUE c) {
+    VALUE sn = IV(spr, character_name), cn = IV(c, character_name);
+    if (!RB_TYPE_P(sn, T_STRING) || !RB_TYPE_P(cn, T_STRING) || !rb_str_equal(sn, cn))
+        return false;
+    return IV(spr, tile_id) == IV(c, tile_id) && IV(spr, character_index) == IV(c, character_index);
+}
 static bool parkedOffscreen(VALUE spr, double w, double h) {
     if (rb_obj_class(spr) != g_spriteCharacterClass)
         return false;
     VALUE c = IV(spr, character);
     if (NIL_P(c) || RTEST(IV(spr, animation)) || RTEST(IV(spr, balloon_sprite)) ||
         positive(IV(spr, balloon_duration)))
+        return false;
+    /* A new graphic may be larger: update once, then the size check sees it. */
+    if (!sameGraphic(spr, c) || !drawnWithinScreen(spr, w, h))
         return false;
     if (positive(call0(c, S_GCB_animation_id)) || positive(call0(c, S_GCB_balloon_id)))
         return false;
