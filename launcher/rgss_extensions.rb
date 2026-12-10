@@ -551,137 +551,90 @@ HardRPGCompat.add('Langscore CSV and sequential load') do
   true
 end
 
-# Event "Script" commands whose text does not parse because a closing quote
-# went missing, as machine and fan translations often leave them: Demoness
-# Litty's English patch writes `$wrkword = "\e> [Uncle]` ... `\e> Splat!`
-# with no `"` after the last line. RGSS on Windows stops with the same
-# SyntaxError, so this goes past it only where the game would otherwise end:
-# the stock interpreter's text (the 355 line and its 655 continuation lines,
-# each ending in a newline) must not compile, and the repair closes the open
-# string at the end of the latest line that makes the whole script compile.
-# A syntax error means none of the script ran, so the command runs again from
-# its first line with the repaired text, which also replaces the event's own
-# copy so the next run is a plain eval.
-module HardRPGEventScriptRepair
-  QUOTES = ['"', "'"].freeze
+# Sprites a scene left behind. Some games never dispose a sprite and let it go with the scene that
+# made it (Princess of Zeven, issue 52: the menu's heroine picture, made again each time the menu
+# comes back from Equip). RGSS's Ruby 1.9 frees such a sprite at its next collection, since every
+# collection there is a full one, and the picture goes away. Ruby 3.1 collects by generation: a
+# sprite that lived through a few collections is old, and only a full collection frees it, which can
+# take many minutes, so the picture stayed on the map. Here each sprite, plane and window remembers
+# the scene that made it. When a new scene starts (its Graphics.transition, screen still frozen) and
+# a visible one remains whose scene is gone from SceneManager (or $scene), one full collection runs.
+# One a game still uses survives it; after two such collections it is no longer watched. A game that
+# disposes what it makes never pays for a collection.
+module HardRPGOrphanSweep
+  @made = ObjectSpace::WeakMap.new
+  @sweeps = 0
+  class << self
+    attr_reader :sweeps
 
-  def self.compiles?(source)
-    RubyVM::InstructionSequence.compile(source)
-    true
-  rescue SyntaxError
-    false
-  end
-
-  def self.join(lines) = lines.map { |line| "#{line}\n" }.join
-
-  # The repaired lines, or nil when the text compiles already or nothing
-  # below fixes it. Tried in order, the first that compiles wins:
-  # 1. a closing quote at the end of a line, latest line first;
-  # 2. a lost opening quote after `name =`: `"` at the start of the next
-  #    line and at the end of the same or a later one, latest pair first;
-  # 3. a quote lost inside a line (`"Rate)+n+"%)"` for `"Rate)"+n+"%)"`):
-  #    one `"` at each place in a line, latest line, earliest place first.
-  def self.repair(lines)
-    return nil if lines.empty? || compiles?(join(lines))
-    last = lines.size - 1
-    QUOTES.each do |quote|
-      last.downto(0) do |i|
-        found = attempt(lines, i => "#{lines[i]}#{quote}")
-        return found if found
+    def scene
+      if defined?(SceneManager) && SceneManager.respond_to?(:scene) then SceneManager.scene
+      else $scene
       end
     end
-    last.downto(1) do |i|
-      next unless lines[i - 1] =~ /=\s*\z/ # only a value left after `name =`
-      last.downto(i) do |j|
-        changed = { i => "\"#{lines[i]}" }
-        changed[j] = "#{changed[j] || lines[j]}\""
-        found = attempt(lines, changed)
-        return found if found
+
+    def note(obj)
+      s = scene
+      return unless s
+      obj.instance_variable_set(:@hardrpg_scene_id, s.object_id)
+      @made[obj] = obj
+    end
+
+    def live_scene_ids
+      ids = [scene.object_id]
+      if defined?(SceneManager)
+        stack = SceneManager.instance_variable_get(:@stack)
+        stack.each { |s| ids << s.object_id } if stack.is_a?(Array)
       end
+      ids
     end
-    last.downto(0) do |i|
-      next unless lines[i].include?('"') # only a line that has quotes already
-      (0...lines[i].size).each do |at|
-        found = attempt(lines, i => lines[i].dup.insert(at, '"'))
-        return found if found
+
+    # Count (and on survivors, mark) the visible objects whose scene is gone. In its own method so the
+    # objects it looked at are off the stack when the collection runs.
+    def orphans(mark)
+      return 0 if scene.nil?
+      ids = live_scene_ids
+      n = 0
+      @made.each_key do |o|
+        id = o.instance_variable_get(:@hardrpg_scene_id)
+        next if id.nil? || ids.include?(id) || o.disposed? || !o.visible
+        n += 1
+        next unless mark
+        tries = o.instance_variable_get(:@hardrpg_orphan_tries).to_i + 1
+        if tries >= 2 then o.instance_variable_set(:@hardrpg_scene_id, nil)
+        else o.instance_variable_set(:@hardrpg_orphan_tries, tries)
+        end
       end
+      n
     end
-    nil
-  end
 
-  def self.attempt(lines, changed)
-    candidate = lines.dup
-    changed.each { |i, text| candidate[i] = text }
-    compiles?(join(candidate)) ? candidate : nil
-  end
-
-  # The command at list[index] and the 655 lines after it.
-  def self.commands(list, index)
-    first = list[index]
-    return [] unless first && first.code == 355
-    found = [first]
-    found << list[index + found.size] while list[index + found.size]&.code == 655
-    found
-  end
-
-  # Rewrites the event's script text in place; true when it changed.
-  def self.repair_list(list, index)
-    cmds = commands(list, index)
-    fixed = repair(cmds.map { |cmd| cmd.parameters[0].to_s })
-    return false unless fixed
-    cmds.zip(fixed) do |cmd, text|
-      next if cmd.parameters[0] == text
-      HardRPGCompat.report('event script quote repair', "fixed: #{text.strip[0, 60]}")
-      params = cmd.parameters.dup
-      params[0] = text
-      cmd.parameters = params
+    def sweep
+      return if orphans(false).zero?
+      GC.start
+      @sweeps += 1
+      left = orphans(true)
+      HardRPGCompat.report('Scene orphan sweep', 'applied') if defined?(HardRPGCompat)
+      left
+    rescue Exception # never stop a scene change
+      nil
     end
-    true
   end
 
-  module Interpreter
-    def command_355
-      start = @index
+  module Note
+    def initialize(*args, &block)
       super
-    rescue SyntaxError
-      # repair_list refuses text that compiles: then the error came from
-      # inside the script (a nested eval) and is the game's own.
-      raise unless @list && HardRPGEventScriptRepair.repair_list(@list, start)
-      @index = start
+      HardRPGOrphanSweep.note(self)
+    end
+  end
+
+  module Transition
+    def transition(*args, &block)
+      HardRPGOrphanSweep.sweep
       super
     end
   end
 end
-
-HardRPGCompat.add('event script quote repair') do
-  changed = false
-  %i[Game_Interpreter Interpreter].each do |name|
-    next unless Object.const_defined?(name)
-    cls = Object.const_get(name)
-    next unless cls.is_a?(Class) && cls.method_defined?(:command_355)
-    next if cls.ancestors.include?(HardRPGEventScriptRepair::Interpreter)
-    cls.prepend(HardRPGEventScriptRepair::Interpreter)
-    changed = true
-  end
-  changed
-end
-
-# A message escape the stock parser cannot read, such as `\ >` (a space
-# typed after the backslash, from Demoness Litty's English patch): VX Ace's
-# obtain_escape_code finds no code and returns nil, and every
-# process_escape_character then stops on nil.upcase, on Windows as well.
-# An empty code matches no escape, so the backslash is dropped and the rest
-# of the line is drawn as text; codes the game knows are untouched.
-module HardRPGEscapeCode
-  def obtain_escape_code(*args)
-    super || ''
-  end
-end
-
-HardRPGCompat.add('unreadable message escape') do
-  next false unless Object.const_defined?(:Window_Base) && Window_Base.is_a?(Class) &&
-                    Window_Base.method_defined?(:obtain_escape_code)
-  next false if Window_Base.ancestors.include?(HardRPGEscapeCode)
-  Window_Base.prepend(HardRPGEscapeCode)
-  true
+unless $hardrpg_orphan_sweep == false
+  [:Sprite, :Plane, :Window].each { |c| Object.const_get(c).prepend(HardRPGOrphanSweep::Note) if Object.const_defined?(c) }
+  Graphics.singleton_class.prepend(HardRPGOrphanSweep::Transition)
 end
