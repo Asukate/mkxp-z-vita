@@ -432,10 +432,10 @@ index b8969e6..df52412 100644
  #endif
      "";
 diff --git a/marshal.c b/marshal.c
-index c5327fc..6749e5c 100644
+index c5327fc..7c5a595 100644
 --- a/marshal.c
 +++ b/marshal.c
-@@ -1154,6 +1154,27 @@
+@@ -1154,20 +1154,107 @@ rb_marshal_dump_limited(VALUE obj, VALUE port, int limit)
      return port;
  }
  
@@ -460,10 +460,15 @@ index c5327fc..6749e5c 100644
 +    long num_entries;
 +};
 +
++struct marshal_file_load;
++
  struct load_arg {
      VALUE src;
++    /* HardRPG: set while src is a part of a File read so far; more of the
++     * file is appended when the load needs it (marshal_file_grow). */
++    struct marshal_file_load *more;
      char *buf;
-@@ -1161,13 +1182,74 @@
+     long buflen;
      long readable;
      long offset;
      st_table *symbols;
@@ -539,7 +544,7 @@ index c5327fc..6749e5c 100644
  static VALUE
  check_load_arg(VALUE ret, struct load_arg *arg, const char *name)
  {
-@@ -1189,7 +1271,7 @@
+@@ -1189,7 +1276,7 @@ mark_load_arg(void *ptr)
      if (!p->symbols)
          return;
      rb_mark_tbl(p->symbols);
@@ -548,7 +553,7 @@ index c5327fc..6749e5c 100644
      rb_mark_tbl(p->partial_objects);
      rb_mark_hash(p->compat_tbl);
  }
-@@ -1213,7 +1295,7 @@
+@@ -1213,7 +1300,7 @@ static const rb_data_type_t load_arg_data = {
      0, 0, RUBY_TYPED_FREE_IMMEDIATELY
  };
  
@@ -557,7 +562,7 @@ index c5327fc..6749e5c 100644
  static VALUE r_object(struct load_arg *arg);
  static VALUE r_symbol(struct load_arg *arg);
  
-@@ -1227,9 +1309,9 @@
+@@ -1227,12 +1314,14 @@ too_short(void)
  static st_index_t
  r_prepare(struct load_arg *arg)
  {
@@ -569,7 +574,45 @@ index c5327fc..6749e5c 100644
      return idx;
  }
  
-@@ -1543,7 +1625,7 @@
++static int marshal_file_grow(struct load_arg *arg, long need);
++
+ static unsigned char
+ r_byte1_buffered(struct load_arg *arg)
+ {
+@@ -1257,12 +1346,10 @@ r_byte(struct load_arg *arg)
+     int c;
+ 
+     if (RB_TYPE_P(arg->src, T_STRING)) {
+-	if (RSTRING_LEN(arg->src) > arg->offset) {
+-	    c = (unsigned char)RSTRING_PTR(arg->src)[arg->offset++];
+-	}
+-	else {
++	if (RSTRING_LEN(arg->src) <= arg->offset && !marshal_file_grow(arg, 1)) {
+ 	    too_short();
+ 	}
++	c = (unsigned char)RSTRING_PTR(arg->src)[arg->offset++];
+     }
+     else {
+ 	if (arg->readable >0 || arg->buflen > 0) {
+@@ -1398,13 +1485,11 @@ r_bytes0(long len, struct load_arg *arg)
+ 
+     if (len == 0) return rb_str_new(0, 0);
+     if (RB_TYPE_P(arg->src, T_STRING)) {
+-	if (RSTRING_LEN(arg->src) - arg->offset >= len) {
+-	    str = rb_str_new(RSTRING_PTR(arg->src)+arg->offset, len);
+-	    arg->offset += len;
+-	}
+-	else {
+-	    too_short();
++	while (RSTRING_LEN(arg->src) - arg->offset < len) {
++	    if (!marshal_file_grow(arg, len - (RSTRING_LEN(arg->src) - arg->offset))) too_short();
+ 	}
++	str = rb_str_new(RSTRING_PTR(arg->src)+arg->offset, len);
++	arg->offset += len;
+     }
+     else {
+ 	if (arg->readable > 0 || arg->buflen > 0) {
+@@ -1543,7 +1628,7 @@ r_entry0(VALUE v, st_index_t num, struct load_arg *arg)
          /* real_obj is kept if not found */
          st_lookup(arg->compat_tbl, v, &real_obj);
      }
@@ -578,7 +621,7 @@ index c5327fc..6749e5c 100644
      st_insert(arg->partial_objects, (st_data_t)real_obj, Qtrue);
      return v;
  }
-@@ -1577,6 +1659,11 @@
+@@ -1577,6 +1662,11 @@ r_post_proc(VALUE v, struct load_arg *arg)
  static VALUE
  r_leave(VALUE v, struct load_arg *arg, bool partial)
  {
@@ -590,7 +633,7 @@ index c5327fc..6749e5c 100644
      v = r_fixup_compat(v, arg);
      if (!partial) {
  	st_data_t data;
-@@ -1626,7 +1713,21 @@
+@@ -1626,7 +1716,21 @@ r_ivar(VALUE obj, int *has_encoding, struct load_arg *arg)
  	do {
  	    VALUE sym = r_symbol(arg);
  	    VALUE val = r_object(arg);
@@ -613,10 +656,11 @@ index c5327fc..6749e5c 100644
  	    if (idx >= 0) {
                  if (rb_enc_capable(obj)) {
                      rb_enc_associate_index(obj, idx);
-@@ -1697,9 +1798,23 @@
+@@ -1696,10 +1800,24 @@ obj_alloc_by_klass(VALUE klass, struct load_arg *arg, VALUE *oldclass)
+     return rb_obj_alloc(klass);
  }
  
- static VALUE
++static VALUE
 +r_path2class(VALUE path, struct load_arg *arg)
 +{
 +    st_data_t klass;
@@ -630,7 +674,7 @@ index c5327fc..6749e5c 100644
 +    return (VALUE)klass;
 +}
 +
-+static VALUE
+ static VALUE
  obj_alloc_by_path(VALUE path, struct load_arg *arg)
  {
 -    return obj_alloc_by_klass(path2class(path), arg, 0);
@@ -638,7 +682,7 @@ index c5327fc..6749e5c 100644
  }
  
  static VALUE
-@@ -1740,10 +1855,9 @@
+@@ -1740,10 +1858,9 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE extmod, int typ
      switch (type) {
        case TYPE_LINK:
  	id = r_long(arg);
@@ -650,7 +694,7 @@ index c5327fc..6749e5c 100644
  	if (!st_lookup(arg->partial_objects, (st_data_t)v, &link)) {
  	    v = r_post_proc(v, arg);
  	}
-@@ -1796,7 +1910,7 @@
+@@ -1796,7 +1913,7 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE extmod, int typ
  
        case TYPE_UCLASS:
  	{
@@ -659,7 +703,7 @@ index c5327fc..6749e5c 100644
  
  	    if (FL_TEST(c, FL_SINGLETON)) {
  		rb_raise(rb_eTypeError, "singleton can't be loaded");
-@@ -1976,7 +2090,7 @@
+@@ -1976,7 +2093,7 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE extmod, int typ
  	    long i;
  	    VALUE slot;
  	    st_index_t idx = r_prepare(arg);
@@ -668,7 +712,7 @@ index c5327fc..6749e5c 100644
  	    long len = r_long(arg);
  
              v = rb_obj_alloc(klass);
-@@ -2026,7 +2140,7 @@
+@@ -2026,7 +2143,7 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE extmod, int typ
        case TYPE_USERDEF:
          {
  	    VALUE name = r_unique(arg);
@@ -677,7 +721,7 @@ index c5327fc..6749e5c 100644
  	    VALUE data;
  	    st_data_t d;
  
-@@ -2052,7 +2166,7 @@
+@@ -2052,7 +2169,7 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE extmod, int typ
        case TYPE_USRMARSHAL:
          {
  	    VALUE name = r_unique(arg);
@@ -686,7 +730,7 @@ index c5327fc..6749e5c 100644
  	    VALUE oldclass = 0;
  	    VALUE data;
  
-@@ -2094,7 +2208,7 @@
+@@ -2094,7 +2211,7 @@ r_object_for(struct load_arg *arg, bool partial, int *ivp, VALUE extmod, int typ
        case TYPE_DATA:
  	{
  	    VALUE name = r_unique(arg);
@@ -695,7 +739,7 @@ index c5327fc..6749e5c 100644
  	    VALUE oldclass = 0;
  	    VALUE r;
  
-@@ -2194,8 +2308,15 @@
+@@ -2194,8 +2311,15 @@ clear_load_arg(struct load_arg *arg)
      if (!arg->symbols) return;
      st_free_table(arg->symbols);
      arg->symbols = 0;
@@ -713,19 +757,22 @@ index c5327fc..6749e5c 100644
      st_free_table(arg->partial_objects);
      arg->partial_objects = 0;
      if (arg->compat_tbl) {
-@@ -2204,13 +2325,98 @@
+@@ -2204,13 +2328,128 @@ clear_load_arg(struct load_arg *arg)
      }
  }
  
 +/* HardRPG: Marshal.load(file) on a plain File read the file in many small
 + * IO#read/getbyte calls (a 100 KB save: 430 ms on the Vita, 100 ms from a
-+ * string). For a plain, read-only, regular File the rest of the file is read
-+ * at once (up to 4 MB) and loaded as a string; the file is then left just
-+ * after the object, as a stock load leaves it. The rest is kept on the File
-+ * (a hidden ivar) while the next load starts where this one ended, so a file
-+ * of many objects is still read once. Anything else is unchanged. */
++ * string). For a plain, read-only, regular File (up to 4 MB left) the load
++ * reads from a string instead: first 16 KB, then more in doubling reads only
++ * when the object goes on, so a save header no longer reads the whole save
++ * (BLACK SOULS II's load screen read 32 whole saves). The file is then left
++ * just after the object, as a stock load leaves it. What was read is kept on
++ * the File (a hidden ivar) while the next load starts where this one ended,
++ * so a file of many objects is still read once. Anything else is unchanged. */
 +#include <sys/stat.h>
 +#define MARSHAL_FILE_REST_MAX (4L * 1024 * 1024)
++#define MARSHAL_FILE_CHUNK (16L * 1024)
 +static ID id_marshal_rest;
 +
 +struct marshal_file_load {
@@ -734,8 +781,34 @@ index c5327fc..6749e5c 100644
 +    long start;  /* where this load starts in the string */
 +    long end;
 +    long len;
++    long size;   /* file size when the load started */
 +    struct load_arg *arg;
 +};
++
++/* Append at least `need` more bytes of the file to arg->src (doubling what
++ * was read so far). 0 at the end of the file. */
++static int
++marshal_file_grow(struct load_arg *arg, long need)
++{
++    struct marshal_file_load *f = arg->more;
++    long have, left, n;
++    VALUE chunk;
++
++    if (!f) return 0;
++    have = RSTRING_LEN(arg->src);
++    left = f->size - (f->pos + have);
++    if (left <= 0) return 0;
++    n = have > need ? have : need;
++    if (n < MARSHAL_FILE_CHUNK) n = MARSHAL_FILE_CHUNK;
++    if (n > left) n = left;
++    rb_funcall(f->file, rb_intern("pos="), 1, LONG2NUM(f->pos + have));
++    chunk = rb_funcall(f->file, s_read, 1, LONG2NUM(n));
++    if (!RB_TYPE_P(chunk, T_STRING) || RSTRING_LEN(chunk) == 0) return 0;
++    rb_str_cat(arg->src, RSTRING_PTR(chunk), RSTRING_LEN(chunk));
++    f->len = RSTRING_LEN(arg->src);
++    RB_GC_GUARD(chunk);
++    return 1;
++}
 +
 +static VALUE
 +marshal_file_rest(VALUE port, struct marshal_file_load *f)
@@ -765,16 +838,17 @@ index c5327fc..6749e5c 100644
 +	    f->pos = base;
 +	    f->start = pos - base;
 +	    f->len = RSTRING_LEN(rest);
++	    f->size = (long)st.st_size;
 +	    return rest;
 +	}
 +    }
 +    if ((long)st.st_size - pos > MARSHAL_FILE_REST_MAX) return Qnil;
-+    str = rb_funcall(port, s_read, 0);
++    str = rb_funcall(port, s_read, 1, LONG2NUM(MARSHAL_FILE_CHUNK));
 +    if (!RB_TYPE_P(str, T_STRING) || RSTRING_LEN(str) == 0) {
 +	rb_funcall(port, rb_intern("pos="), 1, at);
 +	return Qnil;
 +    }
-+    rb_str_freeze(str);
++    f->size = (long)st.st_size;
 +    f->pos = pos;
 +    f->start = 0;
 +    f->len = RSTRING_LEN(str);
@@ -809,11 +883,11 @@ index c5327fc..6749e5c 100644
      VALUE v;
      VALUE wrapper; /* used to avoid memory leak in case of exception */
      struct load_arg *arg;
-+    struct marshal_file_load file = {Qnil, 0, 0, -1, 0, 0};
++    struct marshal_file_load file = {Qnil, 0, 0, -1, 0, 0, 0};
  
      v = rb_check_string_type(port);
      if (!NIL_P(v)) {
-@@ -2218,6 +2424,11 @@
+@@ -2218,6 +2457,11 @@ rb_marshal_load_with_proc(VALUE port, VALUE proc, bool freeze)
      }
      else if (rb_respond_to(port, s_getbyte) && rb_respond_to(port, s_read)) {
  	rb_check_funcall(port, s_binmode, 0, 0);
@@ -825,7 +899,7 @@ index c5327fc..6749e5c 100644
      }
      else {
  	io_needed();
-@@ -2226,7 +2437,6 @@
+@@ -2226,7 +2470,6 @@ rb_marshal_load_with_proc(VALUE port, VALUE proc, bool freeze)
      arg->src = port;
      arg->offset = 0;
      arg->symbols = st_init_numtable();
@@ -833,7 +907,7 @@ index c5327fc..6749e5c 100644
      arg->partial_objects = rb_init_identtable();
      arg->compat_tbl = 0;
      arg->proc = 0;
-@@ -2238,9 +2448,34 @@
+@@ -2238,9 +2481,35 @@ rb_marshal_load_with_proc(VALUE port, VALUE proc, bool freeze)
      else
  	arg->buf = 0;
  
@@ -844,6 +918,7 @@ index c5327fc..6749e5c 100644
 +    }
 +    else {
 +	arg->offset = file.start;
++	arg->more = &file;
 +	v = rb_ensure(marshal_load_body, (VALUE)&file, marshal_file_seek, (VALUE)&file);
 +	marshal_file_keep(&file, port);
 +	RB_GC_GUARD(port);
@@ -868,7 +943,7 @@ index c5327fc..6749e5c 100644
  	clear_load_arg(arg);
  	rb_raise(rb_eTypeError, "incompatible marshal file format (can't be read)\n\
  \tformat version %d.%d required; %d.%d given",
-@@ -2252,11 +2487,9 @@
+@@ -2252,11 +2521,9 @@ rb_marshal_load_with_proc(VALUE port, VALUE proc, bool freeze)
  		MARSHAL_MAJOR, MARSHAL_MINOR, major, minor);
      }
  
@@ -881,7 +956,7 @@ index c5327fc..6749e5c 100644
      return v;
  }
  
-@@ -2392,6 +2625,7 @@
+@@ -2392,6 +2659,7 @@ Init_marshal(void)
      set_id(s_alloc);
      set_id(s_call);
      set_id(s_getbyte);

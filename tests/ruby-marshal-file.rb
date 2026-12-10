@@ -1,4 +1,4 @@
-# Marshal.load(file) on the patched Ruby reads a plain file at once. It must load the same objects,
+# Marshal.load(file) on the patched Ruby reads a plain file in a few growing reads. It must load the same objects,
 # leave the file just after each object (RPG Maker saves hold a header object, then the contents),
 # and leave every other source as it was.
 
@@ -48,6 +48,36 @@ begin
   File.binwrite(bad, Marshal.dump(contents)[0, 5000])
   e = (File.open(bad, 'rb') { |f| Marshal.load(f) } rescue $!)
   check('cut-off file', e.is_a?(ArgumentError) && e.message.include?('marshal data too short'))
+  # A header reads only the start of a big save (a load screen reads every
+  # slot's header); a header bigger than the first read, and contents that go
+  # on past what the header load read, still load whole.
+  big = File.join(dir, 'Save02.rvdata2')
+  big_header = { characters: [['Actor1', 0]], shot: 'p' * 40_000 }
+  big_contents = { data: Array.new(30_000) { |i| [i, "x#{i}"] } }
+  File.open(big, 'wb') { |f| Marshal.dump(header, f); Marshal.dump(big_contents, f) }
+  reads = []
+  tp = TracePoint.new(:c_return) do |t|
+    reads << t.return_value.to_s.bytesize if t.method_id == :read && t.self.is_a?(File)
+  end
+  File.open(big, 'rb') do |f|
+    tp.enable { check('header of a big save', Marshal.load(f) == header) }
+    check('header reads only the start', reads.size == 1 && reads[0] <= 16 * 1024 &&
+          File.size(big) > 200_000) if ENV['HARDRPG_PATCHED_RUBY']
+    check('position after a small header', f.pos == Marshal.dump(header).bytesize)
+    reads.clear
+    tp.enable { check('contents past the first read', Marshal.load(f) == big_contents) }
+    check('contents read in a few doubling reads', reads.size.between?(1, 12)) if ENV['HARDRPG_PATCHED_RUBY']
+    check('end after the contents', f.eof?)
+  end
+  File.open(big, 'wb') { |f| Marshal.dump(big_header, f); Marshal.dump(big_contents, f) }
+  File.open(big, 'rb') do |f|
+    check('header bigger than the first read', Marshal.load(f) == big_header)
+    check('position after a big header', f.pos == Marshal.dump(big_header).bytesize)
+    check('contents after a big header', Marshal.load(f) == big_contents && f.eof?)
+  end
+  File.binwrite(big, Marshal.dump(big_contents)[0, 100_000])
+  e = (File.open(big, 'rb') { |f| Marshal.load(f) } rescue $!)
+  check('cut-off big file', e.is_a?(ArgumentError) && e.message.include?('marshal data too short'))
   File.binwrite(bad, "\x03\x00junk")
   e = (File.open(bad, 'rb') { |f| Marshal.load(f) } rescue $!)
   check('wrong version', e.is_a?(TypeError))

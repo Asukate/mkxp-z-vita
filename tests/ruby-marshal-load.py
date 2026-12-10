@@ -33,6 +33,7 @@ with tempfile.TemporaryDirectory(prefix='ruby-marshal-', dir=scratch) as directo
     assert 'LOAD_DATA_CHUNK_BITS 12' in source
     assert 'r_path2class(r_unique(arg), arg)' in load and 'arg->ivar_ids' in load, 'class/ivar caches missing'
     assert 'marshal_file_rest(port, &file)' in source and 'marshal_file_keep' in source, 'plain files are not read at once'
+    assert 'marshal_file_grow(arg, 1)' in load and 'MARSHAL_FILE_CHUNK' in source, 'plain files are not read in growing chunks'
 if args.ruby:
     subprocess.run([str(args.ruby.resolve()), str(root / 'tests/ruby-marshal-load.rb')], check=True, timeout=120)
     subprocess.run([str(args.ruby.resolve()), str(root / 'tests/ruby-marshal-file.rb')], check=True, timeout=120)
