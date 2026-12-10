@@ -1810,9 +1810,34 @@ void __wrap_free(void *ptr)
     }
     __real_free(ptr);
 }
+/* Any game: once the C heap is mostly taken, further Ruby heap pages come from the kernel pool
+ * too, while the kernel keeps a reserve for pixel blocks and vitaGL. A game whose event data
+ * alone is over a million Ruby objects (Vitamin Quest 2ND, issue 51: a 27 MB CommonEvents.rvdata2)
+ * otherwise fills the 112 MB heap at boot, and the first frame fails. Games with ordinary Ruby
+ * heaps never reach the threshold, so their kernel memory stays with their pictures. */
+static const size_t kHeapBusyBytes = 72u * 1024 * 1024;
+static const size_t kKernelReserve = 24u * 1024 * 1024;
+static bool rubyPoolOverflow()
+{
+    if (rubyPoolFree)
+        return true; /* pages already taken from the kernel are reused first */
+    /* mallinfo walks every free chunk of the heap: decide once per 32 pages (512 KB), not per page. */
+    static int untilCheck = 0;
+    static bool busy = false;
+    if (--untilCheck <= 0) {
+        untilCheck = 32;
+        busy = (size_t)mallinfo().uordblks >= kHeapBusyBytes;
+    }
+    if (!busy)
+        return false;
+    SceKernelFreeMemorySizeInfo info;
+    info.size = sizeof(info);
+    return sceKernelGetFreeMemorySize(&info) == 0 && (size_t)info.size_user >= kKernelReserve + kPoolChunk;
+}
+extern "C" unsigned vitaRubyPoolChunks(void) { return (unsigned)rubyPoolCount; }
 void *__wrap_memalign(size_t a, size_t n)
 {
-    if (vitaEssentialsMemory && a == kRubyPage && n == kRubyPage) {
+    if (a == kRubyPage && n == kRubyPage && (vitaEssentialsMemory || rubyPoolOverflow())) {
         rubyPoolEnter();
         if (!rubyPoolFree)
             rubyPoolGrow();

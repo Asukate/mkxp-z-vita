@@ -2950,6 +2950,17 @@ static void mriBindingExecute() {
      * settles depends on what the boot happened to allocate. Keep 60000 slots (about 2.3 MB) free
      * after a collection instead; large heaps already keep more than that. ruby_options reads it. */
     setenv("RUBY_GC_HEAP_FREE_SLOTS", "60000", 0);
+    /* Ruby's ratios assume a heap that can always grow. After a full collection it adds pages
+     * until 20% of the slots are free, up to 80% more at once, and uses those pages before its
+     * next collection. A game whose data alone is about two million objects (Vitamin Quest 2ND,
+     * issue 51) then grew by 30 MB of fresh pages on its title map and the fixed 112 MB heap ran
+     * out. Grow by at most 150000 slots (about 3 MB) per collection. And a minor collection that
+     * frees under 20% of the heap makes the next one a full one: with two million live objects
+     * every collection became a full one, a 4 s stall every 25 s on the title map (Vita3K). Keep
+     * 5% free instead; heaps under 1.2 million slots get the 60000-slot floor above, as before
+     * for those under 300000. */
+    setenv("RUBY_GC_HEAP_GROWTH_MAX_SLOTS", "150000", 0);
+    setenv("RUBY_GC_HEAP_FREE_SLOTS_MIN_RATIO", "0.05", 0);
 #endif
     std::vector<const char*> rubyArgsC{"mkxp-z"};
     rubyArgsC.push_back("-e ");

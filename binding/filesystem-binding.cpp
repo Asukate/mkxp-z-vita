@@ -29,6 +29,10 @@
 #include "data-stream.h"
 #include "asset_prefetch.h"
 #include <climits>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include <SDL_timer.h>
 
 #ifdef __vita__
 #include <psp2/kernel/sysmem.h>
@@ -204,10 +208,207 @@ static const Sint64 kLoadDataCollectBytes = 1024 * 1024;
 struct BigLoad {
     VALUE data;
     bool gcPaused;
+    Sint64 size; /* 0: a small file, left as Marshal made it */
 #ifdef __vita__
     SceUID block;
 #endif
 };
+
+/* Text repeated across a big data file shares one buffer (issue 51).
+ * Event lists repeat the same script lines, comments and picture calls
+ * thousands of times, and Marshal makes a separate heap copy of each:
+ * Vitamin Quest 2ND's 27 MB CommonEvents.rvdata2 holds 13 MB of text in
+ * 322 K heap strings, only 5.6 MB of it distinct. After the load, every
+ * plain String with the same bytes and encoding as an earlier one is made a
+ * copy-on-write share of it (String#replace semantics), so its own buffer is
+ * freed. Objects stay distinct and writable: a game that changes one gets a
+ * private copy at that moment, exactly as with any shared Ruby string.
+ * Runs while the collector is paused, so the table needs no marking. The
+ * walk is bounded by the file size, so a cyclic structure cannot keep it
+ * going. */
+namespace {
+/* Scratch memory for the pass: a kernel block on the Vita, so the table
+ * neither needs nor fragments the heap the load just filled. */
+struct LoadTextScratch {
+    void *ptr = nullptr;
+#ifdef __vita__
+    SceUID block = -1;
+#endif
+    bool alloc(size_t bytes) {
+#ifdef __vita__
+        const SceSize whole = (SceSize(bytes) + 4095u) & ~4095u;
+        block = sceKernelAllocMemBlock("hardrpg_text_share", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, whole, NULL);
+        if (block >= 0 && sceKernelGetMemBlockBase(block, &ptr) >= 0 && ptr) {
+            memset(ptr, 0, bytes);
+            return true;
+        }
+        if (block >= 0)
+            sceKernelFreeMemBlock(block);
+        block = -1;
+#endif
+        ptr = calloc(1, bytes);
+        return ptr != nullptr;
+    }
+    void release() {
+#ifdef __vita__
+        if (block >= 0) {
+            sceKernelFreeMemBlock(block);
+            block = -1;
+            ptr = nullptr;
+            return;
+        }
+#endif
+        free(ptr);
+        ptr = nullptr;
+    }
+};
+struct LoadTextSlot {
+    uint32_t hash; /* 0: empty */
+    VALUE str;
+};
+struct LoadTextShare {
+    LoadTextScratch mem;
+    LoadTextSlot *slots = nullptr;
+    size_t mask = 0, used = 0;
+    long long budget = 0;
+    size_t shared = 0, sharedBytes = 0;
+    bool full = false; /* no memory for a bigger table: stop sharing */
+    struct Frame { VALUE v; long at; int depth; };
+    Frame stack[256];
+    int top = 0;
+
+    static uint32_t hashOf(const char *p, long len, int enc) {
+        uint32_t h = 2166136261u ^ uint32_t(enc);
+        for (long i = 0; i < len; ++i)
+            h = (h ^ uint8_t(p[i])) * 16777619u;
+        return h ? h : 1;
+    }
+    bool grow() {
+        const size_t cap = slots ? (mask + 1) * 2 : 65536;
+        LoadTextScratch next;
+        if (!next.alloc(cap * sizeof(LoadTextSlot)))
+            return false;
+        LoadTextSlot *fresh = static_cast<LoadTextSlot *>(next.ptr);
+        for (size_t i = 0; slots && i <= mask; ++i) {
+            if (!slots[i].hash)
+                continue;
+            size_t j = slots[i].hash & (cap - 1);
+            while (fresh[j].hash)
+                j = (j + 1) & (cap - 1);
+            fresh[j] = slots[i];
+        }
+        mem.release();
+        mem = next;
+        slots = fresh;
+        mask = cap - 1;
+        return true;
+    }
+    void text(VALUE s) {
+        if (full || RBASIC_CLASS(s) != rb_cString || RB_OBJ_FROZEN_RAW(s) ||
+            !RB_FL_TEST_RAW(s, RSTRING_NOEMBED))
+            return;
+        const char *p = RSTRING_PTR(s);
+        const long len = RSTRING_LEN(s);
+        const int enc = rb_enc_get_index(s);
+        const uint32_t h = hashOf(p, len, enc);
+        size_t i = h & mask;
+        for (; slots[i].hash; i = (i + 1) & mask) {
+            if (slots[i].hash != h)
+                continue;
+            VALUE first = slots[i].str;
+            if (RSTRING_LEN(first) != len || rb_enc_get_index(first) != enc ||
+                memcmp(RSTRING_PTR(first), p, size_t(len)))
+                continue;
+            if (first == s || RSTRING_PTR(first) == p)
+                return;
+            sharedBytes += size_t(len);
+            ++shared;
+            /* The first string becomes a share of a frozen root holding its
+             * buffer, and this one a share of that root. */
+            rb_str_replace(s, first);
+            return;
+        }
+        if ((used + 1) * 10 > (mask + 1) * 7) {
+            if (!grow()) {
+                full = true;
+                return;
+            }
+            for (i = h & mask; slots[i].hash; i = (i + 1) & mask) {}
+        }
+        slots[i].hash = h;
+        slots[i].str = s;
+        ++used;
+    }
+    void push(VALUE v, int depth) {
+        if (RB_SPECIAL_CONST_P(v) || --budget < 0)
+            return;
+        switch (RB_BUILTIN_TYPE(v)) {
+        case T_STRING:
+            text(v);
+            break;
+        case T_ARRAY: case T_HASH: case T_OBJECT:
+            /* Deeper than RPG Maker data ever goes: left as loaded. */
+            if (top < int(sizeof(stack) / sizeof(stack[0])))
+                stack[top++] = Frame{v, 0, depth};
+            break;
+        default:
+            break;
+        }
+    }
+    static int ivar(ID, VALUE v, st_data_t arg) {
+        auto *self = reinterpret_cast<LoadTextShare *>(arg);
+        self->push(v, self->current + 1);
+        return ST_CONTINUE;
+    }
+    static int pair(VALUE k, VALUE v, VALUE arg) {
+        auto *self = reinterpret_cast<LoadTextShare *>(arg);
+        (void)k; /* Hash keys are frozen copies; leave them. */
+        self->push(v, self->current + 1);
+        return ST_CONTINUE;
+    }
+    int current = 0;
+    void run(VALUE root) {
+        if (!grow())
+            return;
+        push(root, 0);
+        while (top > 0 && budget >= 0) {
+            Frame &f = stack[top - 1];
+            current = f.depth;
+            if (RB_BUILTIN_TYPE(f.v) == T_ARRAY) {
+                /* One element at a time: a 500 K element list needs no
+                 * stack of its own. */
+                if (f.at >= RARRAY_LEN(f.v)) {
+                    --top;
+                    continue;
+                }
+                VALUE e = RARRAY_AREF(f.v, f.at++);
+                push(e, current + 1);
+                continue;
+            }
+            /* Objects and hashes: their few members go on the stack in
+             * place of the container. */
+            VALUE v = f.v;
+            --top;
+            if (RB_BUILTIN_TYPE(v) == T_HASH)
+                rb_hash_foreach(v, pair, reinterpret_cast<VALUE>(this));
+            else
+                rb_ivar_foreach(v, ivar, reinterpret_cast<st_data_t>(this));
+        }
+        mem.release();
+    }
+};
+size_t g_loadTextShared = 0, g_loadTextSharedBytes = 0;
+}
+
+static VALUE fileIntShareText(VALUE arg) {
+    const VALUE *v = reinterpret_cast<const VALUE *>(arg);
+    LoadTextShare share;
+    share.budget = (long long)NUM2LL(v[1]) + 1024;
+    share.run(v[0]);
+    g_loadTextShared += share.shared;
+    g_loadTextSharedBytes += share.sharedBytes;
+    return Qnil;
+}
 
 static VALUE fileIntMarshalLoad(VALUE arg) {
     BigLoad *load = reinterpret_cast<BigLoad *>(arg);
@@ -229,6 +430,17 @@ static VALUE fileIntMarshalLoad(VALUE arg) {
         }
     }
 #endif
+    if (load->size > 0) {
+        const uint64_t from = SDL_GetPerformanceCounter();
+        const size_t before = g_loadTextShared, beforeBytes = g_loadTextSharedBytes;
+        VALUE args[2] = {result, LL2NUM((long long)load->size)};
+        fileIntShareText(reinterpret_cast<VALUE>(args));
+        RB_GC_GUARD(result);
+        std::fprintf(stderr, "load_data: %lld bytes, %u repeated strings share text (%u KB) in %u ms\n",
+                     (long long)load->size, unsigned(g_loadTextShared - before),
+                     unsigned((g_loadTextSharedBytes - beforeBytes) >> 10),
+                     unsigned((SDL_GetPerformanceCounter() - from) * 1000 / SDL_GetPerformanceFrequency()));
+    }
     return result;
 }
 static VALUE fileIntEndBigLoad(VALUE arg) {
@@ -280,6 +492,7 @@ static VALUE fileIntLoad(VALUE port) {
     Sint64 size = stream->remaining();
     BigLoad load;
     load.gcPaused = false;
+    load.size = 0;
 #ifdef __vita__
     load.block = -1;
 #endif
@@ -288,6 +501,7 @@ static VALUE fileIntLoad(VALUE port) {
         return fileIntMarshalLoad(reinterpret_cast<VALUE>(&load));
     }
     rb_gc_start();
+    load.size = size;
 #ifdef __vita__
     if (size <= INT_MAX)
         load.block = fileIntReadBlock(stream, size, &load.data);
