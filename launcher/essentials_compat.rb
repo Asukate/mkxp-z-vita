@@ -309,7 +309,67 @@ module HardRPGEssentialsSnap
   end
 end
 
+# Reborn's desktop build loads RubyGems, sockets and Discord while loading
+# scripts. Only the bundled Gem::Version is needed for offline play.
+module HardRPGReborn
+  VERSION_FILE = 'stdlib/rubygems/version.rb'
+
+  def self.install
+    return unless defined?(System) && System.respond_to?(:vita_pad_script)
+    return unless File.file?(VERSION_FILE) && File.file?('Scripts/Reborn/Bootstrap.rb') &&
+                  File.file?('Scripts/Reborn/RebornScripts.rb') && File.file?('Scripts/ScriptLoader.rb')
+    @script_root = File.join(Dir.pwd, 'Scripts/')
+    File.singleton_class.prepend(ScriptReads)
+    true
+  end
+
+  def self.load_version
+    Object.const_set(:Gem, Module.new) unless defined?(::Gem)
+    require File.expand_path(VERSION_FILE) unless defined?(::Gem::Version)
+  end
+
+  def self.rewrite(path, source)
+    return source unless path.is_a?(String) && path.end_with?('.rb') && source.is_a?(String)
+    absolute = File.expand_path(path)
+    return source unless absolute.start_with?(@script_root)
+
+    case absolute.delete_prefix(@script_root)
+    when 'Reborn/Bootstrap.rb'
+      source.sub(/^[ \t]*[^\r\n]*\? ['"]Online\/DiscordRichPresence['"] : nil,/, '  nil,')
+    when 'Reborn/RebornScripts.rb'
+      source.sub(/^gem ['"]rubygems['"][ \t]*\r?$/, 'HardRPGReborn.load_version')
+    when 'Online/Network.rb'
+      source.sub(/\Arequire ['"]socket['"]/, '# Socket is unavailable on Vita')
+            .sub(/@socket = TCPSocket\.new\(NETWORK_HOST, NETWORK_PORT\)/,
+                 'raise IOError, "Online play is unavailable on Vita"')
+    when 'Updater.rb'
+      source.sub(/return GAMEVERSION != ['"]dev['"]/, 'return false')
+    when 'System.rb'
+      source.sub('trigger?(Input::E)', 'triggerex?(:T)')
+            .sub('trigger?(Input::F)', 'triggerex?(:M)')
+    when 'Walk_Run.rb'
+      source.sub('Input.press?(Input::D)', 'Input.press?(Input::A)')
+    else
+      source
+    end
+  end
+
+  module ScriptReads
+    def read(path, *args, **options)
+      source = super
+      args.empty? && options.empty? ? HardRPGReborn.rewrite(path, source) : source
+    end
+
+    def open(path, *args, **options, &block)
+      result = super
+      mode = args.fetch(0, 'r')
+      block && options.empty? && %w[r rb].include?(mode) ? HardRPGReborn.rewrite(path, result) : result
+    end
+  end
+end
+
 if defined?(HardRPGCompat)
+  HardRPGCompat.add('Reborn offline startup', at_start: true) { HardRPGReborn.install }
   HardRPGCompat.add('Essentials screenshots') { HardRPGEssentials.essentials? && HardRPGEssentials.fix_snap_to_bitmap }
   HardRPGCompat.add('Essentials screen size') { HardRPGEssentials.essentials? && HardRPGEssentials.fix_screen_size }
   HardRPGCompat.add('Essentials binary reads') { HardRPGEssentials.essentials? && HardRPGEssentials.fix_string_input }

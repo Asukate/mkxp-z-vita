@@ -52,7 +52,7 @@ static unsigned char *bytes;
 static size_t length,position;
 static int closes,short_read;
 static Sint64 size_fn(SDL_RWops *s) { (void)s; return length; }
-static Sint64 seek_fn(SDL_RWops *s,Sint64 n,int w) { (void)s; (void)w; position=n; return n; }
+static Sint64 seek_fn(SDL_RWops *s,Sint64 n,int w) { (void)s; position=(w==RW_SEEK_CUR ? position : 0)+n; return position; }
 static size_t read_fn(SDL_RWops *s,void *p,size_t n,size_t count) { (void)s; size_t want=n*count; if(want>length-position)want=length-position; if(short_read && want) --want; memcpy(p,bytes+position,want); position+=want; return want/n; }
 static int close_fn(SDL_RWops *s) { (void)s; ++closes; return 0; }
 static SDL_Surface *decode(void) { SDL_RWops s={0}; s.size=size_fn; s.seek=seek_fn; s.read=read_fn; s.close=close_fn; error[0]=0; position=0; return IMG_LoadTyped_RW(&s,1,"PNG"); }
@@ -79,7 +79,14 @@ int main(int argc,char **argv) {
  assert(!memcmp((unsigned char *)bmp->pixels+bmp->pitch,bottom,sizeof(bottom)));
  SDL_FreeSurface(bmp);
  length=2; expect_failure(0,"not a PNG, JPEG or BMP"); free(bytes);
- puts("PASS: SDL image decoder loads PNG and BMP by signature and closes streams once");
+ unsigned char gif[]={0,'G','I','F','8','7','a'};
+ bytes=gif; length=sizeof(gif); position=1;
+ SDL_RWops stream={0}; stream.seek=seek_fn; stream.read=read_fn;
+ assert(IMG_isGIF(&stream) && position==1);
+ gif[5]='9'; assert(IMG_isGIF(&stream) && position==1);
+ gif[5]='8'; assert(!IMG_isGIF(&stream) && position==1);
+ length=3; assert(!IMG_isGIF(&stream) && position==1);
+ puts("PASS: SDL image decoder loads PNG and BMP, closes streams once and probes GIF without consuming data");
 }
 ''')
 flags = subprocess.check_output(['pkg-config', '--cflags', '--libs', 'freetype2', 'libpng'], text=True).split()

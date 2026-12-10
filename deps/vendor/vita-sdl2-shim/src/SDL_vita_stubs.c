@@ -1319,7 +1319,16 @@ SDL_Surface *IMG_LoadTyped_RW(SDL_RWops *src, int freesrc, const char *type) {
     free(data);
     return surface;
 }
-int IMG_isGIF(SDL_RWops *s) { (void)s; return 0; }
+int IMG_isGIF(SDL_RWops *s) {
+    unsigned char signature[6];
+    if (!s) return 0;
+    const Sint64 position = SDL_RWseek(s, 0, RW_SEEK_CUR);
+    if (position < 0) return 0;
+    const size_t count = SDL_RWread(s, signature, 1, sizeof(signature));
+    if (SDL_RWseek(s, position, RW_SEEK_SET) < 0) return 0;
+    return count == sizeof(signature) &&
+        (!memcmp(signature, "GIF87a", sizeof(signature)) || !memcmp(signature, "GIF89a", sizeof(signature)));
+}
 int IMG_SaveJPG(SDL_Surface *s, const char *f, int q) { (void)s;(void)f;(void)q; return -1; }
 int IMG_SavePNG(SDL_Surface *s, const char *f) { (void)s;(void)f; return -1; }
 const char *IMG_GetError(void) { return vita_img_error; }

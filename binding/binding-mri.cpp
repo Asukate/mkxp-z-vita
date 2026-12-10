@@ -2418,9 +2418,10 @@ static void prepareLegacyRegexps(VALUE &string, VALUE script) {
     rb_ary_store(script, 3, string);
 }
 
-static VALUE beforeMainHelper(VALUE) {
+static VALUE compatHooksHelper(VALUE method) {
     VALUE hooks = rb_const_get(rb_cObject, rb_intern("HardRPGCompat"));
-    return rb_funcall(hooks, rb_intern("run"), 0);
+    const ID id = SYM2ID(method);
+    return rb_respond_to(hooks, id) ? rb_funcall(hooks, id, 0) : Qnil;
 }
 
 /* Compatibility fixes that replace game methods have to run after the game
@@ -2428,12 +2429,12 @@ static VALUE beforeMainHelper(VALUE) {
  * Pokemon Essentials v16/v17 opens its language menu from the PSystem_System
  * section. So the hooks run after every section; each checks for what it
  * fixes and does nothing otherwise (launcher/rgss_extensions.rb). */
-static void runCompatHooks() {
+static void runCompatHooks(const char *method = "run") {
     if (!rb_const_defined(rb_cObject, rb_intern("HardRPGCompat"))) {
         return;
     }
     int state = 0;
-    rb_protect(beforeMainHelper, Qnil, &state);
+    rb_protect(compatHooksHelper, ID2SYM(rb_intern(method)), &state);
     if (state) {
         VALUE message = rb_funcall(rb_errinfo(), rb_intern("inspect"), 0);
         fprintf(stderr, "Compatibility hooks failed: %s\n", StringValueCStr(message));
@@ -2565,6 +2566,7 @@ static void runRMXPScripts(BacktraceData &btData) {
         return;
 
     installLegacyRuby18Hooks();
+    runCompatHooks("after_preloads");
     
 #ifdef __vita__
     ScriptCache::load(mkxp_fs::getCurrentDirectory() + "|" + scriptPack);

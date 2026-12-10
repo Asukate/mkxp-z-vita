@@ -12,14 +12,15 @@
 # changed something; that, and any failure, is logged once per hook.
 module HardRPGCompat
   HOOKS = []
+  STARTUP_HOOKS = []
   REPORTED = {}
 
-  def self.add(name, &hook)
-    HOOKS << [name, hook]
+  def self.add(name, at_start: false, &hook)
+    (at_start ? STARTUP_HOOKS : HOOKS) << [name, hook]
   end
 
-  def self.run
-    HOOKS.each do |name, hook|
+  def self.run(hooks = HOOKS)
+    hooks.each do |name, hook|
       begin
         report(name, 'applied') if hook.call == true
       rescue Exception => e # a fix must never stop the game
@@ -27,6 +28,10 @@ module HardRPGCompat
       end
     end
     nil
+  end
+
+  def self.after_preloads
+    run(STARTUP_HOOKS)
   end
 
   def self.report(name, what)

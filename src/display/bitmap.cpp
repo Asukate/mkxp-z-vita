@@ -31,6 +31,7 @@
 #endif
 
 #include <list>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -156,8 +157,9 @@ static IntRect cpuClip(const IntRect &rect, int width, int height)
 
 static void *gif_bitmap_create(int width, int height)
 {
-    /* ensure a stupidly large bitmap is not created */
-    return calloc(width * height, 4);
+    if (width <= 0 || height <= 0 || width > glState.caps.maxTexSize || height > glState.caps.maxTexSize)
+        return nullptr;
+    return calloc(static_cast<size_t>(width) * height, 4);
 }
 
 
@@ -1842,8 +1844,7 @@ struct BitmapOpenHandler : FileSystem::OpenHandler
     // GIF
     std::string error;
     gif_animation *gif;
-    unsigned char *gif_data;
-    size_t gif_data_size;
+    std::vector<unsigned char> gifData;
     
     
     // The file that was read, for "Reused file images".
@@ -1851,8 +1852,19 @@ struct BitmapOpenHandler : FileSystem::OpenHandler
     int64_t size = -1, mtime = -1;
 
     BitmapOpenHandler()
-    : surface(0), gif(0), gif_data(0), gif_data_size(0)
+    : surface(0), gif(0)
     {}
+
+    ~BitmapOpenHandler() { resetGif(); }
+
+    void resetGif()
+    {
+        if (gif) {
+            gif_finalise(gif);
+            delete gif;
+            gif = nullptr;
+        }
+    }
 
     void opening(const char *physfsPath) override
     {
@@ -1869,7 +1881,23 @@ struct BitmapOpenHandler : FileSystem::OpenHandler
     
     bool tryRead(SDL_RWops &ops, const char *ext)
     {
+        error.clear();
         if (IMG_isGIF(&ops)) {
+            auto closeStream = [](SDL_RWops *rw) { SDL_RWclose(rw); };
+            std::unique_ptr<SDL_RWops, decltype(closeStream)> stream(&ops, closeStream);
+            const Sint64 length = SDL_RWsize(stream.get());
+            if (length <= 0 || uint64_t(length) > gifData.max_size()) {
+                error = "Invalid GIF stream size";
+                return false;
+            }
+            gifData.resize(static_cast<size_t>(length));
+            if (SDL_RWseek(stream.get(), 0, RW_SEEK_SET) < 0 ||
+                SDL_RWread(stream.get(), gifData.data(), 1, gifData.size()) != gifData.size()) {
+                error = "Incomplete GIF stream read";
+                return false;
+            }
+            stream.reset();
+
             // Use libnsgif to initialise the gif data
             gif = new gif_animation;
             
@@ -1884,19 +1912,11 @@ struct BitmapOpenHandler : FileSystem::OpenHandler
             
             gif_create(gif, &gif_bitmap_callbacks);
             
-            gif_data_size = ops.size(&ops);
-            
-            gif_data = new unsigned char[gif_data_size];
-            ops.seek(&ops, 0, RW_SEEK_SET);
-            ops.read(&ops, gif_data, gif_data_size, 1);
-            
             int status;
             do {
-                status = gif_initialise(gif, gif_data_size, gif_data);
+                status = gif_initialise(gif, gifData.size(), gifData.data());
                 if (status != GIF_OK && status != GIF_WORKING) {
-                    gif_finalise(gif);
-                    delete gif;
-                    delete gif_data;
+                    resetGif();
                     error = "Failed to initialize GIF (Error " + std::to_string(status) + ")";
                     return false;
                 }
@@ -1906,9 +1926,7 @@ struct BitmapOpenHandler : FileSystem::OpenHandler
             status = gif_decode_frame(gif, 0);
             if (status != GIF_OK && status != GIF_WORKING) {
                 error = "Failed to decode first GIF frame. (Error " + std::to_string(status) + ")";
-                gif_finalise(gif);
-                delete gif;
-                delete gif_data;
+                resetGif();
                 return false;
             }
         } else {
@@ -1957,13 +1975,7 @@ static bool tex16FillExact(BitmapPrivate *p, uint8_t *dst, size_t dstPitch, bool
         {
             BitmapOpenHandler handler;
             try { shState->fileSystem().openRead(handler, p->fileKey.c_str()); } catch (...) {}
-            if (handler.gif)
-            {
-                gif_finalise(handler.gif);
-                delete handler.gif;
-                delete[] handler.gif_data;
-            }
-            else if (handler.surface && handler.size == p->fileSize && handler.mtime == p->fileTime)
+            if (handler.surface && handler.size == p->fileSize && handler.mtime == p->fileTime)
                 s = handler.surface;
             else if (handler.surface)
                 SDL_FreeSurface(handler.surface);
@@ -2970,7 +2982,7 @@ Bitmap::Bitmap(const char *filename)
         {
             if (hiresBitmap)
                 delete hiresBitmap;
-            throw new Exception(Exception::MKXPError, "Animation too large (%ix%i, max %ix%i)",
+            throw Exception(Exception::MKXPError, "Animation too large (%ix%i, max %ix%i)",
                                 handler.gif->width, handler.gif->height, glState.caps.maxTexSize, glState.caps.maxTexSize);
         }
         
@@ -2985,10 +2997,6 @@ Bitmap::Bitmap(const char *filename)
             }
             catch (const Exception &e)
             {
-                gif_finalise(handler.gif);
-                delete handler.gif;
-                delete handler.gif_data;
-                
                 delete p;
                 if (hiresBitmap)
                     delete hiresBitmap;
@@ -2997,10 +3005,6 @@ Bitmap::Bitmap(const char *filename)
             }
             
             TEXFBO::uploadImage(texfbo, handler.gif->width, handler.gif->height, handler.gif->frame_image, GL_RGBA);
-            gif_finalise(handler.gif);
-            delete handler.gif;
-            delete handler.gif_data;
-            
             p->gl = texfbo;
             if (p->selfHires != nullptr) {
                 p->gl.selfHires = &p->selfHires->getGLTypes();
@@ -3014,8 +3018,8 @@ Bitmap::Bitmap(const char *filename)
         p->animation.height = handler.gif->height;
         
         // Guess framerate based on the first frame's delay
-        p->animation.fps = 1 / ((float)handler.gif->frames[handler.gif->decoded_frame].frame_delay / 100);
-        if (p->animation.fps < 0) p->animation.fps = shState->graphics().getFrameRate();
+        const int delay = handler.gif->frames[handler.gif->decoded_frame].frame_delay;
+        p->animation.fps = delay > 0 ? 100.0f / delay : shState->graphics().getFrameRate();
         
         // Loop gif (Either it's looping or it's not, at the moment)
         p->animation.loop = handler.gif->loop_count >= 0;
@@ -3031,10 +3035,6 @@ Bitmap::Bitmap(const char *filename)
                 if (status != GIF_OK && status != GIF_WORKING) {
                     releaseResources();
                     
-                    gif_finalise(handler.gif);
-                    delete handler.gif;
-                    delete handler.gif_data;
-                    
                     throw Exception(Exception::MKXPError, "Failed to decode GIF frame %i out of %i (Status %i)",
                                     i + 1, fcount_partial, status);
                 }
@@ -3048,10 +3048,6 @@ Bitmap::Bitmap(const char *filename)
             {
                 releaseResources();
                 
-                gif_finalise(handler.gif);
-                delete handler.gif;
-                delete handler.gif_data;
-                
                 throw e;
             }
             
@@ -3059,9 +3055,6 @@ Bitmap::Bitmap(const char *filename)
             p->animation.frames.push_back(texfbo);
         }
         
-        gif_finalise(handler.gif);
-        delete handler.gif;
-        delete handler.gif_data;
         p->addTaintedArea(rect());
         return;
     }

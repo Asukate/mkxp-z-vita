@@ -897,6 +897,8 @@ module HardRPGLegacySyntax
     joined || repair_lines(source, message, eval_code) do |line, text, lines, index|
       if trailing_comma_closer?(line, text)
         drop_trailing_comma(lines, index) ? :changed : nil
+      elsif text.include?('Invalid retry')
+        retry_in_loop(source, index, line)
       else
         repair_line(line, text)
       end
@@ -922,6 +924,37 @@ module HardRPGLegacySyntax
       changed = true
     end
     changed ? lines.join("\n") : nil
+  end
+
+  # Ruby 1.8 restarted the iterator invocation on retry. For a bare loop
+  # with no arguments, the equivalent is to start the next iteration.
+  # Check the nearest iteration boundary because retry in an each block
+  # would start over at its first element.
+  def self.retry_in_loop(source, index, line)
+    return unless (match = /\A([ \t]*)retry(?=[ \t]+(?:if|unless)\b|[ \t]*(?:#|\r?\z))/.match(line))
+    fixed = line.sub(/\bretry\b/, 'next')
+    lines = source.lines
+    lines[index] = fixed + (lines[index].end_with?("\n") ? "\n" : "")
+    tree = RubyVM::AbstractSyntaxTree.parse(lines.join)
+    fixed if next_in_bare_loop?(tree, index + 1, match[1].bytesize)
+  rescue SyntaxError, StandardError
+    nil
+  end
+
+  def self.next_in_bare_loop?(node, line, column, bare_loop = false)
+    return false unless node.is_a?(RubyVM::AbstractSyntaxTree::Node)
+    return false unless line.between?(node.first_lineno, node.last_lineno)
+    return bare_loop if node.type == :NEXT && node.first_lineno == line && node.first_column == column
+
+    case node.type
+    when :ITER
+      call, body = node.children
+      in_loop = call.type == :FCALL && call.children == [:loop, nil]
+      return next_in_bare_loop?(body, line, column, in_loop)
+    when :WHILE, :UNTIL, :FOR, :LAMBDA, :DEFN, :DEFS, :CLASS, :MODULE, :SCLASS
+      bare_loop = false
+    end
+    node.children.any? { |child| next_in_bare_loop?(child, line, column, bare_loop) }
   end
 
   # Ruby 1.8 read {'key', 'value'} as {'key' => 'value'}. Only repair a

@@ -360,6 +360,23 @@ def repair_and_eval(label, source, binding_ = binding)
   raise "#{label}: did not converge"
 end
 
+# Iberia's load menu restarts its command loop after a cancelled deletion.
+check('retry restarts a bare loop', [:retry, :finish], repair_and_eval('retry-menu', <<~RUBY))
+  commands = [:retry, :finish]
+  seen = []
+  loop do
+    command = commands.shift
+    seen << command
+    retry if command == :retry
+    break
+  end
+  seen
+RUBY
+
+retry_each = "loop do\n  [1, 2].each do |i|\n    retry if i == 2\n  end\nend\n"
+check('retry in a nested iterator keeps its diagnostic', nil,
+      HardRPGLegacySyntax.repair(retry_each, 'retry-menu:3: Invalid retry'))
+
 # PALETTA: MapNode parent lookup.
 handlers = []
 eval("handlers << proc { |a| return :early if a; :late }", TOPLEVEL_BINDING)

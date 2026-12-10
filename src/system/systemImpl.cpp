@@ -50,11 +50,8 @@ std::string systemImpl::getUserName() {
     // with Ruby instead, should fix getting it from WinAPI at some point
     return std::string("unused");
 #else
-    char ret[30];
-    char *username = getenv("USER");
-    if (username)
-        strncpy(ret, username, sizeof(ret));
-    return std::string(ret);
+    const char *username = getenv("USER");
+    return username && *username ? username : "Player";
 #endif
     
 }
