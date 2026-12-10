@@ -38,6 +38,7 @@ struct Event {
 Event events[16];
 unsigned eventCount;
 unsigned graphicsRecoveryCount;
+bool savedThisSession;
 struct { char stage[64]; unsigned width, height; size_t compressed; } image;
 unsigned long long now() {
 #ifdef __vita__
@@ -145,7 +146,9 @@ extern "C" void vitaImageFailure(const char *stage, unsigned width, unsigned hei
 void vitaErrorSessionStart(const char *gameFolder, int version) {
     snprintf(folder, sizeof(folder), "%s", gameFolder ? gameFolder : "?");
     rgss = version; started = now(); eventCount = 0; image = {};
+    savedThisSession = false;
 }
+bool vitaErrorReportSavedThisSession() { return savedThisSession; }
 void vitaErrorImageStart() { image = {}; }
 void vitaErrorMemoryEvent(const char *phase, const char *filename) {
     Event &e = events[eventCount++ % 16];
@@ -246,7 +249,9 @@ bool vitaErrorReportSave(const char *directory) {
         std::remove(previous);
         if (std::rename(path, previous) != 0) return false;
     }
-    return std::rename(temp, path) == 0;
+    const bool saved = std::rename(temp, path) == 0;
+    savedThisSession = savedThisSession || saved;
+    return saved;
 }
 bool vitaWriteErrorReport(const std::string &text, const char *directory) {
     length = 0; truncated = false;

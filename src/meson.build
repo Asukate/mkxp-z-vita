@@ -175,10 +175,12 @@ main_source = files(
 
 if host_system == 'vita'
     main_source += files('vita_video_decoder.cpp')
-    main_source += files('vita_stubs.cpp', 'vita_posix_compat.c', 'vita_pthread_once.c', 'vita_livearea.cpp', 'input/vita_input.cpp', 'vita_error_report.cpp', 'vita_resume.cpp', 'vita_runtime_log.c', 'vita_file_writes.c', 'vita_stat_cache.c', 'vita_boot_pack.c', 'asset_prefetch.cpp')
+    main_source += files('vita_stubs.cpp', 'vita_posix_compat.c', 'vita_pthread_once.c', 'vita_livearea.cpp', 'input/vita_input.cpp', 'vita_error_report.cpp', 'vita_exit_guard.cpp', 'vita_resume.cpp', 'vita_runtime_log.c', 'vita_file_writes.c', 'asset_prefetch.cpp')
     global_link_args += '-Wl,--wrap=_write_r'
     global_link_args += ['-Wl,--wrap=malloc', '-Wl,--wrap=calloc', '-Wl,--wrap=realloc', '-Wl,--wrap=memalign', '-Wl,--wrap=free', '-Wl,--wrap=malloc_usable_size']
     global_link_args += '-Wl,--wrap=select'
+    # Every process exit (exit, abort, Ruby exit!) goes through _exit; see vita_exit_guard.cpp.
+    global_link_args += '-Wl,--wrap=_exit'
     # File writes, counted so cached folder listings know when to refresh.
     global_link_args += ['-Wl,--wrap=_open_r', '-Wl,--wrap=_rename_r', '-Wl,--wrap=_mkdir_r']
     # stat answered from folder listings held in memory (vita_stat_cache.c).

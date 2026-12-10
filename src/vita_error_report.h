@@ -15,6 +15,8 @@ void vitaErrorMemoryEvent(const char *phase, const char *filename);
 void vitaErrorReportBegin();
 void vitaErrorReportAppend(const char *text, size_t size);
 void vitaErrorReportFormat(const char *format, ...);
+// True once a report was written since vitaErrorSessionStart.
+bool vitaErrorReportSavedThisSession();
 bool vitaErrorReportSave(const char *directory = "ux0:/data/hardrpg");
 bool vitaWriteErrorReport(const std::string &text,
                          const char *directory = "ux0:/data/hardrpg");

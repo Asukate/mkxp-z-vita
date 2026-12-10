@@ -54,6 +54,9 @@
 #ifdef __vita__
 #include "vita_startup_timer.h"
 #include "vita_error_report.h"
+#ifdef __vita__
+#include "vita_exit_guard.h"
+#endif
 #include "native_launcher/image.h"
 #include "util/win32-text.h"
 #include <memory>
@@ -1968,6 +1971,7 @@ static void crashRescueGlobals(const Config &conf) {
     mkdir("ux0:/data/hardrpg/rescue", 0777);
     const std::string base = "ux0:/data/hardrpg/rescue/" + name;
     rb_gv_set("$hardrpg_rescue_base", rb_utf8_str_new(base.data(), base.size()));
+    vitaExitGuardSetRescueBase(base.c_str());
     rb_gv_set("$hardrpg_rescue_rgss", INT2FIX(rgssVer));
     RescueWriter &w = rescueWriter;
     if (!w.lock) {
@@ -2921,6 +2925,7 @@ static void mriBindingExecute() {
     Config &conf = shState->rtData().config;
 #ifdef __vita__
     vitaErrorSessionStart(conf.gameFolder.c_str(), conf.rgssVersion);
+    vitaExitGuardArm();
 #endif
     vitaDiagLogThread("ruby_thread_enter");
     
@@ -3123,6 +3128,9 @@ static void mriBindingExecute() {
 
     ruby_cleanup(0);
     vitaDiagLog("RUBY", "ruby_cleanup_ok");
+#ifdef __vita__
+    vitaExitGuardDisarm();
+#endif
     
     shState->rtData().rqTermAck.set();
 }
