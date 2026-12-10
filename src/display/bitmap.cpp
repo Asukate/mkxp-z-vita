@@ -6430,6 +6430,58 @@ SDL_Surface *Bitmap::megaSurface() const
     return p->megaSurface ? p->megaSurface : (cpuOversized(p) ? p->cpu : nullptr);
 }
 
+/* A full overwrite written by one texture upload from memory: a pending
+ * clear is dropped, never rendered. A GPU clear followed by a CPU upload into
+ * the same texture can leave the clear on screen (seen in Vita3K, which keeps
+ * sampling its rendered copy of the surface); this texture is only ever
+ * written from memory. Used for the regions a Sprite shows of a bitmap larger
+ * than the texture limit. */
+bool Bitmap::uploadMemoryRegion(const Bitmap &source, const IntRect &region)
+{
+    guardDisposed();
+    source.guardDisposed();
+    SDL_Surface *src = source.megaSurface();
+    if (!src || p->cpu || p->megaSurface || p->surface || p->animation.enabled || hasHires() ||
+        p->selfLores || p->gl.tex == TEX::ID(0) || p->gl.fmt16 ||
+        src->format->format != p->format->format ||
+        region.w <= 0 || region.h <= 0 || region.x < 0 || region.y < 0 ||
+        region.x + region.w > src->w || region.y + region.h > src->h)
+        return false;
+
+    const int w = p->gl.width, h = p->gl.height;
+    SDL_Surface *pixels = SDL_CreateRGBSurface(0, w, h, p->format->BitsPerPixel,
+                                               p->format->Rmask, p->format->Gmask,
+                                               p->format->Bmask, p->format->Amask);
+    if (!pixels)
+        throw Exception(Exception::SDLError, "Error creating surface for a bitmap region: %s",
+                        SDL_GetError());
+    if (w == region.w && h == region.h)
+    {
+        for (int y = 0; y < h; ++y)
+            memcpy((uint8_t *)pixels->pixels + (size_t)y * pixels->pitch,
+                   (const uint8_t *)src->pixels + (size_t)(region.y + y) * src->pitch + (size_t)region.x * 4,
+                   (size_t)w * 4);
+    }
+    else
+    {
+        SDL_Rect from = { region.x, region.y, region.w, region.h };
+        if (SDL_SoftStretchLinear(src, &from, pixels, 0) != 0)
+        {
+            SDL_FreeSurface(pixels);
+            throw Exception(Exception::SDLError, "Failed to scale a bitmap region: %s", SDL_GetError());
+        }
+    }
+
+    clearFullOverwrite(p);
+    TEX::bind(p->gl.tex);
+    TEX::uploadSubImage(0, 0, w, h, pixels->pixels, GL_RGBA);
+    relinkAfterUpload(p->gl);
+    SDL_FreeSurface(pixels);
+    p->addTaintedArea(rect());
+    p->onModified();
+    return true;
+}
+
 void Bitmap::ensureNonMega() const
 {
     if (isDisposed())

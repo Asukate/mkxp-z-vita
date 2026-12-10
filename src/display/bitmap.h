@@ -169,6 +169,11 @@ public:
 	void drawExternalTexture(unsigned int glTexture, int texWidth, int texHeight);
     SDL_Surface *surface() const;
 	SDL_Surface *megaSurface() const;
+	/* Fill this whole GPU bitmap from region of source, whose pixels are in
+	 * memory (a mega surface or an oversized CPU bitmap), scaled to this size
+	 * when the sizes differ. False when either side doesn't qualify; the
+	 * caller then uses blt. */
+	bool uploadMemoryRegion(const Bitmap &source, const IntRect &region);
 	void ensureNonMega() const;
     void ensureNonAnimated() const;
     void ensureAnimated() const;

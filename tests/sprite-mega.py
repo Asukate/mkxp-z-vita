@@ -66,7 +66,7 @@ struct Bitmap {
  int w,h;bool mega,internal,disposed=false;GLuint tex=0;
  std::vector<unsigned char> pixels;
  sigslot::signal_st<> wasDisposed,modified;
- static int live,allocations,blits,limit;static bool failAllocation,failBlit;
+ static int live,allocations,blits,stretches,limit;static bool failAllocation,failBlit;
  Bitmap(int x,int y,bool region=true):w(x),h(y),mega(!region),internal(region){
   if(region&&failAllocation){failAllocation=false;throw Exception(Exception::MKXPError,"injected allocation failure");}
   pixels.resize(x*y*4);if(internal){++live;++allocations;}
@@ -83,6 +83,20 @@ struct Bitmap {
   ++blits;
   for(int y=0;y<r.h;++y)memcpy(&pixels[y*w*4],&src.pixels[((r.y+y)*src.w+r.x)*4],r.w*4);
  }
+ /* Production uploads a region from memory; the stand-in copies like blt and
+    counts, so ordinary and oversized crops both take it. */
+ static int memoryUploads;
+ bool uploadMemoryRegion(const Bitmap &src,const IntRect &r){
+  if(!src.mega)return false;++memoryUploads;
+  if(r.w==w&&r.h==h)blt(0,0,src,r);else stretchBlt(IntRect(0,0,w,h),src,r,255,true);return true;
+ }
+ void stretchBlt(const IntRect &d,const Bitmap &src,const IntRect &r,int,bool){
+  ++blits;++stretches;
+  for(int y=0;y<d.h;++y)for(int x=0;x<d.w;++x){
+   int sx=r.x+(int)((x+.5f)*r.w/d.w),sy=r.y+(int)((y+.5f)*r.h/d.h);
+   memcpy(&pixels[((d.y+y)*w+d.x+x)*4],&src.pixels[(sy*src.w+sx)*4],4);
+  }
+ }
  void upload(){
   if(!tex)glGenTextures(1,&tex);glBindTexture(GL_TEXTURE_2D,tex);
   glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,w,h,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
@@ -91,7 +105,7 @@ struct Bitmap {
  }
  void dispose(){disposed=true;wasDisposed();}
 };
-int Bitmap::live=0,Bitmap::allocations=0,Bitmap::blits=0,Bitmap::limit=4096;
+int Bitmap::memoryUploads=0;int Bitmap::live=0,Bitmap::allocations=0,Bitmap::blits=0,Bitmap::stretches=0,Bitmap::limit=4096;
 bool Bitmap::failAllocation=false,Bitmap::failBlit=false;
 template<class T> bool nullOrDisposed(T *p){return !p||p->isDisposed();}
 '''
@@ -179,9 +193,9 @@ std::vector<unsigned char> render(Sprite &s,GLuint shader,Bitmap &pattern,Effect
  std::vector<unsigned char> result(128*128*4);glReadPixels(0,0,128,128,GL_RGBA,GL_UNSIGNED_BYTE,result.data());
  expect(glGetError()==GL_NO_ERROR,"host OpenGL error");return result;
 }
-void compare(const std::vector<unsigned char> &a,const std::vector<unsigned char> &b,const char *name){
+void compare(const std::vector<unsigned char> &a,const std::vector<unsigned char> &b,const char *name,int allowed=0){
  int worst=0,changed=0;for(size_t i=0;i<a.size();++i){int delta=std::abs((int)a[i]-b[i]);worst=std::max(worst,delta);if(delta>2)++changed;}
- if(changed)throw std::runtime_error(std::string(name)+": differing channels="+std::to_string(changed)+", max="+std::to_string(worst));
+ if(changed>allowed)throw std::runtime_error(std::string(name)+": differing channels="+std::to_string(changed)+", max="+std::to_string(worst));
 }
 int main(int argc,char **argv) try {
  SDL_Init(SDL_INIT_VIDEO);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,2);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,1);
@@ -237,14 +251,58 @@ int main(int argc,char **argv) try {
  expect(!shared.p->bitmap&&!shared.p->megaBitmap&&!hidden.p->megaBitmap,"source disposal retained sprite caches");
  Sprite normal;normal.setBitmap(&pattern);before=Bitmap::allocations;normal.p->prepare();
  expect(!normal.p->megaBitmap&&Bitmap::allocations==before,"ordinary sprite entered crop path");
- // An uncropped image larger than the GPU limit still needs tiled rendering.
- Bitmap big(384,4224,false);Sprite oversized;oversized.setBitmap(&big);
- try{oversized.p->prepare();expect(false,"oversized visible selection was accepted");}catch(const Exception &e){expect(e.msg.find("source rectangle")!=std::string::npos,"missing bounded-selection diagnostic");}
+ }
+ // A src_rect over the texture limit (issue 57: Didnapper's credits roll is
+ // one 640x4288 bitmap scrolled by a sprite) uploads only the window that can
+ // be on screen, and renders the same pixels as one full-size texture.
+ {
+ Bitmap::limit=1024;
+ Bitmap tall(300,5000,false);seed(tall);Bitmap oracle(300,5000,false);oracle.mega=false;oracle.pixels=tall.pixels;
+ Bitmap pattern(16,16);seed(pattern);Sprite roll,full;roll.setBitmap(&tall);full.setBitmap(&oracle);
+ for(int oy:{0,700,701,1500,2600,4870,4990}){
+  for(Sprite *s:{&roll,&full}){auto &p=*s->p;p.trans.setPosition(Vec2(-30,0));p.trans.setOrigin(Vec2(0,oy));p.prepare();}
+  expect(roll.p->isVisible&&roll.p->megaBitmap&&roll.p->megaBitmap->h<=Bitmap::limit&&roll.p->megaBitmap->w<=Bitmap::limit,"oversized roll window not bounded");
+  compare(render(roll,candidate,pattern),render(full,baseline,pattern),"oversized scrolled roll");
+ }
+ // Scrolling a few pixels at a time reuses the uploaded window.
+ int before=Bitmap::allocations;
+ for(int oy=1500;oy<1600;++oy){roll.p->trans.setOrigin(Vec2(0,oy));roll.p->prepare();}
+ expect(Bitmap::allocations-before<=1,"scrolling re-uploaded the window every frame");
+ expect(Bitmap::memoryUploads>0,"oversized window not uploaded from memory");
+ // Effects, zoom, rotation, mirror, wave and src_rect offsets on an oversized selection.
+ for(int scenario=0;scenario<18;++scenario){
+  for(Sprite *s:{&roll,&full}){
+   auto &p=*s->p;p.srcRect->set(20,300+scenario*7,260,4600);
+   p.trans.setPosition(Vec2(49,57));p.trans.setOrigin(Vec2(12,1200+scenario*90));
+   p.trans.setScale(Vec2(1.71f,1.29f));p.trans.setRotation(scenario>=9?31:0);
+   p.mirrored=scenario%2;p.onSrcRectChange();p.bushDepth=scenario%3==0?9:0;p.bushDirty=true;
+   p.tone->norm=Vec4(.06f,-.03f,.02f,.17f);p.color->norm=Vec4(.8f,.1f,.2f,.12f);
+   p.invert=scenario%5==0;p.wave.amp=scenario>=12?4:0;p.wave.dirty=true;p.prepare();
+  }
+  Effect effect;effect.pattern=scenario%3;effect.smooth=scenario%2;effect.opacity=.73f;
+  /* The window quad starts at a different vertex than the full quad, so
+   rotated/waved edges may pick a neighbouring texel at a float boundary;
+   allow up to two pixels (8 channels) of 16384. */
+  compare(render(roll,candidate,pattern,effect),render(full,baseline,pattern,effect),
+          ("oversized scenario "+std::to_string(scenario)+": effects, origin, zoom, rotation, mirror, wave").c_str(),8);
+ }
+ // Entirely off screen: no upload, not drawn.
+ for(Sprite *s:{&roll}){auto &p=*s->p;p.srcRect->set(0,0,300,5000);p.wave.amp=0;p.wave.dirty=true;p.trans.setRotation(0);p.trans.setScale(Vec2(1,1));
+  p.mirrored=false;p.onSrcRectChange();p.trans.setPosition(Vec2(-2,200));p.trans.setOrigin(Vec2(0,0));p.trans.setRotation(180);int n=Bitmap::allocations;p.prepare();expect(Bitmap::allocations==n,"off-screen oversized sprite uploaded");
+  expect(!p.isVisible,"rotated off-screen oversized sprite drawn");}
+ // Zoomed out so far that even the visible part is over the limit: downscaled window.
+ for(Sprite *s:{&roll,&full}){auto &p=*s->p;p.trans.setRotation(0);p.trans.setPosition(Vec2(0,0));p.trans.setScale(Vec2(.1f,.02f));p.trans.setOrigin(Vec2(0,0));p.bushDepth=0;p.bushDirty=true;p.prepare();}
+ expect(roll.p->isVisible&&roll.p->megaBitmap->h<=Bitmap::limit&&Bitmap::stretches>0,"zoomed-out oversized sprite not downscaled");
+ // Back to a small selection: one exact crop again.
+ roll.p->trans.setScale(Vec2(1,1));select(roll,10,4800);
+ expect(roll.p->megaBitmap->w<=30&&roll.p->megaBitmap->h<=30&&!roll.p->megaWindowed,"small crop after oversized selection not exact");
+ Bitmap::limit=4096;
  }
  expect(Bitmap::live==0,"internal bitmap ownership leak");
  glDeleteProgram(candidate);glDeleteProgram(baseline);SDL_GL_DeleteContext(context);SDL_DestroyWindow(window);SDL_Quit();
  std::cout<<"PASS production Sprite assignment/prepare: exact icon sequence, boundary rows, crop cache, shared mutation/disposal, nil, empty/clipped regions, allocation/blit rollback\n";
  std::cout<<"PASS Mesa shader pixels: 18 effect combinations against baseline, mirror/origin/zoom/rotation/wave/scissor, smooth/pattern/bush/tone/alpha; ordinary sprites unchanged\n";
+ std::cout<<"PASS oversized src_rect: scrolled roll pixels match a full texture, window reuse while scrolling, 18 effect combinations, off-screen skip, zoom-out downscale, return to exact crop\n";
 } catch(const Exception &e){std::cerr<<e.msg.c_str()<<'\n';return 1;}
 catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
 '''

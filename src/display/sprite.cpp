@@ -38,6 +38,7 @@
 #include "quadarray.h"
 
 #include <math.h>
+#include <cmath>
 #ifndef M_PI
 # define M_PI 3.14159265358979323846
 #endif
@@ -86,6 +87,13 @@ struct SpritePrivate
     std::unique_ptr<Bitmap> megaBitmap;
     IntRect megaRect;
     bool megaDirty;
+    /* A src_rect larger than the texture limit (a credits roll drawn into one
+     * tall bitmap, a long panorama) uploads only the part that can reach the
+     * screen. megaScale < 1 only when even that part is over the limit
+     * (heavy zoom-out); the region is then stored downscaled. */
+    Vec2 megaScale;
+    bool megaWindowed;
+    FloatRect megaQuadPos, megaQuadTex;
     
     Quad quad;
     Transform trans;
@@ -145,6 +153,8 @@ struct SpritePrivate
     SpritePrivate()
     : bitmap(0),
     megaDirty(true),
+    megaScale(1, 1),
+    megaWindowed(false),
     srcRect(&tmp.rect),
     mirrored(false),
     bushDepth(0),
@@ -205,6 +215,8 @@ struct SpritePrivate
         megaBitmap.reset();
         megaRect = IntRect(0, 0, 0, 0);
         megaDirty = true;
+        megaScale = Vec2(1, 1);
+        megaWindowed = false;
     }
 
     void bitmapModified()
@@ -217,8 +229,10 @@ struct SpritePrivate
         FloatRect rect = adjustedSrcRect;
         if (megaBitmap)
         {
-            rect.x -= megaRect.x;
-            rect.y -= megaRect.y;
+            rect.x = (rect.x - megaRect.x) * megaScale.x;
+            rect.y = (rect.y - megaRect.y) * megaScale.y;
+            rect.w *= megaScale.x;
+            rect.h *= megaScale.y;
         }
         else if (!nullOrDisposed(bitmap) && bitmap->hasHires())
         {
@@ -230,21 +244,154 @@ struct SpritePrivate
         return mirrored ? rect.hFlipped() : rect;
     }
 
-    void prepareMegaBitmap()
+    /* Sprite-local (quad position space) bounds of the viewport/screen
+     * rectangle, through the inverse of the sprite transform. Handles
+     * position, origin, zoom and rotation. False if the transform is
+     * degenerate (zero zoom). */
+    bool visibleLocalBounds(FloatRect &out)
+    {
+        const float *m = trans.getMatrix();
+        const float a = m[0], b = m[4], c = m[1], d = m[5];
+        const float det = a * d - b * c;
+        if (!(std::fabs(det) > 1e-8f))
+            return false;
+
+        const IntRect &r = sceneGeo.rect;
+        const float xs[2] = { (float)r.x - m[12], (float)(r.x + r.w) - m[12] };
+        const float ys[2] = { (float)r.y - m[13], (float)(r.y + r.h) - m[13] };
+        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            const float dx = xs[i & 1], dy = ys[i >> 1];
+            const float lx = (d * dx - b * dy) / det;
+            const float ly = (a * dy - c * dx) / det;
+            if (i == 0 || lx < x0) x0 = lx;
+            if (i == 0 || lx > x1) x1 = lx;
+            if (i == 0 || ly < y0) y0 = ly;
+            if (i == 0 || ly > y1) y1 = ly;
+        }
+        out = FloatRect(x0, y0, x1 - x0, y1 - y0);
+        return true;
+    }
+
+    void setMegaQuad(const FloatRect &pos, const FloatRect &tex)
+    {
+        if (pos.x == megaQuadPos.x && pos.y == megaQuadPos.y &&
+            pos.w == megaQuadPos.w && pos.h == megaQuadPos.h &&
+            tex.x == megaQuadTex.x && tex.y == megaQuadTex.y &&
+            tex.w == megaQuadTex.w && tex.h == megaQuadTex.h)
+            return;
+        megaQuadPos = pos;
+        megaQuadTex = tex;
+        quad.setTexRect(tex);
+        quad.setPosRect(pos);
+    }
+
+    /* A source rectangle over the texture limit: upload only the window of it
+     * that can be on screen, with slack around it so a scrolling sprite
+     * (credits, panoramas) re-uploads only every few hundred pixels. The quad
+     * covers just that window; the rest is off screen. Returns false when no
+     * part of the sprite can be on screen. */
+    bool prepareMegaWindow(const IntRect &selected, int limit)
+    {
+        FloatRect local;
+        if (!visibleLocalBounds(local))
+            return false;
+
+        /* A wave shifts rows sideways by up to amp screen pixels. */
+        const float zoomX = std::fabs(trans.getScale().x);
+        const int waveX = wave.active && zoomX > 0 ?
+            (int)std::ceil(std::abs(wave.amp) / zoomX) : 0;
+        const int lx0 = std::max(0, (int)std::floor(local.x) - 1 - waveX);
+        const int ly0 = std::max(0, (int)std::floor(local.y) - 1);
+        const int lx1 = std::min(selected.w, (int)std::ceil(local.x + local.w) + 1 + waveX);
+        const int ly1 = std::min(selected.h, (int)std::ceil(local.y + local.h) + 1);
+        if (lx1 <= lx0 || ly1 <= ly0)
+            return false;
+
+        const int sw = lx1 - lx0;
+        const int sh = ly1 - ly0;
+        const int sx = mirrored ? selected.x + selected.w - lx1 : selected.x + lx0;
+        const int sy = selected.y + ly0;
+
+        const bool fits = sw <= limit && sh <= limit;
+        const bool cached = megaBitmap && !megaDirty && megaWindowed &&
+            (fits ? megaScale.x == 1 && megaScale.y == 1 &&
+                    sx >= megaRect.x && sy >= megaRect.y &&
+                    sx + sw <= megaRect.x + megaRect.w &&
+                    sy + sh <= megaRect.y + megaRect.h
+                  : megaRect.x == sx && megaRect.y == sy &&
+                    megaRect.w == sw && megaRect.h == sh);
+
+        if (!cached)
+        {
+            IntRect region;
+            int texW, texH;
+            if (fits)
+            {
+                /* Slack in both directions, kept within the texture limit
+                 * and the selection (plus a filter border). */
+                const int padX = std::min(512, (limit - sw) / 2);
+                const int padY = std::min(512, (limit - sh) / 2);
+                const int left = std::max(std::max(0, selected.x - 3), sx - padX);
+                const int top = std::max(std::max(0, selected.y - 3), sy - padY);
+                const int right = std::min(std::min(bitmap->width(), selected.x + selected.w + 3),
+                                           sx + sw + padX);
+                const int bottom = std::min(std::min(bitmap->height(), selected.y + selected.h + 3),
+                                            sy + sh + padY);
+                region = IntRect(left, top, right - left, bottom - top);
+                texW = region.w;
+                texH = region.h;
+            }
+            else
+            {
+                region = IntRect(sx, sy, sw, sh);
+                texW = std::max(1, std::min(limit, sw));
+                texH = std::max(1, std::min(limit, sh));
+            }
+
+            std::unique_ptr<Bitmap> next(new Bitmap(texW, texH, true));
+            if (!next->uploadMemoryRegion(*bitmap, region))
+            {
+                if (fits)
+                    next->blt(0, 0, *bitmap, region);
+                else
+                    next->stretchBlt(IntRect(0, 0, texW, texH), *bitmap, region, 255, true);
+            }
+            megaBitmap.swap(next);
+            megaRect = region;
+            megaScale = Vec2((float)texW / region.w, (float)texH / region.h);
+            megaWindowed = true;
+            megaDirty = false;
+            megaQuadPos = megaQuadTex = FloatRect(0, 0, -1, -1);
+            if (wave.active)
+                wave.dirty = true;
+        }
+
+        FloatRect tex((sx - megaRect.x) * megaScale.x, (sy - megaRect.y) * megaScale.y,
+                      sw * megaScale.x, sh * megaScale.y);
+        if (mirrored)
+            tex = tex.hFlipped();
+        setMegaQuad(FloatRect(lx0, ly0, sw, sh), tex);
+        return true;
+    }
+
+    bool prepareMegaBitmap()
     {
         if (!bitmap->isMega())
-            return;
+            return true;
 
         const IntRect selected = adjustedSrcRect;
         if (selected.w <= 0 || selected.h <= 0)
-            return;
+            return true;
 
         const int limit = Bitmap::maxSize();
         if (selected.w > limit || selected.h > limit)
-            throw Exception(Exception::MKXPError,
-                            "Sprite source rectangle %dx%d exceeds texture limit %d; "
-                            "select a smaller src_rect from the mega bitmap",
-                            selected.w, selected.h, limit);
+            return prepareMegaWindow(selected, limit);
+
+        /* Back from an oversized selection: the whole crop is one quad. */
+        if (megaWindowed)
+            resetMegaBitmap();
 
         /* Include neighboring pixels for smooth filters, within the texture
          * limit. Upload only at draw preparation, after scripts set src_rect. */
@@ -259,19 +406,21 @@ struct SpritePrivate
         if (megaBitmap && !megaDirty &&
             region.x == megaRect.x && region.y == megaRect.y &&
             region.w == megaRect.w && region.h == megaRect.h)
-            return;
+            return true;
 
         /* Do not create a high-resolution substitute for this internal region.
          * Construct before replacing the cache so allocation/blit failures can
          * unwind without publishing incomplete pixels. */
         std::unique_ptr<Bitmap> next(new Bitmap(region.w, region.h, true));
-        next->blt(0, 0, *bitmap, region);
+        if (!next->uploadMemoryRegion(*bitmap, region))
+            next->blt(0, 0, *bitmap, region);
         megaBitmap.swap(next);
         megaRect = region;
         megaDirty = false;
         quad.setTexRect(textureRect());
         if (wave.active)
             wave.dirty = true;
+        return true;
     }
 
     void recomputeBushDepth()
@@ -407,6 +556,7 @@ struct SpritePrivate
         quad.setTexRect(textureRect());
 
         quad.setPosRect(FloatRect(0, 0, rect.w, rect.h));
+        megaQuadPos = megaQuadTex = FloatRect(0, 0, -1, -1);
         bushDirty = true;
         
         if (wave.active)
@@ -634,7 +784,11 @@ struct SpritePrivate
         
         if (isVisible)
         {
-            prepareMegaBitmap();
+            if (!prepareMegaBitmap())
+            {
+                isVisible = false;
+                return;
+            }
             if (wave.dirty)
                 updateWave();
             if (bushDirty)
@@ -1018,8 +1172,11 @@ void Sprite::draw()
         shader.setSpriteMat(p->trans.getMatrix());
         Bitmap *source = p->bitmap->hasHires() && !p->megaBitmap ?
             p->bitmap->getHires() : p->bitmap;
-        shader.setSourceRegion(p->megaBitmap ? Vec2(p->megaRect.x, p->megaRect.y) : Vec2(0, 0),
-                               Vec2(source->width(), source->height()));
+        /* A downscaled window (megaScale < 1) keeps source-space effects
+         * (bush, pattern) aligned: texCoord/scale + offset = source pixel. */
+        const Vec2 &ms = p->megaBitmap ? p->megaScale : Vec2(1, 1);
+        shader.setSourceRegion(p->megaBitmap ? Vec2(p->megaRect.x * ms.x, p->megaRect.y * ms.y) : Vec2(0, 0),
+                               Vec2(source->width() * ms.x, source->height() * ms.y));
 
         shader.setTone(p->tone->norm);
         shader.setOpacity(p->opacity.norm);
