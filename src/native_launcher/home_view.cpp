@@ -1079,7 +1079,7 @@ void View::buildHome(const UI &u) {
     if (beginLayer(detailsLayer, key, width - detailsX - 16, detH)) {
       int w = width - detailsX - 40;
       // Facts downloaded with the artwork, blended from several sources.
-      std::string released, developer, publisher, genres, description, sources;
+      std::string released, developer, publisher, genres, description, sources, heading = current->name;
       if (!a.info.empty())
         try {
           auto info = json5pp::parse(a.info);
@@ -1094,6 +1094,12 @@ void View::buildHome(const UI &u) {
           genres = text("genres");
           description = text("description");
           sources = text("sources");
+          // A DLsite work found by its product code: its own title, in
+          // Japanese when the launcher is, otherwise in English.
+          auto ja = text("titleJa"), en = text("titleEn");
+          auto title = language() == Japanese ? (ja.empty() ? en : ja) : (en.empty() ? ja : en);
+          if (!title.empty())
+            heading = title;
         } catch (...) {
         }
       int y = 0;
@@ -1101,7 +1107,7 @@ void View::buildHome(const UI &u) {
         blit(a.logo, 0, y);
         y += a.logo.height + 8;
       } else {
-        label(0, y, current->name, 40, white, 255, true, -1, w);
+        label(0, y, heading, 40, white, 255, true, -1, w);
         y += 52;
       }
       // Engine, year and studio on one line, then genres.

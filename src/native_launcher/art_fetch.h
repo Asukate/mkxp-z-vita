@@ -19,7 +19,10 @@ namespace hardrpg {
 //   IGDB         details, covers, backgrounds and screenshots; needs a
 //                Twitch app's client ID and secret in igdb-client-id.txt and
 //                igdb-client-secret.txt. Prefers games made with RPG Maker.
-//   DLsite       Japanese doujin games; cover, samples, year; no key
+//   DLsite       Japanese doujin games; cover, samples, year; no key. When
+//                the game's name or folder holds a DLsite product code
+//                (RJ196116, VJ011536, BJ01048226) it is asked first, by
+//                that code, and in a library run no other source is asked
 //   RAWG         release year, genres, developer, a background; needs a key
 //                in rawg-key.txt
 //   VNDB         Japanese and doujin games (many RPG Maker ones); no key
@@ -39,6 +42,10 @@ bool httpsRequest(void *curl, const std::atomic<bool> &cancel, const std::string
                   const char *contentType = "application/json", const std::string &header = "");
 // A name reduced for matching search results: lower case letters and digits.
 std::string plainTitle(const std::string &);
+// The DLsite product code in a name ("RJ196116 - Princess of Zeven" gives
+// "RJ196116"): RJ, RE, VJ or BJ and 6 or 8 digits, standing apart from other
+// letters and digits. Upper case; empty when there is none.
+std::string dlsiteCode(const std::string &);
 
 class ArtFetch {
 public:
@@ -48,6 +55,7 @@ public:
     std::string folder;  // where to write, under the art root
     std::vector<std::string> existing; // folders that may already hold art
     std::string gameDir; // the game's files on disk, for its title screen; empty if unknown
+    std::string folderName; // the game's folder or ZIP name, for a DLsite code; may be empty
   };
   struct Progress {
     int done = 0, total = 0, found = 0;
@@ -71,9 +79,11 @@ public:
   ~ArtFetch();
   // strict: a whole-library run. Only exact name matches are taken, sources
   // are blended without asking, and only missing pictures are filled in.
-  // dataRoot ends in '/' and holds the key files.
+  // dataRoot ends in '/' and holds the key files. language is the
+  // launcher's language code: "ja" takes Japanese titles and names where a
+  // source has both.
   void start(std::vector<Job> jobs, const std::string &artRoot, const std::string &dataRoot, bool strict,
-             const std::string &triedPath = "");
+             const std::string &triedPath = "", const std::string &language = "en");
   bool running() const;
   // Copies the progress and hands over the updated keys.
   Progress poll();

@@ -469,11 +469,49 @@ bool httpsRequest(void *handle, const std::atomic<bool> &cancel, const std::stri
 
 std::string plainTitle(const std::string &name) { return plain(name); }
 
+std::string dlsiteCode(const std::string &name) {
+  auto upper = [](char c) { return char(std::toupper((unsigned char)c)); };
+  auto alnum = [](char c) { return std::isalnum((unsigned char)c) != 0; };
+  for (size_t i = 0; i + 8 <= name.size(); ++i) {
+    std::string two{upper(name[i]), upper(name[i + 1])};
+    if ((two != "RJ" && two != "RE" && two != "VJ" && two != "BJ") || (i && alnum(name[i - 1])))
+      continue;
+    size_t digits = 0;
+    while (i + 2 + digits < name.size() && std::isdigit((unsigned char)name[i + 2 + digits]))
+      ++digits;
+    bool apart = i + 2 + digits == name.size() || !std::isalpha((unsigned char)name[i + 2 + digits]);
+    if ((digits == 6 || digits == 8) && apart)
+      return two + name.substr(i + 2, digits);
+  }
+  return "";
+}
+
+namespace {
+// The JSON reader turns a \uD83D\uDE00 pair into two three-byte halves;
+// join them into the one four-byte character.
+std::string joinSurrogates(const std::string &s) {
+  std::string out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    auto b = [&](size_t k) { return (unsigned char)s[i + k]; };
+    if (i + 5 < s.size() && b(0) == 0xed && (b(1) & 0xf0) == 0xa0 && b(3) == 0xed && (b(4) & 0xf0) == 0xb0) {
+      unsigned hi = 0xd000 | (b(1) & 0x3f) << 6 | (b(2) & 0x3f), lo = 0xd000 | (b(4) & 0x3f) << 6 | (b(5) & 0x3f);
+      unsigned code = 0x10000 + ((hi - 0xd800) << 10) + (lo - 0xdc00);
+      out += char(0xf0 | code >> 18), out += char(0x80 | (code >> 12 & 0x3f));
+      out += char(0x80 | (code >> 6 & 0x3f)), out += char(0x80 | (code & 0x3f));
+      i += 5;
+    } else
+      out += s[i];
+  }
+  return out;
+}
+} // namespace
+
 struct ArtFetch::State {
   std::vector<Job> jobs;
   std::string root, dataRoot, triedPath, gridKey, rawgKey, igdbId, igdbSecret, igdbToken;
   bool igdbFailed = false;
   bool strict = false;
+  bool japanese = false; // the launcher shows Japanese: Japanese titles and names first
   std::atomic<bool> cancel{false}, done{false};
   mutable std::mutex lock;
   Progress progress;
@@ -491,6 +529,11 @@ struct ArtFetch::State {
     std::string title, released, developer, publisher, genres, description, source;
     std::string steamApp; // Steam's app ID, for the achievements lookup
     std::vector<std::string> shots; // screenshots, best first
+    // Found by the DLsite product code in the game's name: certainly the
+    // right game, so its facts come first. Both titles are kept, for the
+    // launcher to show the one in its language.
+    bool exact = false;
+    std::string code, titleJa, titleEn;
     bool complete(const bool need[3]) const {
       for (int k = 0; k < 3; ++k)
         if (need[k] && urls[k].empty())
@@ -1033,6 +1076,113 @@ struct ArtFetch::State {
     }
   }
 
+  // DLsite by product code, when the game's name or folder has one: no
+  // search, so never the wrong game. product.json describes the work in
+  // English and in Japanese; when it fails, the lighter info/ajax reply
+  // (Japanese title, cover, date, rating) stands in. An unknown code, an
+  // error or a changed reply leaves f empty and the other sources are asked
+  // as usual. Both are public, unofficial endpoints.
+  void dlsiteWork(const std::string &code, Found &f) {
+    struct Locale {
+      std::string title, maker, intro;
+    } en, ja;
+    std::string makerEn, picture, released;
+    std::vector<std::string> samples;
+    bool adult = false;
+    auto https = [](std::string url) {
+      if (url.rfind("//", 0) == 0)
+        url = "https:" + url;
+      else if (url.rfind("http://", 0) == 0)
+        url = "https://" + url.substr(7);
+      return url.rfind("https://", 0) == 0 ? url : std::string();
+    };
+    auto rated = [](const json5pp::value &w) {
+      auto *age = field(w, "age_category");
+      return age && ((age->is_string() && age->as_string() == "3") || (age->is_number() && age->as_number() == 3));
+    };
+    // 1: described, 0: no such work, -1: failed (network, or a reply that
+    // is not what it used to be).
+    auto product = [&](const char *locale, Locale &l) -> int {
+      std::string body;
+      if (cancel || !get("https://www.dlsite.com/maniax/api/=/product.json?workno=" + code + "&locale=" + locale, body))
+        return -1;
+      try {
+        auto v = json5pp::parse(body);
+        if (!v.is_array())
+          return -1;
+        if (v.as_array().empty())
+          return 0;
+        auto &w = v.as_array()[0];
+        if (text(w, "workno") != code && text(w, "product_id") != code)
+          return -1;
+        l.title = joinSurrogates(text(w, "work_name"));
+        l.maker = joinSurrogates(text(w, "maker_name"));
+        l.intro = plainText(joinSurrogates(text(w, "intro_s")), 600);
+        if (makerEn.empty())
+          makerEn = joinSurrogates(text(w, "maker_name_en"));
+        if (auto *main = field(w, "image_main"))
+          if (picture.empty())
+            picture = https(text(*main, "url"));
+        if (auto *list = field(w, "image_samples"))
+          if (list->is_array() && samples.empty())
+            for (auto &x : list->as_array())
+              if (samples.size() < 4 && !https(text(x, "url")).empty())
+                samples.push_back(https(text(x, "url")));
+        if (released.empty())
+          released = text(w, "regist_date").substr(0, 4);
+        adult = adult || rated(w);
+        return l.title.empty() ? -1 : 1;
+      } catch (...) {
+        return -1;
+      }
+    };
+    // The launcher's language first; the other only for its title and names.
+    Locale &mine = japanese ? ja : en, &other = japanese ? en : ja;
+    int got = product(japanese ? "ja_JP" : "en_US", mine);
+    if (got == 0)
+      return; // DLsite has no such work: perhaps not a product code after all
+    if (got > 0)
+      product(japanese ? "en_US" : "ja_JP", other);
+    else {
+      std::string page;
+      if (cancel || !get("https://www.dlsite.com/maniax/product/info/ajax?product_id=" + code + "&cdn_cache_min=1", page))
+        return;
+      try {
+        auto all = json5pp::parse(page);
+        auto *w = field(all, code.c_str());
+        if (!w)
+          return;
+        ja.title = joinSurrogates(text(*w, "work_name"));
+        picture = https(text(*w, "work_image"));
+        released = text(*w, "regist_date").substr(0, 4);
+        adult = rated(*w);
+      } catch (...) {
+        return;
+      }
+      if (ja.title.empty())
+        return;
+    }
+    f.exact = true;
+    f.code = code;
+    f.titleJa = ja.title;
+    f.titleEn = en.title;
+    f.title = !mine.title.empty() ? mine.title : other.title;
+    f.developer = japanese && !ja.maker.empty() ? ja.maker : !makerEn.empty() ? makerEn : !en.maker.empty() ? en.maker : ja.maker;
+    f.description = !mine.intro.empty() ? mine.intro : other.intro;
+    if (released.size() == 4 && std::isdigit((unsigned char)released[0]))
+      f.released = released;
+    f.adult = adult;
+    f.urls[0] = picture;
+    f.heroFallback = picture;
+    f.shots = samples;
+    if (f.shots.empty()) {
+      auto main = picture.find("_img_main");
+      for (int i = 1; i <= 4 && main != std::string::npos; ++i)
+        f.shots.push_back(picture.substr(0, main) + "_img_smp" + std::to_string(i) + picture.substr(main + 9));
+    }
+    f.source = "DLsite";
+  }
+
   // itch.io: free indie games. Its search has no API and is full of fan
   // games and assets with the same names, so only an exact name counts.
   void itch(const std::string &term, Found &f) {
@@ -1075,8 +1225,20 @@ struct ArtFetch::State {
 
   // Asks the sources about one game. Each answers separately so the results
   // can be blended field by field, or offered side by side.
-  std::vector<Found> gather(const std::string &name, bool everything) {
+  std::vector<Found> gather(const std::string &name, bool everything, const std::string &code = "") {
     std::vector<Found> all;
+    // A DLsite product code names the game exactly: asked first. A library
+    // run stops there; a single-game lookup still offers the others' art.
+    if (!code.empty() && !cancel) {
+      Found f;
+      dlsiteWork(code, f);
+      if (!f.source.empty()) {
+        all.push_back(std::move(f));
+        if (!everything)
+          return all;
+      }
+    }
+    bool knownByCode = !all.empty();
     auto terms = searchTerms(name);
     const bool need[3] = {true, true, true};
     // Each source is asked with the first spelling, then the others until it
@@ -1096,7 +1258,8 @@ struct ArtFetch::State {
     ask([&](const std::string &t, Found &f) { steamGrid(t, need, f); });
     ask([&](const std::string &t, Found &f) { steam(t, f); });
     ask([&](const std::string &t, Found &f) { igdb(t, f); });
-    ask([&](const std::string &t, Found &f) { dlsite(t, f); });
+    if (!knownByCode)
+      ask([&](const std::string &t, Found &f) { dlsite(t, f); });
     ask([&](const std::string &t, Found &f) { rawg(t, f); });
     // VNDB is slow to search and rarely needed when another source knew the
     // game; itch.io is full of fan games with the same names, so it is asked
@@ -1188,14 +1351,24 @@ struct ArtFetch::State {
       sources += (sources.empty() ? "" : ", ") + f.source;
       adult = adult || f.adult;
     }
+    // A DLsite work found by its code is the right game for certain: its
+    // facts come before everyone's.
+    auto exact = std::find_if(all.begin(), all.end(), [](const Found &f) { return f.exact; });
+    auto fact = [&](std::string Found::*member, std::initializer_list<const char *> order) {
+      return exact != all.end() && !((*exact).*member).empty() ? (*exact).*member : best(member, order);
+    };
+    std::string dlsite;
+    if (exact != all.end())
+      dlsite = ",\n  \"dlsite\": " + quoted(exact->code) + ",\n  \"titleJa\": " + quoted(exact->titleJa) +
+               ",\n  \"titleEn\": " + quoted(exact->titleEn);
     return "{\n  \"title\": " +
-           quoted(best(&Found::title, {"Steam", "IGDB", "RAWG", "VNDB", "SteamGridDB", "DLsite", "itch.io"})) +
-           ",\n  \"released\": " + quoted(best(&Found::released, {"IGDB", "RAWG", "Steam", "VNDB", "DLsite"})) +
-           ",\n  \"developer\": " + quoted(best(&Found::developer, {"IGDB", "RAWG", "Steam", "VNDB"})) +
+           quoted(fact(&Found::title, {"Steam", "IGDB", "RAWG", "VNDB", "SteamGridDB", "DLsite", "itch.io"})) +
+           ",\n  \"released\": " + quoted(fact(&Found::released, {"IGDB", "RAWG", "Steam", "VNDB", "DLsite"})) +
+           ",\n  \"developer\": " + quoted(fact(&Found::developer, {"IGDB", "RAWG", "Steam", "VNDB"})) +
            ",\n  \"publisher\": " + quoted(best(&Found::publisher, {"IGDB", "RAWG", "Steam"})) +
            ",\n  \"genres\": " + quoted(best(&Found::genres, {"IGDB", "RAWG"})) +
-           ",\n  \"description\": " + quoted(best(&Found::description, {"Steam", "IGDB", "RAWG", "VNDB"})) +
-           ",\n  \"steamAppId\": " + quoted(best(&Found::steamApp, {"Steam"})) +
+           ",\n  \"description\": " + quoted(fact(&Found::description, {"Steam", "IGDB", "RAWG", "VNDB"})) +
+           ",\n  \"steamAppId\": " + quoted(best(&Found::steamApp, {"Steam"})) + dlsite +
            ",\n  \"adult\": " + (adult ? "true" : "false") + ",\n  \"sources\": " + quoted(sources) + "\n}\n";
   }
   // Where a game's picture of this kind is now, if it has one.
@@ -1217,6 +1390,13 @@ struct ArtFetch::State {
     return img.resized(std::max(1, int(img.width * k)), std::max(1, int(img.height * k)));
   }
 
+  // The game's DLsite product code: from its title (Game.ini or package.json),
+  // else its folder or ZIP name.
+  static std::string codeOf(const Job &job) {
+    auto code = dlsiteCode(job.name);
+    return code.empty() ? dlsiteCode(job.folderName) : code;
+  }
+
   // The whole library: blend the sources and fill only what is missing.
   bool fillIn(const Job &job) {
     bool need[3], info = true, found = false;
@@ -1228,7 +1408,7 @@ struct ArtFetch::State {
     bool shots = current(job, "shot1").empty();
     if (!need[0] && !need[1] && !need[2] && !info && !shots)
       return false;
-    auto all = gather(job.name, false);
+    auto all = gather(job.name, false, codeOf(job));
     auto dir = root + job.folder + "/";
     for (int k = 0; k < 3; ++k)
       if (need[k] && !cancel)
@@ -1254,7 +1434,7 @@ struct ArtFetch::State {
 
   // One game: every source's pictures are offered beside the current one.
   bool choose(const Job &job) {
-    auto all = gather(job.name, true);
+    auto all = gather(job.name, true, codeOf(job));
     if (cancel || (all.empty() && titleScreen(job.gameDir).empty()))
       return false;
     Choices offer;
@@ -1478,7 +1658,7 @@ struct ArtFetch::State {
 
 ArtFetch::~ArtFetch() { cancel(); }
 void ArtFetch::start(std::vector<Job> jobs, const std::string &artRoot, const std::string &dataRoot, bool strict,
-                     const std::string &triedPath) {
+                     const std::string &triedPath, const std::string &language) {
   if (running())
     return;
   state = std::make_shared<State>();
@@ -1487,6 +1667,7 @@ void ArtFetch::start(std::vector<Job> jobs, const std::string &artRoot, const st
   state->dataRoot = dataRoot;
   state->triedPath = triedPath;
   state->strict = strict;
+  state->japanese = language == "ja";
   state->progress.total = int(state->jobs.size());
 #ifdef __vita__
   auto holder = new std::shared_ptr<State>(state);

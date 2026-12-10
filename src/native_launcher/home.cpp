@@ -134,7 +134,7 @@ void UI::fetchArt(bool all) {
     auto folders = artFolders(e);
     // The game's files, for its title screen: a ZIP only once unpacked.
     std::string gameDir = e.node.archive ? model.paths.at("cache/zip-" + key(e.node.identity(model.paths))) : e.node.path();
-    jobs.push_back({entryKey(e), e.name, folders[4].empty() ? folders[0] : folders[4], folders, gameDir});
+    jobs.push_back({entryKey(e), e.name, folders[4].empty() ? folders[0] : folders[4], folders, gameDir, folders[2]});
   };
   if (all) {
     for (auto &e : model.list)
@@ -147,7 +147,7 @@ void UI::fetchArt(bool all) {
   }
   if (!artFetch)
     artFetch.reset(new ArtFetch);
-  artFetch->start(std::move(jobs), model.paths.at("art/"), model.paths.at(""), all);
+  artFetch->start(std::move(jobs), model.paths.at("art/"), model.paths.at(""), all, "", languageCode(language()));
   message = all ? std::string(tr("Looking for game info...")) : trf("Looking for game info for {}...", {homeEntry()->name});
 }
 
@@ -161,14 +161,14 @@ void UI::fetchArtAutomatically() {
       continue;
     auto folders = artFolders(e);
     std::string gameDir = e.node.archive ? model.paths.at("cache/zip-" + key(e.node.identity(model.paths))) : e.node.path();
-    jobs.push_back({entryKey(e), e.name, folders[4].empty() ? folders[0] : folders[4], folders, gameDir});
+    jobs.push_back({entryKey(e), e.name, folders[4].empty() ? folders[0] : folders[4], folders, gameDir, folders[2]});
     keys.push_back(entryKey(e));
   }
   if (jobs.empty())
     return;
   artFetch.reset(new ArtFetch);
   artFetch->start(std::move(jobs), model.paths.at("art/"), model.paths.at(""), true,
-                  model.paths.at("cache/game-info-tried.txt"));
+                  model.paths.at("cache/game-info-tried.txt"), languageCode(language()));
   artQuiet = true;
   artQuietKeys = std::move(keys);
 }

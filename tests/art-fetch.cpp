@@ -440,6 +440,93 @@ int main(int argc, char **argv) {
     assert(job("Unknown Scripted Game", "scripted", dir) == 1);
     assert(read(root + "/art/scripted/cover.jpg") == title);
   }
+  // 10. A DLsite product code in the title or folder name: DLsite is asked
+  // by that code first, and a library run asks no other source.
+  assert(dlsiteCode("RJ196116 - Princess of Zeven") == "RJ196116");
+  assert(dlsiteCode("[rj147194] Kodachi") == "RJ147194");
+  assert(dlsiteCode("Game_BJ01048226_v2") == "BJ01048226");
+  assert(dlsiteCode("VJ011536.zip") == "VJ011536");
+  assert(dlsiteCode("RE123456") == "RE123456");
+  assert(dlsiteCode("RJ1234567").empty() && dlsiteCode("XRJ123456").empty() && dlsiteCode("RJ123456abc").empty());
+  assert(dlsiteCode("To the Moon").empty() && dlsiteCode("RX123456").empty() && dlsiteCode("RJ12345").empty());
+  {
+    std::vector<std::string> asked;
+    bool productDown = false, unknown = false;
+    auto productReply = [](bool ja) {
+      return std::string("[{\"workno\":\"RJ196116\",\"product_id\":\"RJ196116\",\"age_category\":3,") +
+             "\"work_name\":\"" + (ja ? "\\u30bc\\u30f4\\u30a7\\u30f3\\u306e\\u5b55\\u59eb" : "The Pregcess of Zeven \\ud83d\\ude00") + "\"," +
+             "\"maker_name\":\"" + (ja ? "\\u30e9\\u30d6\\u30ea\\u30fc" : "Lovely") + "\",\"maker_name_en\":\"Lovely\"," +
+             "\"intro_s\":\"" + (ja ? "\\u59eb\\u9a0e\\u58eb" : "A princess knight.") + "\"," +
+             "\"regist_date\":\"2018-04-19 00:00:00\",\"site_id\":\"maniax\"," +
+             "\"image_main\":{\"url\":\"//img.dlsite.jp/w/RJ196116_img_main.jpg\"}," +
+             "\"image_samples\":[{\"url\":\"//img.dlsite.jp/w/RJ196116_img_smp1.jpg\"}]}]";
+    };
+    ArtFetch::setTransport([&](const std::string &url, const std::string &, std::string &out) {
+      asked.push_back(url);
+      auto has = [&](const char *part) { return url.find(part) != std::string::npos; };
+      if (has("api/=/product.json?workno=RJ196116")) {
+        if (productDown)
+          return false;
+        out = unknown ? "[]" : productReply(has("locale=ja_JP"));
+      } else if (has("product/info/ajax?product_id=RJ196116"))
+        out = "{\"RJ196116\":{\"work_name\":\"\\u30bc\\u30f4\\u30a7\\u30f3\",\"age_category\":3,"
+              "\"regist_date\":\"2018-04-19 00:00:00\",\"work_image\":\"//img.dlsite.jp/w/RJ196116_img_main.jpg\"}}";
+      else if (has("img.dlsite.jp/w/RJ196116_img_main"))
+        out = cover;
+      else if (has("RJ196116_img_smp1"))
+        out = hero;
+      else if (has("storesearch"))
+        out = "{\"items\":[]}";
+      else if (has("kana/"))
+        out = "{\"results\":[]}";
+      else
+        return false;
+      return true;
+    });
+    auto code = [&](const std::string &name, const std::string &folder, const std::string &folderName,
+                    const std::string &language) {
+      ArtFetch fetch;
+      ArtFetch::Job j{"key-" + folder, name, folder, {folder}, "", folderName};
+      fetch.start({j}, root + "/art/", root + "/", true, "", language);
+      finish(fetch);
+      return fetch.poll().found;
+    };
+    // English: the code from the folder name (Game.ini has none).
+    assert(code("Princess of Zeven v1.01", "zeven", "RJ196116 - Princess of Zeven", "en") == 1);
+    for (auto &url : asked)
+      assert(url.find("dlsite") != std::string::npos); // nothing else asked
+    assert(asked[0].find("locale=en_US") != std::string::npos && asked[1].find("locale=ja_JP") != std::string::npos);
+    assert(read(root + "/art/zeven/cover.jpg") == cover && read(root + "/art/zeven/hero.jpg") == cover);
+    assert(read(root + "/art/zeven/shot1.jpg") == hero);
+    info = read(root + "/art/zeven/info.json");
+    assert(info.find("\"title\": \"The Pregcess of Zeven \xf0\x9f\x98\x80\"") != std::string::npos);
+    assert(info.find("\"developer\": \"Lovely\"") != std::string::npos && info.find("\"released\": \"2018\"") != std::string::npos);
+    assert(info.find("\"description\": \"A princess knight.\"") != std::string::npos);
+    assert(info.find("\"titleJa\": \"\xe3\x82\xbc\xe3\x83\xb4\xe3\x82\xa7\xe3\x83\xb3\xe3\x81\xae\xe5\xad\x95\xe5\xa7\xab\"") != std::string::npos);
+    assert(info.find("\"dlsite\": \"RJ196116\"") != std::string::npos && info.find("\"adult\": true") != std::string::npos);
+    // Japanese: Japanese title, circle name and introduction; code in the title.
+    asked.clear();
+    assert(code("RJ196116 Zeven", "zeven-ja", "", "ja") == 1);
+    assert(asked[0].find("locale=ja_JP") != std::string::npos);
+    info = read(root + "/art/zeven-ja/info.json");
+    assert(info.find("\"title\": \"\xe3\x82\xbc\xe3\x83\xb4\xe3\x82\xa7\xe3\x83\xb3\xe3\x81\xae\xe5\xad\x95\xe5\xa7\xab\"") != std::string::npos);
+    assert(info.find("\"developer\": \"\xe3\x83\xa9\xe3\x83\x96\xe3\x83\xaa\xe3\x83\xbc\"") != std::string::npos);
+    // product.json down: the info/ajax reply stands in.
+    productDown = true;
+    assert(code("Zeven", "zeven-ajax", "RJ196116", "en") == 1);
+    info = read(root + "/art/zeven-ajax/info.json");
+    assert(info.find("\"title\": \"\xe3\x82\xbc\xe3\x83\xb4\xe3\x82\xa7\xe3\x83\xb3\"") != std::string::npos && info.find("\"adult\": true") != std::string::npos);
+    assert(read(root + "/art/zeven-ajax/cover.jpg") == cover);
+    // An unknown code: the name sources are asked as before.
+    productDown = false, unknown = true;
+    asked.clear();
+    code("Zeven", "zeven-unknown", "RJ196116", "en");
+    bool searched = false;
+    for (auto &url : asked)
+      searched = searched || url.find("storesearch") != std::string::npos;
+    assert(searched && !exists(root + "/art/zeven-unknown/info.json"));
+  }
+
   ArtFetch::setTransport(nullptr);
   std::cout << "art-fetch: all checks passed\n";
 }
