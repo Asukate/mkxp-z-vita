@@ -23,6 +23,9 @@
 #define BITMAP_H
 
 #include <stddef.h>
+#include <stdint.h>
+#include <functional>
+#include <vector>
 #include "disposable.h"
 #include "etc-internal.h"
 #include "etc.h"
@@ -118,6 +121,14 @@ public:
     bool getRaw(void *output, int output_size);
     void replaceRaw(void *pixel_data, int size);
     void saveToFile(const char *filename);
+
+    /* For the Win32 bitmap DLL stand-ins (binding/bitmap-dll.cpp): straight
+     * RGBA8 rows. dllReadPixels points *pixels at the bitmap's own CPU copy
+     * when it has one, valid until the bitmap changes, and otherwise fills
+     * scratch. dllEditPixels lets edit change the pixels inside area in place
+     * (a CPU bitmap stays on the CPU). False when the pixels can't be had. */
+    bool dllReadPixels(std::vector<uint8_t> &scratch, const uint8_t **pixels, int *pitch);
+    bool dllEditPixels(const IntRect &area, const std::function<void(uint8_t *pixels, int pitch)> &edit);
 
 	void hueChange(int hue);
 

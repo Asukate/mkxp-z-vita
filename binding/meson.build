@@ -44,6 +44,7 @@ binding_source = [files(
 
 if miniffi == true
     binding_source += files('miniffi-binding.cpp')
+    binding_source += files('bitmap-dll.cpp')
     binding_source += files('miniffi.cpp')
 endif
 

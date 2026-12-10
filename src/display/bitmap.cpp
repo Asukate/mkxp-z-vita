@@ -19,6 +19,9 @@
  ** along with mkxp.  If not, see <http://www.gnu.org/licenses/>.
  */
 
+#ifdef __vita__
+#include <png.h>
+#endif
 #include "asset_prefetch.h"
 #include "bitmap.h"
 #include "image-crop.h"
@@ -5303,6 +5306,101 @@ void Bitmap::replaceRaw(void *pixel_data, int size)
     p->onModified();
 }
 
+bool Bitmap::dllReadPixels(std::vector<uint8_t> &scratch, const uint8_t **pixels, int *pitch)
+{
+    guardDisposed();
+    const int w = width(), h = height();
+    if (w <= 0 || h <= 0)
+        return false;
+    SDL_Surface *s = 0;
+    if (!isAnimated() && !hasHires())
+        s = cpuSourcePixels(*this, p);
+    if (s && s->w == w && s->h == h)
+    {
+        *pixels = static_cast<const uint8_t *>(s->pixels);
+        *pitch = s->pitch;
+        return true;
+    }
+    if (isMega() || isAnimated())
+        return false;
+    cpuPromote(p);
+    clearRead(p);
+    scratch.resize((size_t)w * h * 4);
+    if (!getRaw(scratch.data(), (int)scratch.size()))
+        return false;
+    *pixels = scratch.data();
+    *pitch = w * 4;
+    return true;
+}
+
+bool Bitmap::dllEditPixels(const IntRect &rect, const std::function<void(uint8_t *pixels, int pitch)> &edit)
+{
+    guardDisposed();
+    if (isMega() || isAnimated())
+        return false;
+    const IntRect area = cpuClip(rect, width(), height());
+    if (area.w <= 0 || area.h <= 0)
+        return true;
+    clearBeforePartialWrite(p);
+    if (p->cpu)
+    {
+        edit(static_cast<uint8_t *>(p->cpu->pixels), p->cpu->pitch);
+        p->addTaintedArea(area);
+        cpuTouch(p, area);
+        p->onModified();
+        return true;
+    }
+    cpuPromote(p);
+    clearRead(p);
+    const int w = width(), h = height();
+    /* A GPU bitmap moves to the CPU, where a new bitmap of its size would have
+     * started: one readback now, then edits in place and one upload of the
+     * changed rows per frame. HN_Light cuts each light into its darkness layer
+     * every frame; through the GPU that cost a flush, a full readback and a
+     * full upload per light. (Vita3K also ignores uploads into a texture it
+     * renders to, so the layer stayed white there.) */
+    if (!hasHires() && !p->selfLores && p->bands.empty() && !p->imageCrop.active() &&
+        p->gl.selfHires == nullptr && cpuBitmapEligible(w, h))
+    {
+        SDL_Surface *s = SDL_CreateRGBSurface(0, w, h, p->format->BitsPerPixel, p->format->Rmask,
+                                              p->format->Gmask, p->format->Bmask, p->format->Amask);
+        if (s && s->pitch == w * 4 && getRaw(s->pixels, w * h * 4))
+        {
+            edit(static_cast<uint8_t *>(s->pixels), s->pitch);
+            p->dropReadback();
+            shState->texPool().release(p->gl);
+            p->gl = TEXFBO();
+            p->gl.width = w;
+            p->gl.height = h;
+            p->cpu = s;
+            cpuBitmapBytes += (size_t)w * h * 4;
+            cpuHeapBytes += cpuSurfaceHeapBytes(s);
+            p->cpuIter = cpuBitmapList.insert(cpuBitmapList.end(), p);
+            p->cpuStamp = cpuFrame;
+            p->cpuDirty = false;
+            p->cpuContent = IntRect(0, 0, w, h);
+            p->addTaintedArea(IntRect(0, 0, w, h));
+            p->onModified();
+            Debug() << "Bitmap DLL edit: moved" << w << "x" << h << "bitmap to the CPU";
+            return true;
+        }
+        if (s)
+            SDL_FreeSurface(s);
+    }
+    static bool reported = false;
+    if (!reported)
+    {
+        reported = true;
+        Debug() << "Bitmap DLL edit through the GPU (readback + upload):" << w << "x" << h;
+    }
+    std::vector<uint8_t> pixels((size_t)w * h * 4);
+    if (!getRaw(pixels.data(), (int)pixels.size()))
+        return false;
+    edit(pixels.data(), w * 4);
+    replaceRaw(pixels.data(), (int)pixels.size());
+    return true;
+}
+
 void Bitmap::saveToFile(const char *filename)
 {
     guardDisposed();
@@ -5356,8 +5454,28 @@ void Bitmap::saveToFile(const char *filename)
             rc = IMG_SaveJPG(surf, fn_normalized.c_str(), 90);
             break;
         case 1:
+#ifdef __vita__
+        {
+            /* The Vita SDL_image shim cannot write PNG (its IMG_SavePNG always
+             * fails), so Bitmap#save, to_file and the bitmap DLL stand-ins'
+             * PngSaveA raised. libpng is linked already: write it here. The
+             * surface is ABGR8888, RGBA in memory. */
+            png_image image;
+            memset(&image, 0, sizeof image);
+            image.version = PNG_IMAGE_VERSION;
+            image.width = surf->w;
+            image.height = surf->h;
+            image.format = PNG_FORMAT_RGBA;
+            rc = png_image_write_to_file(&image, fn_normalized.c_str(), 0, surf->pixels, surf->pitch, nullptr) ? 0 : -1;
+            if (rc)
+                SDL_SetError("%s", image.message);
+            png_image_free(&image);
+            break;
+        }
+#else
             rc = IMG_SavePNG(surf, fn_normalized.c_str());
             break;
+#endif
         case 0: default:
             rc = SDL_SaveBMP(surf, fn_normalized.c_str());
             break;

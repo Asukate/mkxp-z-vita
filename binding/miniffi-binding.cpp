@@ -15,6 +15,7 @@
 #include "util/win32-appdata.h"
 #include "display/bitmap.h"
 #include "vita_video_decoder.h"
+#include "bitmap-dll.h"
 #include "sharedstate.h"
 #include "input/input.h"
 #include "input/vita_input.h"
@@ -864,7 +865,7 @@ static bool vitaUser32Call(const char *name, VALUE args, VALUE *result) {
 /* What a Vita MiniFFI object stands for. Win32API.new runs often (Pokemon Essentials makes
  * new objects on every key and window check), so it does the work once: the library and
  * function are classified here, and call only switches on the result. */
-enum VitaFFILib { VL_OTHER, VL_USER32, VL_KERNEL32, VL_UTILS, VL_STEAM, VL_STEAM_HELPER, VL_STEAM_HELPER0, VL_VIDEO };
+enum VitaFFILib { VL_OTHER, VL_USER32, VL_KERNEL32, VL_UTILS, VL_STEAM, VL_STEAM_HELPER, VL_STEAM_HELPER0, VL_VIDEO, VL_BITMAP_TKTK, VL_BITMAP_BADO, VL_BITMAP_TRGSSX };
 enum VitaFFIFn {
     VF_GENERIC = 0,    /* the library's dispatcher below, then a typed zero */
     VF_KEY_STATE = 1,  /* user32 GetKeyState (native-events.cpp reads 1 and 2) */
@@ -981,6 +982,12 @@ static VALUE vitaFFIInitialize(int argc, VALUE *argv, VALUE self) {
              base == "steam_stats" ? VL_STEAM_HELPER0 :
              base.find("steam") != std::string::npos ? VL_STEAM_HELPER :
              base == "rpgxpvideodecoder" ? VL_VIDEO : VL_OTHER;
+    switch (hardrpgBitmapDllKind(base)) {
+        case BitmapDllTktk: f->lib = VL_BITMAP_TKTK; break;
+        case BitmapDllBado: f->lib = VL_BITMAP_BADO; break;
+        case BitmapDllTrgssx: f->lib = VL_BITMAP_TRGSSX; break;
+        default: break;
+    }
     f->nimport = (uint8_t)n;
     f->exports = NIL_P(exports) ? _T_VOID : vitaFFIType(exports);
     snprintf(f->library, sizeof f->library, "%s", RSTRING_PTR(libname));
@@ -1283,6 +1290,14 @@ static VALUE vitaFFICall(int argc, VALUE *argv, VALUE self) {
         case VL_VIDEO:
             if (vitaVideoDecoderCall(f->function, args, &handled)) return handled;
             break;
+        case VL_BITMAP_TKTK:
+        case VL_BITMAP_BADO:
+        case VL_BITMAP_TRGSSX: {
+            const int kind = f->lib == VL_BITMAP_TKTK ? BitmapDllTktk :
+                             f->lib == VL_BITMAP_BADO ? BitmapDllBado : BitmapDllTrgssx;
+            if (hardrpgBitmapDllCall(kind, f->function, args, &handled)) return handled;
+            break;
+        }
         default:
             break;
     }
