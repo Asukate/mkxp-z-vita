@@ -1,5 +1,15 @@
 # Release checks
 
+> [!IMPORTANT]
+> **Translated READMEs.** `README.md` has Japanese, Spanish, Brazilian
+> Portuguese and Simplified Chinese versions in `docs/i18n/README.<code>.md`
+> (the launcher's language codes from `src/native_launcher/i18n.cpp`). When a
+> release changes `README.md` (version, What's new, install steps, controls,
+> compatibility table), update all four translations in the same change, using
+> the launcher's own terms from `i18n.cpp` and `i18n_cjk.inc`. Keep links,
+> screenshots and version numbers identical, and the language line at the top
+> of each file in step with the launcher's language list.
+
 The native launcher checks GitHub once on a fresh app boot. A published newer
 version shows the installed version, available version and release changelog.
 Up/Down scrolls the changelog; Cross or Circle dismisses it. An up-to-date app,

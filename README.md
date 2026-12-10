@@ -1,5 +1,7 @@
 # mkxp-z-vita · HardRPG
 
+<p align="center"><b>English</b> | <a href="docs/i18n/README.ja.md">日本語</a> | <a href="docs/i18n/README.es.md">Español</a> | <a href="docs/i18n/README.pt-BR.md">Português (Brasil)</a> | <a href="docs/i18n/README.zh-Hans.md">简体中文</a></p>
+
 <p align="center">
   <img src="docs/images/readme-header.gif" width="900" alt="HardRPG on a PS Vita: the launcher, MV and MZ games such as Fear &amp; Hunger 2: Termina, Look Outside and The Coffin of Andy and Leyley, then To the Moon, LISA, Hylics and other games">
 </p>
@@ -93,9 +95,16 @@ ux0:/data/hardrpg/
     └── 2003/             RPG Maker 2003
 ```
 
+> [!WARNING]
+> **Keep folders shallow.** The Vita can't open files more than about 10
+> folders deep from `ux0:`. `ux0:/data/hardrpg/games/My Game/` already uses 4,
+> which leaves about 5 levels inside the game. Put the game folder straight in
+> `games/`, not inside extra folders such as `games/Horror/My Game/My Game/`.
+> A game with very deep folders inside it may not start.
+
 **Games stored somewhere else?** Press **Start** in the library to open the
 folder browser, go to the folder, and press **Square** to add the games in it.
-They stay where they are.
+They stay where they are (the depth limit above applies there too).
 
 **Got a game as a ZIP?** Unzip it first, on your PC or on the Vita with
 VitaShell, and put the folder in `games/`. HardRPG lists ZIP games but does
@@ -602,6 +611,11 @@ games but does not unpack them, because that takes minutes on the Vita.
 **My games are in another folder.**
 Press **Start** in the library, go to that folder and press **Square**. The
 games stay where they are.
+
+**A game won't start or says files are missing, though the folder looks right.**
+The folder may be too deep. The Vita can't open files more than about 10
+folders deep from `ux0:`. Move the game folder straight into `games/` (see
+[Add your games](#add-your-games)).
 
 **Can I use the touch screen?**
 Yes. Tap to walk moves your character to the spot you tap, and the touch
