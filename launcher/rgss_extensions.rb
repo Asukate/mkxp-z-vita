@@ -46,6 +46,30 @@ module HardRPGCompat
   end
 end
 
+# HZM QuickSkill can finish the battle inside next_command. If the actor
+# cannot act again (e.g. a self-stun), the plugin then calls the original
+# command selector. That can start a turn after battle_end cleared the phase,
+# award victory twice and pop the map off the scene stack (N.P.C. Dreams).
+module HardRPGQuickSkill
+  def hzm_vxa_quickSkill_next_command(...)
+    if scene_changing?
+      HardRPGCompat.report('HZM QuickSkill', 'skipped command after scene change')
+      return
+    end
+    super
+  end
+end
+
+HardRPGCompat.add('HZM QuickSkill battle exit') do
+  next false unless defined?(Scene_Battle) && Scene_Battle.is_a?(Class) &&
+                    Scene_Battle.method_defined?(:hzm_vxa_quickSkill_run) &&
+                    Scene_Battle.method_defined?(:hzm_vxa_quickSkill_next_command) &&
+                    Scene_Battle.method_defined?(:scene_changing?)
+  next false if Scene_Battle.ancestors.include?(HardRPGQuickSkill)
+  Scene_Battle.prepend(HardRPGQuickSkill)
+  true
+end
+
 # Windows games find a scratch folder in TEMP; Pokemon Essentials builds
 # screenshot paths from it.
 module HardRPGEnv
