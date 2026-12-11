@@ -51,6 +51,7 @@ ruby tests/legacy-regexp.rb 2>&1 | tee "$WS/logs/legacy-regexp.log"
 ruby tests/rgss-extensions.rb 2>&1 | tee "$WS/logs/rgss-extensions.log"
 ruby tests/langscore-compat.rb 2>&1 | tee "$WS/logs/langscore-compat.log"
 ruby tests/orphan-sweep.rb 2>&1 | tee "$WS/logs/orphan-sweep.log"
+ruby tests/event-script-repair.rb 2>&1 | tee "$WS/logs/event-script-repair.log"
 ruby tests/sprite-fastpath.rb 2>&1 | tee "$WS/logs/sprite-fastpath.log"
 ruby tests/cheats.rb 2>&1 | tee "$WS/logs/cheats.log"
 # The MV/MZ cheats; the CI image has no Node yet, so only where it is installed.
