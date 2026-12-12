@@ -6304,6 +6304,25 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
                     if (c && c.update) c.update();
                 }
             };
+            // Olivia's window decorations can have an empty filter object.
+            // A childless sprite with no source or active filter does no work.
+            if (origOlSpUpd) {
+                var leafUpdate = Sprite.prototype.update;
+                Window.prototype.update = function() {
+                    if (this.active) this._animationCount++;
+                    var ch = this.children, n = ch.length;
+                    for (var i = 0; i < n; i++) {
+                        var c = ch[i];
+                        if (!c || !c.update) continue;
+                        if (c.update === leafUpdate && !c.children.length && !c._horrorFiltersSource) {
+                            var fx = c._horrorFilters;
+                            if ((!fx || (!fx.noiseFilter && !fx.glitchFilter && !fx.tvFilter)) &&
+                                c.synchronizeHorrorFiltersWithSource === olSyncFn && c.updateHorrorEffects === olUpdFxFn) continue;
+                        }
+                        c.update();
+                    }
+                };
+            }
             loopFastCount++;
         }
     }
