@@ -1,5 +1,11 @@
 # Real-game autoplay
 
+## Fear & Hunger gameplay benchmarks
+
+[Seeded boss encounters and the map 11 menu loop](fearhunger/README.md)
+exercise both games through the optional benchmark hook. Use the log checker
+to verify movement, inputs, scene transitions and combat before comparing FPS.
+
 ## Fear & Hunger opening
 
 `fearhunger_autoplay.py` drives a fresh MV new game with ordinary keyboard input,
