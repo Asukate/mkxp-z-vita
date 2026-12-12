@@ -5288,6 +5288,8 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
             var gs = gridByMap.get(es.gm);
             if (!gs || gs.gen !== es.gen) return;
             var k = gridKey(ev, gs.w, gs.h);
+            es.x = ev._x;
+            es.y = ev._y;
             var oldK = es.k;
             if (k === oldK) return;
             gridRemove(gs, ev, oldK);
@@ -5309,34 +5311,45 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
                 if (gs.tick === fc && gs.len === n) return gs;
                 gs.tick = fc;
                 gs.len = n;
-                var gen0 = gs.gen;
+                // Event indices are normally stable. Read the known record
+                // directly to avoid hundreds of WeakMap probes per movement
+                // tick. Still detect scripts moving events by writing _x/_y.
+                var gen0 = gs.gen, entries = gs.entries;
+                if (entries.length !== n) entries.length = n;
                 for (var i = 0; i < n; i++) {
                     var ev = all[i];
-                    if (!ev) continue;
+                    if (!ev) { entries[i] = null; continue; }
+                    var es = entries[i];
+                    if (es && es.ev === ev && es.x === ev._x && es.y === ev._y) continue;
+                    es = evGridByEv.get(ev);
                     var k = gridKey(ev, w, h);
-                    var es = evGridByEv.get(ev);
                     if (es && es.gm === gm && es.gen === gen0) {
+                        es.x = ev._x;
+                        es.y = ev._y;
                         if (es.k !== k) {
                             gridRemove(gs, ev, es.k);
                             gridAdd(gs, ev, k);
                             es.k = k;
                         }
                     } else {
-                        evGridByEv.set(ev, { gm: gm, gen: gen0, k: k });
+                        es = { gm: gm, gen: gen0, k: k, ev: ev, x: ev._x, y: ev._y };
+                        evGridByEv.set(ev, es);
                         gridAdd(gs, ev, k);
                     }
+                    entries[i] = es;
                 }
                 return gs;
             }
             var g = new Array(w * h);
             var gen = ++gridGenSeq;
-            gs = { g: g, oob: [], w: w, h: h, evs: all, len: n, tick: fc, gen: gen };
+            gs = { g: g, oob: [], entries: new Array(n), w: w, h: h, evs: all, len: n, tick: fc, gen: gen };
             gridByMap.set(gm, gs);
             for (var j = 0; j < n; j++) {
                 var ev2 = all[j];
                 if (!ev2) continue;
                 var k2 = gridKey(ev2, w, h);
-                evGridByEv.set(ev2, { gm: gm, gen: gen, k: k2 });
+                gs.entries[j] = { gm: gm, gen: gen, k: k2, ev: ev2, x: ev2._x, y: ev2._y };
+                evGridByEv.set(ev2, gs.entries[j]);
                 gridAdd(gs, ev2, k2);
             }
             return gs;
