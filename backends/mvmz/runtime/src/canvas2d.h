@@ -129,11 +129,11 @@ public:
     }
     // Upload a large tiled image whose 512x512 16-bit tiles were already
     // decoded, premultiplied, classified, and packed on a worker thread.
+    // The backend may take ownership of the buffers on success.
     virtual bool uploadPrepackedTiledImage(dom::Canvas *c, int w, int h,
                                            int tileSize, int cols, int rows,
-                                           const PrepackedTile *tiles,
-                                           const uint8_t *encodedData,
-                                           size_t encodedSize) {
+                                           std::vector<PrepackedTile> &tiles,
+                                           std::vector<uint8_t> &encoded) {
         return false;
     }
     // Big decoded images as a grid of tile textures, filled strip by strip

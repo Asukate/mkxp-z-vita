@@ -4607,7 +4607,7 @@ static void finalizeBgImageJob(JSContext *ctx, BgImageJob *job) {
         c->height = job->h;
         if (canvas2d::backend()->uploadPrepackedTiledImage(
                 c, job->w, job->h, 512, job->tileCols, job->tileRows,
-                job->prepackedTiles.data(), job->encoded.data(), job->encoded.size())) {
+                job->prepackedTiles, job->encoded)) {
             JS_SetPropertyStr(ctx, job->imgObj, "width", JS_NewInt32(ctx, job->w));
             JS_SetPropertyStr(ctx, job->imgObj, "height", JS_NewInt32(ctx, job->h));
             JS_SetPropertyStr(ctx, job->imgObj, "complete", JS_TRUE);

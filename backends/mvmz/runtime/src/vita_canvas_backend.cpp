@@ -9,6 +9,7 @@
 #include "host_iface.h"
 #include "tex16.h"
 #include "tile_textures.h"
+#include "pending_tiles.h"
 #include "upscale.h"
 
 #include <vitaGL.h>
@@ -2304,7 +2305,10 @@ static uint64_t g_tiledEvicted = 0, g_tiledDeferred = 0, g_retiled = 0;
 // Same size rule as the JS-side tiled decode (kTiledImageMinBytes in jsbridge.cpp).
 static constexpr uint64_t kRetileMinBytes = 4u << 20;
 
+static canvas2d::PendingTiles pendingTiles;
+
 static void evictIdleImagesAtFrameBoundaryImpl() {
+    pendingTiles.expire(vglGetFrameNumber());
     collectRetired();
     if (!frameEvictEnabled()) return;
     const uint32_t now = vglGetFrameNumber();
@@ -3307,6 +3311,19 @@ public:
         GpuCanvas &g0 = g_canvases[c];
         if (g0.deflated.size() < 8 || std::memcmp(g0.deflated.data(), &kMagicPng, 4) != 0)
             return false;
+        {
+            auto packed = pendingTiles.take(c->width, c->height, g0.deflated, vglGetFrameNumber());
+            if (!packed.empty()) {
+                const int cols = (c->width + kTile - 1) / kTile;
+                const int rows = (c->height + kTile - 1) / kTile;
+                if (packed.size() == size_t(cols) * rows &&
+                    uploadTiles(c, g0, c->width, c->height, cols, rows, packed.data())) {
+                    cbLog("[gpu-canvas-tile] reused worker tiles %dx%d\n", c->width, c->height);
+                    return true;
+                }
+                // Failed GPU allocations leave the encoded fallback intact.
+            }
+        }
         std::vector<uint8_t> enc;
         enc.swap(g0.deflated);
         const int w = c->width, h = c->height;
@@ -3551,10 +3568,11 @@ public:
 
     bool uploadPrepackedTiledImage(dom::Canvas *c, int w, int h,
                                    int tileSize, int cols, int rows,
-                                   const canvas2d::PrepackedTile *ptiles,
-                                   const uint8_t *encodedData,
-                                   size_t encodedSize) override {
-        if (!c || !ptiles || !encodedData || encodedSize == 0 ||
+                                   std::vector<canvas2d::PrepackedTile> &packed,
+                                   std::vector<uint8_t> &encoded) override {
+        const uint8_t *encodedData = encoded.data();
+        const size_t encodedSize = encoded.size();
+        if (!c || packed.size() != size_t(cols) * rows || encoded.empty() ||
             tileSize != kTile || w <= 0 || h <= 0 || cols <= 0 || rows <= 0 ||
             !tex16Enabled()) {
             return false;
@@ -3563,7 +3581,7 @@ public:
         GpuCanvas &g = g_canvases[c];
         if (g.texture || g.framebuffer || !g.tiles.empty()) return false;
         // Pools already low (a plugin preloading dozens of big pictures):
-        // keep only the encoded copy; the image is uploaded when drawn.
+        // keep the encoded copy and defer GPU allocation until first draw.
         static constexpr uint64_t kDeferMargin = 12u << 20;
         const uint64_t need = (uint64_t)w * (uint64_t)h * 2u;
         // ux0:/data/runtime_defer_tiled.flag (device test): always defer, so the
@@ -3609,6 +3627,14 @@ public:
             g.cpuValid = true;
             g.gpuValid = false;
             g.width = g.height = 0;
+#ifdef VITA
+            if (!forceDefer) {
+                const size_t used = (unsigned)mallinfo().uordblks;
+                const size_t room = _newlib_heap_size_user > used ? _newlib_heap_size_user - used : 0;
+                if (pendingTiles.hold(w, h, packed, encoded, vglGetFrameNumber(), room))
+                    cbLog("[gpu-canvas-tile] held worker tiles %dx%d room=%uKB\n", w, h, unsigned(room >> 10));
+            }
+#endif
             ++g_tiledDeferred;
             if (g_tiledDeferred <= 16 || (g_tiledDeferred % 16) == 0)
                 cbLog("[gpu-canvas-tile] deferred upload c=%p %dx%d pools_free=%lluKB n=%llu\n",
@@ -3616,6 +3642,16 @@ public:
                       (unsigned long long)g_tiledDeferred);
             return true;
         }
+        g.deflated.swap(encoded);
+        g.deflatedIsEncoded = true;
+        if (uploadTiles(c, g, w, h, cols, rows, packed.data())) return true;
+        g.deflated.swap(encoded);
+        g_canvases.erase(c);
+        return false;
+    }
+
+    bool uploadTiles(dom::Canvas *c, GpuCanvas &g, int w, int h, int cols, int rows,
+                     const canvas2d::PrepackedTile *ptiles) {
         const size_t totalTiles = (size_t)cols * (size_t)rows;
         std::vector<GLuint> tiles(totalTiles, 0);
         glGenTextures((GLsizei)totalTiles, tiles.data());
@@ -3640,7 +3676,6 @@ public:
                 cbLog("[gpu-canvas-tile] prepacked tile upload failed %dx%d (image %dx%d)\n",
                       pt.tw, pt.th, w, h);
                 glDeleteTextures((GLsizei)totalTiles, tiles.data());
-                g_canvases.erase(c);
                 return false;
             }
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
@@ -3658,12 +3693,11 @@ public:
         g.height = h;
         g.gpuValid = true;
         g.cpuValid = false;
-        g.deflated.assign(encodedData, encodedData + encodedSize);
-        g.deflatedIsEncoded = true;
+        g.lastSampleFrame = vglGetFrameNumber();
         g_tex16Saved += (uint64_t)w * (uint64_t)h * 2u;
         cbLog("[gpu-canvas-tile] prepacked c=%p %dx%d tiles=%dx%d 565=%u 5551=%u 4444=%u up_us=%llu zip=%uKB\n",
               (void *)c, w, h, cols, rows, byFmt[1], byFmt[2], byFmt[3],
-              (unsigned long long)upUs, (unsigned)(encodedSize >> 10));
+              (unsigned long long)upUs, (unsigned)(g.deflated.size() >> 10));
         maybeLogMemoryState("tiled-image-prepacked");
         return true;
     }
