@@ -6,9 +6,11 @@
 // methods with C because QuickJS ran them slowly; V8's JIT runs the JS, and
 // mv_natives.js skips itself when __mvNatives is absent.
 #include "lazy_json.h"
+#include "event_list_cache.h"
 
 #if defined(VITA) || defined(__vita__)
 #include <psp2/io/fcntl.h>
+#include <psp2/kernel/processmgr.h>
 #endif
 #include <cstdio>
 #include <cstring>
@@ -33,6 +35,14 @@ bool g_enabled = true;
 Stats g_stats;
 constexpr size_t kMinText = 256 * 1024;
 constexpr size_t kMinList = 1024;
+EventListCache troops, common;
+EventListCache *database(const std::string &path) {
+    const size_t slash = path.find_last_of("/\\");
+    const char *file = path.c_str() + (slash == std::string::npos ? 0 : slash + 1);
+    if (!std::strcmp(file, "Troops.json")) return &troops;
+    if (!std::strcmp(file, "CommonEvents.json")) return &common;
+    return nullptr;
+}
 
 inline size_t skipWs(const char *s, size_t i, size_t n) {
     while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
@@ -69,34 +79,60 @@ JSValue jsRead(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     // common event at boot), so the last file stays open and each list is
     // one positioned read.
     std::string buf;
-    bool ok = len > 0;
+    if (!(off >= 0 && off <= 0x7fffffff && len > 0 && len <= 0x7fffffff - off)) {
+        JS_FreeCString(ctx, path);
+        return JS_ThrowTypeError(ctx, "lazy list: invalid range");
+    }
+    bool ok = troops.read(path, (size_t)off, (size_t)len, buf) ||
+              common.read(path, (size_t)off, (size_t)len, buf);
+    if (!ok) {
 #if defined(VITA) || defined(__vita__)
-    static SceUID fd = -1;
-    static std::string openPath;
-    if (ok && (fd < 0 || openPath != path)) {
-        if (fd >= 0) sceIoClose(fd);
-        fd = sceIoOpen(path, SCE_O_RDONLY, 0);
-        openPath = fd >= 0 ? path : "";
-    }
-    ok = ok && fd >= 0;
-    if (ok) {
+        static SceUID fd = -1;
+        static std::string openPath;
         buf.resize((size_t)len);
-        ok = sceIoPread(fd, &buf[0], (SceSize)buf.size(), (SceOff)off) == (int)buf.size();
-    }
+        // A transient failed or short read must not poison this handle or install
+        // an incomplete event. Retry once with a new descriptor, from the start.
+        for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+            if (fd < 0 || openPath != path) {
+                if (fd >= 0) sceIoClose(fd);
+                fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+                openPath = fd >= 0 ? path : "";
+            }
+            int rc = fd;
+            size_t done = 0;
+            while (fd >= 0 && done < buf.size()) {
+                rc = sceIoPread(fd, &buf[done], (SceSize)(buf.size()-done), (SceOff)off+done);
+                if (rc <= 0) break;
+                done += (size_t)rc;
+            }
+            ok = done == buf.size();
+            if (!ok) {
+                if (fd >= 0) sceIoClose(fd);
+                fd = -1;
+                if (g_log) {
+                    char line[320];
+                    std::snprintf(line, sizeof(line), "[lazy-json] read attempt=%d rc=%08x bytes=%u/%u %s @%.0f\n",
+                                  attempt+1, (unsigned)rc, (unsigned)done, (unsigned)buf.size(), path, off);
+                    g_log(line);
+                }
+            }
+        }
 #else
-    static FILE *f = nullptr;
-    static std::string openPath;
-    if (ok && (!f || openPath != path)) {
-        if (f) std::fclose(f);
-        f = std::fopen(path, "rb");
-        openPath = f ? path : "";
-    }
-    ok = ok && f && std::fseek(f, (long)off, SEEK_SET) == 0;
-    if (ok) {
-        buf.resize((size_t)len);
-        ok = std::fread(&buf[0], 1, buf.size(), f) == buf.size();
-    }
+        ok = true;
+        static FILE *f = nullptr;
+        static std::string openPath;
+        if (ok && (!f || openPath != path)) {
+            if (f) std::fclose(f);
+            f = std::fopen(path, "rb");
+            openPath = f ? path : "";
+        }
+        ok = ok && f && std::fseek(f, (long)off, SEEK_SET) == 0;
+        if (ok) {
+            buf.resize((size_t)len);
+            ok = std::fread(&buf[0], 1, buf.size(), f) == buf.size();
+        }
 #endif
+    }
     if (!ok) {
         JSValue e = JS_ThrowTypeError(ctx, "lazy list: read failed %s @%.0f", path, off);
         JS_FreeCString(ctx, path);
@@ -164,6 +200,8 @@ const char kJs[] = R"JS(
 
 void install(JSContext *ctx, LogFn log) {
     g_log = log;
+    troops.clear();
+    common.clear();
     if (!g_enabled) {
         if (log) log("[lazy-json] off (runtime_eager_json.flag)\n");
         return;
@@ -184,7 +222,10 @@ void install(JSContext *ctx, LogFn log) {
 
 void registerXhrText(JSContext *ctx, const std::string &path, const uint8_t *data,
                      size_t n, JSValueConst fullText) {
-    if (!g_enabled || n < kMinText || !data) return;
+    if (!g_enabled || !data) return;
+    auto *cache = database(path);
+    if (cache) cache->clear();
+    if (n < kMinText) return;
     const char *s = (const char *)data;
     std::vector<double> offs;
     std::string cut;
@@ -214,6 +255,26 @@ void registerXhrText(JSContext *ctx, const std::string &path, const uint8_t *dat
     }
     if (offs.empty()) return;
     cut.append(s + last, n - last);
+    // Battle event pages and shared scripts are first used during combat,
+    // sometimes while the storage device is busy streaming audio and images.
+    // Keep only the two databases. Maps and oversize files use positioned I/O.
+    if (cache) {
+        uint64_t elapsed = 0;
+#if defined(VITA) || defined(__vita__)
+        const uint64_t start = sceKernelGetProcessTimeWide();
+#endif
+        cache->populate(path, data, n, offs, cache == &troops ? 1536u << 10 : 1024u << 10);
+#if defined(VITA) || defined(__vita__)
+        elapsed = sceKernelGetProcessTimeWide() - start;
+#endif
+        if (g_log) {
+            char line[320];
+            std::snprintf(line, sizeof(line), "[lazy-json] stored %u/%u lists %uKB in %.1fms %s\n",
+                          (unsigned)cache->count(), (unsigned)(offs.size()/2),
+                          (unsigned)(cache->size() >> 10), elapsed/1000.0, path.c_str());
+            g_log(line);
+        }
+    }
 
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue reg = JS_GetPropertyStr(ctx, global, "__hrpgLazyJsonRegister");
