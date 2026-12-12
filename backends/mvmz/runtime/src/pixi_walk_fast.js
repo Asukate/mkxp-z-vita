@@ -612,6 +612,42 @@
             norm(SC.tilesetBitmap) === 'function(tileId){vartileset=$gameMap.tileset();varsetNumber=5+Math.floor(tileId/256);returnImageManager.loadTileset(tileset.tilesetNames[setNumber]);}';
         var setTile = SC.setTileBitmap, getTile = SC.tilesetBitmap;
         var imageChanged = hasVeDiag && VictorEngine.DiagonalMovement.isImageChanged;
+        // VE can ask for the same tile sheet for every tile every frame.
+        // Cache the key, never the bitmap. Each hit still goes through the
+        // current image cache to renew its age and respect eviction.
+        var manager = veTile && typeof ImageManager !== 'undefined' && ImageManager;
+        var loadTile = manager && manager.loadTileset;
+        var loadBm = manager && manager.loadBitmap;
+        var loadNormal = manager && manager.loadNormalBitmap;
+        var makeKey = manager && manager._generateCacheKey;
+        var cacheGet = manager && manager._imageCache && manager._imageCache.get;
+        var stockLookup = manager &&
+            norm(loadTile) === "function(filename,hue){returnthis.loadBitmap('img/tilesets/',filename,hue,false);}" &&
+            norm(loadBm) === "function(folder,filename,hue,smooth){if(filename){varpath=folder+encodeURIComponent(filename)+'.png';varbitmap=this.loadNormalBitmap(path,hue||0);bitmap.smooth=smooth;returnbitmap;}else{returnthis.loadEmptyBitmap();}}" &&
+            norm(loadNormal) === "function(path,hue){varkey=this._generateCacheKey(path,hue);varbitmap=this._imageCache.get(key);if(!bitmap){bitmap=Bitmap.load(path);bitmap.addLoadListener(function(){bitmap.rotateHue(hue);});this._imageCache.add(key,bitmap);}elseif(!bitmap.isReady()){bitmap.decode();}returnbitmap;}" &&
+            norm(makeKey) === "function(path,hue){returnpath+':'+hue;}" &&
+            norm(cacheGet) === "function(key){if(this._items[key]){varitem=this._items[key];item.touch=Date.now();returnitem.bitmap;}returnnull;}";
+        var tileName = null, tileKey;
+        function currentTile(s, gm, bm) {
+            if (stockLookup && ImageManager === manager && manager.loadTileset === loadTile &&
+                manager.loadBitmap === loadBm && manager.loadNormalBitmap === loadNormal &&
+                manager._generateCacheKey === makeKey && manager._imageCache && manager._imageCache.get === cacheGet) {
+                var name = gm.tileset().tilesetNames[5 + Math.floor(s._tileId / 256)];
+                if (name && typeof name === 'string') {
+                    if (name !== tileName) {
+                        tileKey = makeKey.call(manager, 'img/tilesets/' + encodeURIComponent(name) + '.png', 0);
+                        tileName = name;
+                    }
+                    var hit = manager._imageCache.get(tileKey);
+                    if (hit === bm && hit.isReady()) {
+                        hit.smooth = false;
+                        return true;
+                    }
+                    return false; // stock update handles eviction, loading and replacements
+                }
+            }
+            return s.tilesetBitmap(s._tileId) === bm;
+        }
         want.updateFrame = 'function(){if(this._tileId>0){this.updateTileFrame();}else{this.updateCharacterFrame();}}';
         want.updateOther = 'function(){this.opacity=this._character.opacity();this.blendMode=this._character.blendMode();this._bushDepth=this._character.bushDepth();}';
         want.updatePosition = 'function(){this.x=this._character.screenX();this.y=this._character.screenY();this.z=this._character.screenZ();}';
@@ -920,7 +956,7 @@
                 if (!(veTile && fastSc && fastGe && this._tileId > 0 && !this._hrpgPendingCharBmp &&
                       this.setTileBitmap === setTile && this.tilesetBitmap === getTile &&
                       VictorEngine.DiagonalMovement.isImageChanged === imageChanged && !imageChanged.call(this) &&
-                      bm && bm._loadingState === 'loaded' && this.tilesetBitmap(this._tileId) === bm))
+                      bm && bm._loadingState === 'loaded' && currentTile(this, gm, bm)))
                     return fullUpdate(this);
             }
             var zStock = fastGe ? geZStock : (screenZStock && ch.screenZ === c_sz);
