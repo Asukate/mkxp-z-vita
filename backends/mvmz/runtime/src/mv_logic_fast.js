@@ -1118,6 +1118,52 @@ function __hrpgApplyLogicFast() {
             };
         }
     }
+    // YEP attaches an always-open selection window per enemy directly to
+    // Scene_Battle. A fully faded selector draws nothing, even though its
+    // openness is 255. Only skip traversal for the stock six-part layout.
+    // Resume layout on the first active tick, before any fade-in or drawing.
+    if (typeof Window_EnemyVisualSelect === 'function' &&
+        typeof Scene_Battle === 'function' && typeof Window === 'function' &&
+        typeof PIXI !== 'undefined' && PIXI.Container && window.Yanfly && Yanfly.BEC) {
+        var ep = Window_EnemyVisualSelect.prototype;
+        var renderSelection = ep.renderCanvas, transformSelection = ep.updateTransform;
+        if (typeof renderSelection === 'function' && renderSelection === PIXI.Container.prototype.renderCanvas &&
+            transformSelection === Window.prototype.updateTransform && isStockWinUT &&
+            srcLet(ep.update) === 'function(){Window_Base.prototype.update.call(this);if(!this._battler)return;this.updateWindowAspects();}') {
+            function transparentSelector(w) {
+                return w.parent instanceof Scene_Battle && !w._mask && w.children.length === 6 &&
+                    w._windowSpriteContainer && w._windowSpriteContainer.alpha === 0 &&
+                    w._windowContentsSprite && w._windowContentsSprite.alpha === 0 &&
+                    w._cursorRect && !w._cursorRect.width && !w._cursorRect.height &&
+                    !w.pause && !w.downArrowVisible && !w.upArrowVisible;
+            }
+            var aspects = ep.updateWindowAspects;
+            if (srcLet(aspects) === 'function(){this.updateBattlerName();this.updateWindowSize();this.updateWindowPosition();this.updateOpacity();this.updateRefresh();this.updateCursor();}' &&
+                srcLet(ep.isShowWindow) === 'function(){varscene=SceneManager._scene;if(!scene._enemyWindow)returnfalse;varenemyWindow=scene._enemyWindow;if(!enemyWindow.active)returnfalse;if(!this._battler.isAppeared())returnfalse;if(this._battler.isDead()){returnenemyWindow._selectDead;}returnenemyWindow._enemies.contains(this._battler);}' &&
+                srcLet(ep.updateOpacity) === 'function(){if(this.isShowWindow()){this.contentsOpacity+=32;}else{this.contentsOpacity-=32;}}') {
+                var showTarget = ep.isShowWindow, fadeTarget = ep.updateOpacity;
+                ep.updateWindowAspects = function() {
+                    var scene = SceneManager._scene;
+                    if (scene && scene === this.parent && scene._enemyWindow && !scene._enemyWindow.active &&
+                        this.isShowWindow === showTarget && this.updateOpacity === fadeTarget &&
+                        transparentSelector(this)) return;
+                    return aspects.call(this);
+                };
+                console.log('[logic-fast] deferred YEP target layout on');
+            }
+            ep.updateTransform = function() {
+                if (!transparentSelector(this)) return transformSelection.call(this);
+                this._boundsID++;
+                this.transform.updateTransform(this.parent.transform);
+                this.worldAlpha = this.alpha * this.parent.worldAlpha;
+            };
+            ep.renderCanvas = function(renderer) {
+                if (!transparentSelector(this)) return renderSelection.call(this, renderer);
+            };
+            ep.renderCanvas.__hrpgBatchSafe = true;
+            console.log('[logic-fast] transparent YEP target windows on');
+        }
+    }
     if (typeof Tilemap !== 'undefined') {
         var stockTmUpdate = "function(){this.animationCount++;this.animationFrame=Math.floor(this.animationCount/30);this.children.forEach(function(child){if(child.update){child.update();}});for(vari=0;i<this.bitmaps.length;i++){if(this.bitmaps[i]){this.bitmaps[i].touch();}}}";
         var stockTmUpdateMZ = "function(){this.animationCount++;this.animationFrame=Math.floor(this.animationCount/30);for(varchildofthis.children){if(child.update){child.update();}}}";
