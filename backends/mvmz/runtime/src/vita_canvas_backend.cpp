@@ -2,6 +2,7 @@
 #include <zlib.h>
 #include "vita_shader_binary.h"
 #include "canvas2d.h"
+#include "radial_light_bounds.h"
 #include "canvas_backing.h"
 #include "dom_shim.h"
 #include "host_iface.h"
@@ -4286,6 +4287,14 @@ public:
         if ((int64_t)c->width * c->height < kMinGpuTargetPixels) return false;
         if (g_gpuSkipMask & 1u) return true;
         GpuCanvas *g = ensureTarget(c);
+        // The plugin already calculated every light, including flicker
+        // and its random draws. Avoid submitting a redundant white mask.
+        if (g && !g->texW && !g->texH &&
+            canvas2d::radialMaskSaturates(c->width, c->height, items, n)) {
+            if (g->gpuValid && g->isSolid && g->solidRgba == 0xffffffffu) return true;
+            bgR = bgG = bgB = 1.f;
+            n = 0;
+        }
         g_inClear = true;
         const bool begun = g && beginTarget(c, *g, /*discardContents=*/true);
         g_inClear = false;
