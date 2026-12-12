@@ -798,6 +798,9 @@ struct stb_vorbis
 
   // input config
 #ifndef STB_VORBIS_NO_STDIO
+#ifdef STB_VORBIS_FILE_READER
+   STB_VORBIS_FILE_READER *reader;
+#endif
    FILE *f;
    uint32 f_start;
    int close_on_free;
@@ -1343,7 +1346,11 @@ static uint8 get8(vorb *z)
 
    #ifndef STB_VORBIS_NO_STDIO
    {
+#ifdef STB_VORBIS_FILE_READER
+   int c = z->reader ? z->reader->byte() : fgetc(z->f);
+#else
    int c = fgetc(z->f);
+#endif
    if (c == EOF) { z->eof = TRUE; return 0; }
    return c;
    }
@@ -1370,6 +1377,13 @@ static int getn(vorb *z, uint8 *data, int n)
    }
 
    #ifndef STB_VORBIS_NO_STDIO
+#ifdef STB_VORBIS_FILE_READER
+   if (z->reader) {
+      if (z->reader->read(data, n)) return 1;
+      z->eof = 1;
+      return 0;
+   }
+#endif
    if (fread(data, n, 1, z->f) == 1)
       return 1;
    else {
@@ -1388,6 +1402,12 @@ static void skip(vorb *z, int n)
    }
    #ifndef STB_VORBIS_NO_STDIO
    {
+#ifdef STB_VORBIS_FILE_READER
+      if (z->reader) {
+         if (!z->reader->seek((int64_t)z->reader->tell() + n)) z->eof = 1;
+         return;
+      }
+#endif
       long x = ftell(z->f);
       fseek(z->f, x+n, SEEK_SET);
    }
@@ -1411,6 +1431,13 @@ static int set_file_offset(stb_vorbis *f, unsigned int loc)
       }
    }
    #ifndef STB_VORBIS_NO_STDIO
+#ifdef STB_VORBIS_FILE_READER
+   if (f->reader) {
+      if (f->reader->seek(loc)) return 1;
+      f->eof = 1;
+      return 0;
+   }
+#endif
    if (loc + f->f_start < loc || loc >= 0x80000000) {
       loc = 0x7fffffff;
       f->eof = 1;
@@ -4264,6 +4291,9 @@ static void vorbis_deinit(stb_vorbis *p)
       setup_free(p, p->bit_reverse[i]);
    }
    #ifndef STB_VORBIS_NO_STDIO
+#ifdef STB_VORBIS_FILE_READER
+   delete p->reader;
+#endif
    if (p->close_on_free) fclose(p->f);
    #endif
 }
@@ -4549,6 +4579,9 @@ unsigned int stb_vorbis_get_file_offset(stb_vorbis *f)
    #endif
    if (USE_MEMORY(f)) return (unsigned int) (f->stream - f->stream_start);
    #ifndef STB_VORBIS_NO_STDIO
+#ifdef STB_VORBIS_FILE_READER
+   if (f->reader) return f->reader->tell();
+#endif
    return (unsigned int) (ftell(f->f) - f->f_start);
    #endif
 }

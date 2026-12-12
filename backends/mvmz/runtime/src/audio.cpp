@@ -1575,6 +1575,13 @@ int createStream(const std::string &path, StreamInfo *outInfo) {
             memBytes.clear();
         }
 
+        // The small-stream probe already obtained the file size. Avoid
+        // copying a whole encrypted BGM to SD before the first sample.
+        if (sourceBytes > kStreamMemoryMaxBytes) {
+            if (auto *direct = host::openVorbisStream(path, sourceBytes))
+                return admitStream(direct, path, "(direct)", {}, sourceBytes, outInfo);
+        }
+
         std::string prepared;
         sourceBytes = 0;
         if (!host::prepareVorbisStreamFile(path, &prepared, &sourceBytes)) {
@@ -1594,7 +1601,7 @@ int createStream(const std::string &path, StreamInfo *outInfo) {
         setvbuf(f, nullptr, _IOFBF, 65536);
         stb_vorbis *decoder = stb_vorbis_open_file(f, 1, &error, nullptr);
         if (!decoder) {
-            fclose(f);
+            // stb_vorbis_open_file owns f even on failure (close_on_free=1).
             // Fallback: try MP3 in case an encrypted/renamed track is MP3.
             drmp3 *mp3 = new (std::nothrow) drmp3{};
             if (mp3 && drmp3_init_file(mp3, prepared.c_str(), nullptr)) {

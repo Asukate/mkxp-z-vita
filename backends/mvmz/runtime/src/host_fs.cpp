@@ -58,7 +58,10 @@ void *stbiRealloc(void *p, size_t n) {
 #endif
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
+#include "vorbis_reader.h"
+#define STB_VORBIS_FILE_READER VorbisReader
 #include "stb_vorbis.c"
+#undef STB_VORBIS_FILE_READER
 
 #include <png.h>
 #include <csetjmp>
@@ -303,6 +306,51 @@ bool readVorbisStreamMemory(const std::string &path, size_t maxBytes,
     for (size_t i = 0; i < xorLen; ++i) raw[i] ^= streamKey[i];
     *outBytes = std::move(raw);
     return true;
+}
+
+stb_vorbis *openVorbisStream(const std::string &path, size_t sourceBytes) {
+    if (sourceBytes <= 16 || sourceBytes > 0x7fffffffu) return nullptr;
+    const std::string full = resolveUrl(path);
+    const bool mz = hasSuffix(full, ".ogg_");
+    const bool mv = hasSuffix(full, ".rpgmvo");
+    if (!mz && !mv && !hasSuffix(full, ".ogg")) return nullptr;
+
+    uint8_t streamKey[16];
+    memcpy(streamKey, kEncryptionKey, sizeof(streamKey));
+    if ((mz || mv) && !loadEncryptionKey(streamKey) && mz) return nullptr;
+
+    FILE *file = fopen(full.c_str(), "rb");
+    if (!file) return nullptr;
+    setvbuf(file, nullptr, _IOFBF, 4096);
+    if (mz || mv) {
+        uint8_t header[16];
+        if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
+            !hasValidHeader(header, sizeof(header))) {
+            fclose(file);
+            return nullptr;
+        }
+        sourceBytes -= sizeof(header);
+    }
+    // The same setup as stb_vorbis_open_file_section, but with a logical
+    // payload offset and a buffered reader shared by all seek operations.
+    vorb state;
+    vorbis_init(&state, nullptr);
+    state.stream_len = (uint32_t)sourceBytes;
+    state.reader = new (std::nothrow) VorbisReader(file, state.stream_len,
+                                                   (mz || mv) ? streamKey : nullptr);
+    if (!state.reader) {
+        fclose(file);
+        return nullptr;
+    }
+    if (start_decoder(&state)) {
+        if (stb_vorbis *decoder = vorbis_alloc(&state)) {
+            *decoder = state;
+            vorbis_pump_first_frame(decoder);
+            return decoder;
+        }
+    }
+    vorbis_deinit(&state);
+    return nullptr;
 }
 
 bool prepareVorbisStreamFile(const std::string &path, std::string *outPath,

@@ -8,6 +8,8 @@
 // Interface between JS globals and host (or Vita) implementations.
 // Implemented by both the host runtime (SDL2) and the Vita runtime.
 
+struct stb_vorbis;
+
 namespace host {
 
 // Filesystem: returns nullptr on failure. Caller frees with freeFile.
@@ -42,6 +44,9 @@ std::string resolvePath(const std::string &path);
 // Push a runtime-discovered 32-hex-char RPG Maker encryption key (for games
 // whose System.json is itself encrypted, e.g. OMORI's System.KEL).
 void setEncryptionKeyHex(const char *hex32);
+
+// Seekable source using bounded reads of the game file. The decoder owns its reader.
+stb_vorbis *openVorbisStream(const std::string &path, size_t sourceBytes);
 
 // Prepare a file-backed Vorbis source without materializing the entire asset in
 // RAM. Plain .ogg returns its resolved path. Encrypted RPG Maker .rpgmvo/.ogg_ is
