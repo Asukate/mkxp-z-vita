@@ -489,26 +489,71 @@
     // Scratch CPU-only Bitmap for PrettySleekGauges: avoids 22 ms full-window
     // GPU readbacks when drawTrap() uses Canvas path fill/stroke on large
     // GPU-backed window contents canvases.
-    var psgScratch = null;
-    window.__hrpgDrawSleekGauge = function(dest, x, y, w, h, fillW, backColor, c1, c2, outColor) {
+    var psgScratch = null, psgSlots = [], psgUse = 0;
+    var checkedTrap = null, stockTrap = false;
+    function isStockTrap(fn) {
+        if (checkedTrap !== fn) {
+            checkedTrap = fn;
+            var body = Function.prototype.toString.call(fn).replace(/\s+/g, '');
+            var hash = 5381;
+            for (var i = 0; i < body.length; ++i) hash = ((hash * 33) ^ body.charCodeAt(i)) | 0;
+            stockTrap = body.length === 1809 && (hash >>> 0) === 3506442394;
+        }
+        return stockTrap;
+    }
+    window.__hrpgDrawSleekGauge = function(dest, x, y, w, h, fillW, backColor, c1, c2, outColor, left, right) {
         if (!dest || typeof Bitmap !== 'function') return false;
         if (!(w > 0) || !(h > 0)) return true;
         var pad = 4;
         var ix = Math.floor(x), iy = Math.floor(y);
         var sw = Math.ceil(w) + pad * 2, sh = Math.ceil(h) + pad * 2;
         if (sw * sh >= 32768) return false;
-        if (!psgScratch || psgScratch.width < sw || psgScratch.height < sh) {
-            var nw = psgScratch ? Math.max(psgScratch.width, sw) : Math.max(256, sw);
-            var nh = psgScratch ? Math.max(psgScratch.height, sh) : Math.max(24, sh);
-            if (nw * nh >= 32768) { nw = sw; nh = sh; }
-            psgScratch = new Bitmap(nw, nh);
-        }
-        psgScratch.clearRect(0, 0, sw, sh);
         var ox = pad + (x - ix), oy = pad + (y - iy);
-        psgScratch.drawTrap(ox, oy, w, h, backColor, true);
-        psgScratch.drawTrap(ox, oy, fillW, h, c1, c2, 'atop');
-        psgScratch.drawTrap(ox, oy, w, h, outColor);
-        dest.blt(psgScratch, 0, 0, sw, sh, ix - pad, iy - pad);
+        // Gauges often redraw the same integer fill several times between
+        // damage ticks. Shapes may change per actor, resource or enemy.
+        // Bound the four CPU canvases to 96 KiB of pixels in total.
+        var slot = null, scratch;
+        if (sw <= 256 && sh <= 24 && typeof fillW === 'number' &&
+            typeof left === 'string' && typeof right === 'string' &&
+            typeof backColor === 'string' && typeof c1 === 'string' &&
+            typeof c2 === 'string' && typeof outColor === 'string' &&
+            isStockTrap(Bitmap.prototype.drawTrap)) {
+            for (var i = 0; i < psgSlots.length; ++i) {
+                var v = psgSlots[i];
+                if (v.w === w && v.h === h && v.fill === fillW && v.x === ox && v.y === oy &&
+                    v.left === left && v.right === right && v.back === backColor &&
+                    v.c1 === c1 && v.c2 === c2 && v.out === outColor) {
+                    v.used = ++psgUse;
+                    dest.blt(v.bitmap, 0, 0, sw, sh, ix - pad, iy - pad);
+                    return true;
+                }
+                if (!slot || v.used < slot.used) slot = v;
+            }
+            if (psgSlots.length < 4) {
+                slot = { bitmap: new Bitmap(256, 24) };
+                psgSlots.push(slot);
+            }
+            slot.w = 0;
+            scratch = slot.bitmap;
+        } else {
+            if (!psgScratch || psgScratch.width < sw || psgScratch.height < sh) {
+                var nw = psgScratch ? Math.max(psgScratch.width, sw) : Math.max(256, sw);
+                var nh = psgScratch ? Math.max(psgScratch.height, sh) : Math.max(24, sh);
+                if (nw * nh >= 32768) { nw = sw; nh = sh; }
+                psgScratch = new Bitmap(nw, nh);
+            }
+            scratch = psgScratch;
+        }
+        scratch.clearRect(0, 0, sw, sh);
+        scratch.drawTrap(ox, oy, w, h, backColor, true);
+        scratch.drawTrap(ox, oy, fillW, h, c1, c2, 'atop');
+        scratch.drawTrap(ox, oy, w, h, outColor);
+        if (slot) {
+            slot.w = w; slot.h = h; slot.fill = fillW; slot.x = ox; slot.y = oy;
+            slot.left = left; slot.right = right; slot.back = backColor;
+            slot.c1 = c1; slot.c2 = c2; slot.out = outColor; slot.used = ++psgUse;
+        }
+        dest.blt(scratch, 0, 0, sw, sh, ix - pad, iy - pad);
         return true;
     };
 
@@ -927,7 +972,7 @@
             swaps: [
                 [
                     'this.contents.drawTrap(x, gy, width - 2, height, this.gaugeBackColor(), true);',
-                    'if (!__hrpgDrawSleekGauge(this.contents, x, gy, width - 2, height, fill_w, this.gaugeBackColor(), c1, c2, gaugeOutColor)) { this.contents.drawTrap(x, gy, width - 2, height, this.gaugeBackColor(), true);'
+                    'if (!__hrpgDrawSleekGauge(this.contents, x, gy, width - 2, height, fill_w, this.gaugeBackColor(), c1, c2, gaugeOutColor, typeof barTypeLeft === "string" ? barTypeLeft : null, typeof barTypeRight === "string" ? barTypeRight : null)) { this.contents.drawTrap(x, gy, width - 2, height, this.gaugeBackColor(), true);'
                 ],
                 [
                     'this.contents.drawTrap(x, gy, width - 2, height, gaugeOutColor);',
@@ -935,7 +980,7 @@
                 ],
                 [
                     'this._window.contents.drawTrap(this._x, gy, this._width - 2, this._height, this._window.gaugeBackColor(), true);',
-                    'if (!__hrpgDrawSleekGauge(this._window.contents, this._x, gy, this._width - 2, this._height, fill_w, this._window.gaugeBackColor(), this._color[0], this._color[1], gaugeOutColor)) { this._window.contents.drawTrap(this._x, gy, this._width - 2, this._height, this._window.gaugeBackColor(), true);'
+                    'if (!__hrpgDrawSleekGauge(this._window.contents, this._x, gy, this._width - 2, this._height, fill_w, this._window.gaugeBackColor(), this._color[0], this._color[1], gaugeOutColor, typeof barTypeLeft === "string" ? barTypeLeft : null, typeof barTypeRight === "string" ? barTypeRight : null)) { this._window.contents.drawTrap(this._x, gy, this._width - 2, this._height, this._window.gaugeBackColor(), true);'
                 ],
                 [
                     'this._window.contents.drawTrap(this._x, gy, this._width - 2, this._height, gaugeOutColor);',
