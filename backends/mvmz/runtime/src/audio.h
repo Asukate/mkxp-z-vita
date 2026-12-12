@@ -17,6 +17,7 @@
 #include <vector>
 #include <string>
 
+namespace host { struct VorbisOpen; }
 namespace vita_audio {
 
 // Opens the output port and starts the mixer thread. Safe to call twice.
@@ -52,6 +53,8 @@ struct StreamInfo {
     uint64_t loopStartFrame = 0;
     uint64_t loopLengthFrames = 0;
 };
+void prepareStream(host::VorbisOpen &job);
+int finishStream(host::VorbisOpen &job, const std::string &path, StreamInfo *outInfo);
 int createStream(const std::string &path, StreamInfo *outInfo = nullptr);
 // Same as createStream, but plays already-decrypted Ogg bytes from memory.
 int createMemoryStream(std::vector<uint8_t> &&bytes, const std::string &label,

@@ -1243,6 +1243,7 @@ static bool installVitaStockWebAudioStreamPatch() {
 
         var self = this;
         audio.addEventListener('error', function() {
+            if (self._vitaNativeAudio !== audio) return;
             self._hasError = true;
             console.log('[audio-stream] stock load ERROR url=' + url);
             if (self._loader) self._loader();
@@ -1266,26 +1267,28 @@ static bool installVitaStockWebAudioStreamPatch() {
             if (ek) window.__hrpgSetEncryptionKey(ek);
         }
 
-        // Native Audio.load() opens metadata synchronously but never
-        // materializes the compressed track or decoded PCM in JS/newlib.
+        // Stock WebAudio.play queues a load listener while the buffer is
+        // absent. Keep stop/clear and replacement of a pending song effective.
+        audio.addEventListener('loadeddata', function() {
+            if (self._vitaNativeAudio !== audio) return;
+            self._buffer = {
+                duration: audio.duration || 0,
+                __vitaNativeStream: true
+            };
+            self._totalTime = audio.duration || 0;
+            self._sampleRate = 44100;
+            self._loopStart = audio.__nativeLoopStart || 0;
+            self._loopLength = audio.__nativeLoopLength || self._totalTime;
+
+            console.log('[audio-stream] stock loaded url=' + url +
+                ' src=' + audio.src +
+                ' duration=' + self._totalTime.toFixed(2) +
+                ' loop=' + self._loopStart.toFixed(3) + '+' +
+                self._loopLength.toFixed(3));
+            self._onLoad();
+        });
+        if (/(^|\/)audio\/bgm\//i.test(url) && audio.__loadBgm && audio.__loadBgm()) return;
         audio.load();
-        if (this._hasError) return;
-
-        this._buffer = {
-            duration: audio.duration || 0,
-            __vitaNativeStream: true
-        };
-        this._totalTime = audio.duration || 0;
-        this._sampleRate = 44100;
-        this._loopStart = audio.__nativeLoopStart || 0;
-        this._loopLength = audio.__nativeLoopLength || this._totalTime;
-
-        console.log('[audio-stream] stock loaded url=' + url +
-            ' src=' + audio.src +
-            ' duration=' + this._totalTime.toFixed(2) +
-            ' loop=' + this._loopStart.toFixed(3) + '+' +
-            this._loopLength.toFixed(3));
-        this._onLoad();
     };
 
     p._startPlaying = function(loop, offset) {

@@ -5024,20 +5024,11 @@ static double audioElementVolume(JSContext *ctx, JSValueConst elem) {
     return volume >= 0.0 ? (volume > 1.0 ? 1.0 : volume) : 0.0;
 }
 
-static JSValue js_audio_element_load(JSContext *ctx, JSValueConst this_val,
-                                     int, JSValueConst *) {
 #ifdef VITA
-    JSValue srcV = JS_GetPropertyStr(ctx, this_val, "src");
-    const std::string src = toStr(ctx, srcV);
-    JS_FreeValue(ctx, srcV);
+static JSValue js_audio_bgm_load(JSContext *, JSValueConst, int, JSValueConst *);
 
-    const int oldId = audioElementStreamId(ctx, this_val);
-    if (oldId > 0) vita_audio::closeStream(oldId);
-    releaseActiveAudioElement(ctx, this_val);
-    JS_SetOpaque(this_val, nullptr);
-
-    vita_audio::StreamInfo info;
-    const int id = vita_audio::createStream(src, &info);
+static JSValue publishAudioStream(JSContext *ctx, JSValueConst this_val, const std::string &src,
+                                  int id, const vita_audio::StreamInfo &info) {
     JS_SetOpaque(this_val, (void *)(intptr_t)id);
     JS_SetPropertyStr(ctx, (JSValue)this_val, "__streamId",
                       JS_NewInt32(ctx, id));
@@ -5074,6 +5065,26 @@ static JSValue js_audio_element_load(JSContext *ctx, JSValueConst this_val,
     vlogf("[audio-stream] element loaded id=%d src=%s duration=%.2fs\n",
           id, src.c_str(), info.duration);
     callAudioElementHandler(ctx, this_val, "loadeddata");
+    return JS_UNDEFINED;
+}
+#endif
+
+static JSValue js_audio_element_load(JSContext *ctx, JSValueConst this_val,
+                                     int, JSValueConst *) {
+#ifdef VITA
+    JS_SetPropertyStr(ctx, (JSValue)this_val, "__bgmTicket", JS_UNDEFINED);
+    JSValue srcV = JS_GetPropertyStr(ctx, this_val, "src");
+    const std::string src = toStr(ctx, srcV);
+    JS_FreeValue(ctx, srcV);
+
+    const int oldId = audioElementStreamId(ctx, this_val);
+    if (oldId > 0) vita_audio::closeStream(oldId);
+    releaseActiveAudioElement(ctx, this_val);
+    JS_SetOpaque(this_val, nullptr);
+
+    vita_audio::StreamInfo info;
+    const int id = vita_audio::createStream(src, &info);
+    return publishAudioStream(ctx, this_val, src, id, info);
 #else
     (void)ctx; (void)this_val;
 #endif
@@ -5148,6 +5159,10 @@ static JSValue js_audio_element_new(JSContext *ctx, JSValueConst,
         JS_NewCFunction(ctx, js_audio_element_remove_listener, "removeEventListener", 2));
     JS_SetPropertyStr(ctx, obj, "load",
         JS_NewCFunction(ctx, js_audio_element_load, "load", 0));
+#ifdef VITA
+    JS_SetPropertyStr(ctx, obj, "__loadBgm",
+        JS_NewCFunction(ctx, js_audio_bgm_load, "__loadBgm", 0));
+#endif
     JS_SetPropertyStr(ctx, obj, "play",
         JS_NewCFunction(ctx, js_audio_element_play, "play", 0));
     JS_SetPropertyStr(ctx, obj, "pause",
@@ -5155,6 +5170,7 @@ static JSValue js_audio_element_new(JSContext *ctx, JSValueConst,
     JS_SetPropertyStr(ctx, obj, "dispose", JS_NewCFunction(ctx,
         [](JSContext *c, JSValueConst audio, int, JSValueConst *) {
 #ifdef VITA
+            JS_SetPropertyStr(c, (JSValue)audio, "__bgmTicket", JS_UNDEFINED);
             vita_audio::closeStream(audioElementStreamId(c, audio));
 #endif
             JS_SetOpaque(audio, nullptr);
@@ -5304,6 +5320,10 @@ static JSValue js_create_buffer_source(JSContext *ctx, JSValueConst, int argc, J
 // thread so SE loads (footsteps, doors, horror chords, battle SFX) never stall
 // gameplay frames. Already-cached OGGs resolve synchronously in <0.1 ms.
 struct BgAudioJob {
+    int ticket = 0;
+    JSValue element = JS_UNDEFINED;
+    std::string src;
+    host::VorbisOpen vorbis;
     std::vector<uint8_t> encoded;
     JSValue onSuccess = JS_UNDEFINED;
     JSValue onError = JS_UNDEFINED;
@@ -5318,6 +5338,7 @@ static SceUID g_bgAudSema = -1;
 static std::deque<BgAudioJob *> g_bgAudPending;
 static std::deque<BgAudioJob *> g_bgAudDone;
 static bool g_bgAudStarted = false;
+static int g_pendingBgm = 0; // JS thread only
 
 static void *bgAudioWorkerEntry(void *) {
     sceKernelChangeThreadPriority(0, 175);
@@ -5333,10 +5354,12 @@ static void *bgAudioWorkerEntry(void *) {
         sceKernelUnlockMutex(g_bgAudMu, 1);
         if (!job) continue;
         const uint64_t t0 = timerNowUs();
-        int id = vita_audio::createBuffer(job->encoded.data(), job->encoded.size());
-        double dur = (id > 0) ? vita_audio::bufferDuration(id) : 0.0;
-        job->bufferId = id;
-        job->duration = dur;
+        if (job->ticket) {
+            vita_audio::prepareStream(job->vorbis);
+        } else {
+            job->bufferId = vita_audio::createBuffer(job->encoded.data(), job->encoded.size());
+            if (job->bufferId > 0) job->duration = vita_audio::bufferDuration(job->bufferId);
+        }
         job->decodeUs = timerNowUs() - t0;
         std::vector<uint8_t>().swap(job->encoded);
         sceKernelLockMutex(g_bgAudMu, 1, nullptr);
@@ -5366,6 +5389,61 @@ static void ensureBgAudioWorker() {
     }
 }
 
+// Called only for a fresh Audio object by the stock WebAudio BGM shim.
+// Other audio elements retain their synchronous load() contract.
+static JSValue js_audio_bgm_load(JSContext *ctx, JSValueConst elem, int, JSValueConst *) {
+    if (g_pendingBgm >= 2 || audioElementStreamId(ctx, elem)) return JS_FALSE;
+    ensureBgAudioWorker();
+    if (!g_bgAudStarted) return JS_FALSE;
+    BgAudioJob *job = new (std::nothrow) BgAudioJob();
+    if (!job) return JS_FALSE;
+    JSValue src = JS_GetPropertyStr(ctx, elem, "src");
+    job->src = toStr(ctx, src);
+    JS_FreeValue(ctx, src);
+    if (!job->vorbis.capture(job->src)) {
+        delete job;
+        return JS_FALSE;
+    }
+    static int nextTicket = 0;
+    if (nextTicket == 0x7fffffff) nextTicket = 0;
+    job->ticket = ++nextTicket;
+    JS_SetPropertyStr(ctx, (JSValue)elem, "__bgmTicket", JS_NewInt32(ctx, job->ticket));
+    job->element = JS_DupValue(ctx, elem);
+    ++g_pendingBgm;
+    sceKernelLockMutex(g_bgAudMu, 1, nullptr);
+    g_bgAudPending.push_back(job);
+    sceKernelUnlockMutex(g_bgAudMu, 1);
+    sceKernelSignalSema(g_bgAudSema, 1);
+    return JS_TRUE;
+}
+
+static void finishBgmJob(JSContext *ctx, BgAudioJob *job) {
+    --g_pendingBgm;
+    JSValue elem = job->element;
+    JSValue val = JS_GetPropertyStr(ctx, elem, "__bgmTicket");
+    int32_t ticket = 0;
+    if (JS_IsNumber(val)) JS_ToInt32(ctx, &ticket, val);
+    JS_FreeValue(ctx, val);
+    JSValue src = JS_GetPropertyStr(ctx, elem, "src");
+    const bool current = ticket == job->ticket && toStr(ctx, src) == job->src;
+    JS_FreeValue(ctx, src);
+    if (current) {
+        JS_SetPropertyStr(ctx, elem, "__bgmTicket", JS_UNDEFINED);
+        if (job->vorbis.decoder) {
+            vita_audio::StreamInfo info;
+            const uint64_t start = timerNowUs();
+            const int id = vita_audio::finishStream(job->vorbis, job->src, &info);
+            vlogf("[audio-async] BGM %s worker=%.1fms admit=%.1fms id=%d\n",
+                  job->src.c_str(), job->decodeUs / 1000.0, (timerNowUs()-start)/1000.0, id);
+            publishAudioStream(ctx, elem, job->src, id, info);
+        } else {
+            // Retain the original fallback for MP3 data with a Vorbis extension.
+            js_audio_element_load(ctx, elem, 0, nullptr);
+        }
+    }
+    JS_FreeValue(ctx, elem);
+}
+
 static void pumpBgAudioJobs(JSContext *ctx) {
     if (!g_bgAudStarted) return;
     for (;;) {
@@ -5377,6 +5455,11 @@ static void pumpBgAudioJobs(JSContext *ctx) {
         }
         sceKernelUnlockMutex(g_bgAudMu, 1);
         if (!job) break;
+        if (job->ticket) {
+            finishBgmJob(ctx, job);
+            delete job;
+            continue;
+        }
         vlogf("[audio-async] decodeAudioData -> buffer %d (%.2fs, offthread=%.1fms)\n",
               job->bufferId, job->duration, job->decodeUs / 1000.0);
         if (job->bufferId > 0) {

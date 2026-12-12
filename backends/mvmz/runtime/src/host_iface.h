@@ -45,6 +45,23 @@ std::string resolvePath(const std::string &path);
 // whose System.json is itself encrypted, e.g. OMORI's System.KEL).
 void setEncryptionKeyHex(const char *hex32);
 
+// Capture paths and the current key on the JS thread. Only open() runs
+// on a worker. Decoder and its backing store move together on admission.
+struct VorbisOpen {
+    VorbisOpen() = default;
+    VorbisOpen(const VorbisOpen &) = delete;
+    VorbisOpen &operator=(const VorbisOpen &) = delete;
+    ~VorbisOpen();
+    bool capture(const std::string &url);
+    void open(size_t maxMemoryBytes);
+    std::string full;
+    bool encrypted = false;
+    uint8_t key[16] = {};
+    std::vector<uint8_t> memory;
+    size_t sourceBytes = 0;
+    stb_vorbis *decoder = nullptr;
+};
+
 // Seekable source using bounded reads of the game file. The decoder owns its reader.
 stb_vorbis *openVorbisStream(const std::string &path, size_t sourceBytes);
 

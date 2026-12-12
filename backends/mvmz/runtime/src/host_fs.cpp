@@ -245,32 +245,27 @@ static bool loadEncryptionKey(uint8_t outKey[16]) {
     return true;
 }
 
-bool readVorbisStreamMemory(const std::string &path, size_t maxBytes,
-                            std::vector<uint8_t> *outBytes,
-                            size_t *outSourceBytes) {
-    if (!outBytes || maxBytes == 0) return false;
-    outBytes->clear();
+VorbisOpen::~VorbisOpen() {
+    if (decoder) stb_vorbis_close(decoder);
+}
 
-    const std::string full = resolveUrl(path);
+bool VorbisOpen::capture(const std::string &url) {
+    full = resolveUrl(url);
+    const bool mz = hasSuffix(full, ".ogg_");
+    encrypted = mz || hasSuffix(full, ".rpgmvo");
+    if (!encrypted) return hasSuffix(full, ".ogg");
+    memcpy(key, kEncryptionKey, sizeof(key));
+    return loadEncryptionKey(key) || !mz;
+}
+
+static bool readSmallVorbis(const VorbisOpen &input, size_t maxBytes,
+                            std::vector<uint8_t> *outBytes, size_t *outSourceBytes) {
+    const auto &full = input.full;
     struct stat st{};
     if (stat(full.c_str(), &st) != 0 || st.st_size <= 0) return false;
     const size_t fileSize = (size_t)st.st_size;
     if (outSourceBytes) *outSourceBytes = fileSize;
-    if (fileSize > maxBytes) return false;
-
-    const bool plainOgg = hasSuffix(path, ".ogg") || hasSuffix(full, ".ogg");
-    const bool mzEncrypted = hasSuffix(full, ".ogg_");
-    const bool mvEncrypted = hasSuffix(path, ".rpgmvo") || hasSuffix(full, ".rpgmvo");
-    if (!plainOgg && !mzEncrypted && !mvEncrypted) return false;
-    if (!plainOgg && fileSize <= 16) return false;
-
-    uint8_t streamKey[16];
-    memcpy(streamKey, kEncryptionKey, sizeof(streamKey));
-    if (mzEncrypted) {
-        if (!loadEncryptionKey(streamKey)) return false;
-    } else if (mvEncrypted) {
-        loadEncryptionKey(streamKey);
-    }
+    if (fileSize > maxBytes || (input.encrypted && fileSize <= 16)) return false;
 
     std::vector<uint8_t> raw;
     try { raw.resize(fileSize); }
@@ -294,7 +289,7 @@ bool readVorbisStreamMemory(const std::string &path, size_t maxBytes,
 #endif
     if (got != fileSize) return false;
 
-    if (plainOgg) {
+    if (!input.encrypted) {
         *outBytes = std::move(raw);
         return true;
     }
@@ -303,26 +298,27 @@ bool readVorbisStreamMemory(const std::string &path, size_t maxBytes,
     memmove(raw.data(), raw.data() + 16, payloadLen);
     raw.resize(payloadLen);
     const size_t xorLen = payloadLen < 16 ? payloadLen : 16;
-    for (size_t i = 0; i < xorLen; ++i) raw[i] ^= streamKey[i];
+    for (size_t i = 0; i < xorLen; ++i) raw[i] ^= input.key[i];
     *outBytes = std::move(raw);
     return true;
 }
 
-stb_vorbis *openVorbisStream(const std::string &path, size_t sourceBytes) {
+bool readVorbisStreamMemory(const std::string &path, size_t maxBytes,
+                            std::vector<uint8_t> *outBytes, size_t *outSourceBytes) {
+    if (outSourceBytes) *outSourceBytes = 0;
+    if (!outBytes || maxBytes == 0) return false;
+    outBytes->clear();
+    VorbisOpen input;
+    return input.capture(path) && readSmallVorbis(input, maxBytes, outBytes, outSourceBytes);
+}
+
+static stb_vorbis *openDirectVorbis(const VorbisOpen &input, size_t sourceBytes) {
     if (sourceBytes <= 16 || sourceBytes > 0x7fffffffu) return nullptr;
-    const std::string full = resolveUrl(path);
-    const bool mz = hasSuffix(full, ".ogg_");
-    const bool mv = hasSuffix(full, ".rpgmvo");
-    if (!mz && !mv && !hasSuffix(full, ".ogg")) return nullptr;
-
-    uint8_t streamKey[16];
-    memcpy(streamKey, kEncryptionKey, sizeof(streamKey));
-    if ((mz || mv) && !loadEncryptionKey(streamKey) && mz) return nullptr;
-
+    const auto &full = input.full;
     FILE *file = fopen(full.c_str(), "rb");
     if (!file) return nullptr;
     setvbuf(file, nullptr, _IOFBF, 4096);
-    if (mz || mv) {
+    if (input.encrypted) {
         uint8_t header[16];
         if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
             !hasValidHeader(header, sizeof(header))) {
@@ -337,7 +333,7 @@ stb_vorbis *openVorbisStream(const std::string &path, size_t sourceBytes) {
     vorbis_init(&state, nullptr);
     state.stream_len = (uint32_t)sourceBytes;
     state.reader = new (std::nothrow) VorbisReader(file, state.stream_len,
-                                                   (mz || mv) ? streamKey : nullptr);
+                                                   input.encrypted ? input.key : nullptr);
     if (!state.reader) {
         fclose(file);
         return nullptr;
@@ -351,6 +347,24 @@ stb_vorbis *openVorbisStream(const std::string &path, size_t sourceBytes) {
     }
     vorbis_deinit(&state);
     return nullptr;
+}
+
+stb_vorbis *openVorbisStream(const std::string &path, size_t sourceBytes) {
+    VorbisOpen input;
+    return input.capture(path) ? openDirectVorbis(input, sourceBytes) : nullptr;
+}
+
+void VorbisOpen::open(size_t maxMemoryBytes) {
+    if (full.empty() || decoder) return;
+    sourceBytes = 0;
+    if (readSmallVorbis(*this, maxMemoryBytes, &memory, &sourceBytes)) {
+        decoder = stb_vorbis_open_memory(memory.data(), (int)memory.size(), nullptr, nullptr);
+    } else if (sourceBytes > maxMemoryBytes) {
+        decoder = openDirectVorbis(*this, sourceBytes);
+    }
+    // This first length query can seek through the tail of a large file.
+    // stb caches the result for the JS thread's later admitStream call.
+    if (decoder) stb_vorbis_stream_length_in_samples(decoder);
 }
 
 bool prepareVorbisStreamFile(const std::string &path, std::string *outPath,

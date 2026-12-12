@@ -1520,6 +1520,19 @@ static int admitMp3Stream(drmp3 *mp3, const std::string &path,
     return newHandle;
 }
 
+void prepareStream(host::VorbisOpen &job) {
+    job.open(kStreamMemoryMaxBytes);
+}
+
+int finishStream(host::VorbisOpen &job, const std::string &path, StreamInfo *outInfo) {
+    if (!job.decoder || !init()) return 0;
+    reapFinishedAutoStreams();
+    const std::string kind = job.memory.empty() ? "(direct)" : "(memory)";
+    stb_vorbis *decoder = job.decoder;
+    job.decoder = nullptr;
+    return admitStream(decoder, path, kind, std::move(job.memory), job.sourceBytes, outInfo);
+}
+
 int createStream(const std::string &path, StreamInfo *outInfo) {
     try {
         if (!init()) return 0;

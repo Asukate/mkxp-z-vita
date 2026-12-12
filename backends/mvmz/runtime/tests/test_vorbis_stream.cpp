@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <thread>
 
 using Decoder = std::unique_ptr<stb_vorbis, decltype(&stb_vorbis_close)>;
 using Clock = std::chrono::steady_clock;
@@ -20,6 +21,22 @@ static void test(const char *path) {
     Decoder expected(stb_vorbis_open_memory(bytes.data(), bytes.size(), nullptr, nullptr),
                      stb_vorbis_close);
     assert(expected);
+    // The worker must use the snapshot, not the process-wide current key.
+    host::VorbisOpen bg;
+    assert(bg.capture(path));
+    std::thread worker([&] { bg.open(1536u << 10); });
+    worker.join();
+    assert(bg.sourceBytes == fileSize && bg.decoder);
+    if (fileSize <= (1536u << 10)) assert(bg.memory == bytes);
+    else assert(bg.memory.empty());
+    assert(stb_vorbis_stream_length_in_samples(bg.decoder) ==
+           stb_vorbis_stream_length_in_samples(expected.get()));
+    std::array<short, 4096> probe, refProbe;
+    int nProbe = stb_vorbis_get_samples_short_interleaved(bg.decoder, 2, probe.data(), probe.size());
+    assert(nProbe && nProbe == stb_vorbis_get_samples_short_interleaved(
+               expected.get(), 2, refProbe.data(), refProbe.size()));
+    assert(std::equal(probe.begin(), probe.begin() + 2*nProbe, refProbe.begin()));
+    assert(stb_vorbis_seek_start(expected.get()));
     const auto start = Clock::now();
     Decoder actual(host::openVorbisStream(path, fileSize), stb_vorbis_close);
     assert(actual);
@@ -62,4 +79,11 @@ int main(int argc, char **argv) {
     assert(!host::openVorbisStream("missing.ogg", 500));
     assert(!host::openVorbisStream(argv[2], 16));
     for (int i = 2; i < argc; ++i) test(argv[i]);
+    // A queued request owns its key, even if another game changes the key.
+    host::VorbisOpen queued;
+    assert(queued.capture(argv[2]));
+    host::setEncryptionKeyHex("112233445566778899aabbccddeeff00");
+    host::hostimpl::setGameRoot("unused-after-capture");
+    queued.open(0);
+    assert(queued.decoder && stb_vorbis_stream_length_in_samples(queued.decoder));
 }
