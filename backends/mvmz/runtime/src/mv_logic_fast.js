@@ -1118,6 +1118,75 @@ function __hrpgApplyLogicFast() {
             };
         }
     }
+    // MV clears and paints the entire party status once for each battler
+    // (enemies included) inside a single synchronous endTurn. Only the last
+    // paint reaches the renderer. Keep YEP's outer turn handling and the
+    // per-battler status and log effects. Leave custom refresh hooks alone.
+    if (window.Yanfly && Yanfly.BEC && window.BattleManager && window.Window_BattleStatus &&
+        __hrpgFnv(srcLet(Yanfly.BEC.BattleManager_endTurn)) === 881388613 &&
+        srcLet(BattleManager.refreshStatus) === 'function(){this._statusWindow.refresh();}') {
+        (function() {
+            var proto = Window_BattleStatus.prototype;
+            var paint = BattleManager.refreshStatus;
+            var members = BattleManager.allBattleMembers;
+            if (!window.Window_BattleLog ||
+                srcLet(members) !== "function(){return$gameParty.members().concat($gameTroop.members());}") return;
+            var affected = Window_BattleLog.prototype.displayAutoAffectedStatus;
+            var regen = Window_BattleLog.prototype.displayRegeneration;
+            if (srcLet(affected) !== "function(target){if(target.result().isStatusAffected()){this.displayAffectedStatus(target,null);this.push('clear');}}" ||
+                srcLet(regen) !== "function(subject){this.push('popupDamage',subject);}") return;
+            var original = Yanfly.BEC.BattleManager_endTurn;
+            // Normalized MV methods shared by the stock HUD and the
+            // OctoBattle / PrettySleekGauges layout.
+            var expected = {
+                refresh: 2408499148, drawAllItems: 2013803949, drawItem: 4147158392,
+                drawGaugeArea: 3499960246, drawGaugeAreaWithTp: 2923421246,
+                drawGaugeAreaWithoutTp: 485953160, drawActorIcons: 982068441,
+                drawActorName: 4011525584, drawGauge: 1633846103, drawIcon: 1863845466,
+                drawBasicArea: 3962025079, drawActorHp: 614840120,
+                drawActorMp: 846796945, drawActorTp: 1702761060
+            };
+            if (__hrpgFnv(srcLet(proto.drawBasicArea)) === 4158236362) {
+                expected.drawBasicArea = 4158236362;
+                expected.drawBoostIcons = 659849314;
+                expected.drawSmallBoostIcon = 1622661096;
+                expected.drawActorHp = 1542877336;
+                expected.drawActorMp = 3687314661;
+                expected.drawActorTp = 569087358;
+                expected.drawAnimatedGauge = 2598155776;
+            }
+            var keys = Object.keys(expected), refs = [];
+            for (var i = 0; i < keys.length; ++i) {
+                var fn = proto[keys[i]];
+                if (__hrpgFnv(srcLet(fn)) !== expected[keys[i]]) return;
+                refs.push(fn);
+            }
+            function canBatch(bm) {
+                var w = bm._statusWindow;
+                if (!w || w.constructor !== Window_BattleStatus || bm.refreshStatus !== paint ||
+                    bm.allBattleMembers !== members || !bm._logWindow ||
+                    bm._logWindow.displayAutoAffectedStatus !== affected ||
+                    bm._logWindow.displayRegeneration !== regen) return false;
+                for (var i = 0; i < keys.length; ++i)
+                    if (w[keys[i]] !== refs[i]) return false;
+                return true;
+            }
+            Yanfly.BEC.BattleManager_endTurn = function() {
+                if (!canBatch(this)) return original.apply(this, arguments);
+                this._phase = 'turnEnd';
+                this._preemptive = false;
+                this._surprise = false;
+                this.allBattleMembers().forEach(function(battler, index, members) {
+                    battler.onTurnEnd();
+                    if (index === members.length - 1 || !canBatch(this)) this.refreshStatus();
+                    this._logWindow.displayAutoAffectedStatus(battler);
+                    this._logWindow.displayRegeneration(battler);
+                }, this);
+                if (this.isForcedTurn()) this._turnForced = false;
+            };
+            console.log('[logic-fast] batched MV turn-end status on');
+        })();
+    }
     // YEP attaches an always-open selection window per enemy directly to
     // Scene_Battle. A fully faded selector draws nothing, even though its
     // openness is 255. Only skip traversal for the stock six-part layout.
