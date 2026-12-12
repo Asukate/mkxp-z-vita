@@ -3,6 +3,7 @@
 #include "vita_shader_binary.h"
 #include "canvas2d.h"
 #include "radial_light_bounds.h"
+#include "additive_layer.h"
 #include "canvas_backing.h"
 #include "dom_shim.h"
 #include "host_iface.h"
@@ -3690,6 +3691,7 @@ public:
     }
 
     void canvasCreated(dom::Canvas *c) override {
+        if (layer.source == c) layer = {};
         g_lastOp = "canvasCreated"; g_lastOpCanvas = c;
         // Canvas width and height are separate JS properties. Allocating here
         // creates an intermediate Wx1 render target when Pixi resizes a new
@@ -3710,6 +3712,7 @@ public:
     bool lazyBlankCanvases() override { return lazyBlankEnabled(); }
 
     void imageLoading(dom::Canvas *c) override {
+        if (layer.source == c) layer = {};
         g_blank.erase(c);
         g_empty.erase(c);
         auto it = g_canvases.find(c);
@@ -3721,6 +3724,7 @@ public:
 
     void imageDecoded(dom::Canvas *c, const uint8_t *encodedData = nullptr,
                       size_t encodedSize = 0) override {
+        if (layer.source == c) layer = {};
         auto it = g_canvases.find(c);
         if (it != g_canvases.end()) {
             GpuCanvas &g = it->second;
@@ -3825,6 +3829,7 @@ public:
     }
 
     void canvasFreed(dom::Canvas *c) override {
+        if (layer.source == c) dropLayer();
         dropRowCache(c);
         dropPixelLookup(c);
         g_lastOp = "canvasFreed"; g_lastOpCanvas = c;
@@ -3996,6 +4001,7 @@ public:
     }
 
     void cpuModified(dom::Canvas *c) override {
+        if (layer.source == c) layer = {};
         dropRowCache(c);
         dropPixelLookup(c);
         {
@@ -4678,13 +4684,82 @@ public:
         return true;
     }
 
+    canvas2d::AdditiveLayer layer;
+    dom::Canvas layerImage;
+    uint32_t layerRetry = 0;
+
+    void dropLayer() {
+        layer = {};
+        layerRetry = 0;
+        if (layerImage.width) {
+            canvasFreed(&layerImage);
+            layerImage = {};
+        }
+    }
+
+    bool prepareLayer(dom::Canvas *dst, const canvas2d::DrawItem *items, size_t n,
+                      size_t &first, size_t &count) {
+        if (!dst->attachedToDOM || n < 3 || n > 256 || dst->state.clipping ||
+            !g_spriteProgram.handle || g_gpuSkipMask || (int64_t)dst->width * dst->height > 524288)
+            return false;
+        const uint32_t frame = vglGetFrameNumber();
+        if (!layer.observe(items, n, dst->width, dst->height, frame, first, count) ||
+            layer.source == dst || !g_decoded.count(layer.source)) return false;
+        const auto target = g_canvases.find(dst);
+        if (target == g_canvases.end() || target->second.texW) return false;
+        if (layer.valid) {
+            const auto cached = g_canvases.find(&layerImage);
+            if (cached != g_canvases.end() && cached->second.gpuValid) return true;
+            layer.valid = false;
+        }
+        if (frame < layerRetry) return false;
+        layerRetry = frame + 120;
+        if (layerImage.width != dst->width || layerImage.height != dst->height) {
+            if (layerImage.width) canvasFreed(&layerImage);
+            layerImage = {};
+            // At most one 2 MiB cache. Do not displace active textures.
+            if (vglMemFree(VGL_MEM_VRAM) < (12u << 20)) return false;
+            layerImage.width = dst->width;
+            layerImage.height = dst->height;
+            canvasCreated(&layerImage);
+        }
+        // GL_ONE, GL_ONE adds premultiplied pixels. Starting at transparent
+        // black and adding the result once preserves draw order and saturation.
+        if (!clearRect(&layerImage, 0, 0, dst->width, dst->height)) return false;
+        if (drawRun(&layerImage, items + first, count) != count) return false;
+        const auto cached = g_canvases.find(&layerImage);
+        if (cached == g_canvases.end() || !cached->second.gpuValid || cached->second.texW)
+            return false;
+        layer.valid = true;
+        cbLog("[gpu-canvas] cached additive layer %dx%d (%u quads)\n",
+              dst->width, dst->height, (unsigned)count);
+        return true;
+    }
+
+    size_t drawImageRun(dom::Canvas *dst, const canvas2d::DrawItem *items, size_t n) override {
+        if (dst->preferCpu || (int64_t)dst->width * dst->height < 262144) return 0;
+        size_t first = 0, count = 0;
+        if (!prepareLayer(dst, items, n, first, count)) return drawRun(dst, items, n);
+        if (first) {
+            size_t done = drawRun(dst, items, first);
+            if (done != first) return done;
+        }
+        canvas2d::DrawItem cached;
+        cached.src = &layerImage;
+        cached.sw = cached.dw = dst->width;
+        cached.sh = cached.dh = dst->height;
+        cached.gco = dom::Gco::LIGHTER;
+        if (drawRun(dst, &cached, 1)) return first + count;
+        return first + drawRun(dst, items + first, count);
+    }
+
     // A run of queued sprite draws into one target: the target is bound once
     // and consecutive quads with the same texture, filter, alpha and blend go
     // out as one triangle list. Each item covers the same pixels as
     // drawImageGpu would (same corners, uvs, blend and clip); the run stops at
     // the first item drawImageGpu would refuse or send down the tiled path,
     // which then takes the ordinary per-item route.
-    size_t drawImageRun(dom::Canvas *dst, const canvas2d::DrawItem *items, size_t n) override {
+    size_t drawRun(dom::Canvas *dst, const canvas2d::DrawItem *items, size_t n) {
         if (dst->preferCpu || (int64_t)dst->width * dst->height < 262144) return 0;
         const bool premultiplied = g_spriteProgram.handle != 0;
         const Program &program = premultiplied ? g_spriteProgram : g_textureProgram;
@@ -5756,6 +5831,7 @@ uint64_t trimCpuBackingForMovie() {
 }
 
 uint64_t flushRetiredForSceneTransition() {
+    g_backend.dropLayer();
     uint64_t released = 0;
     // Proactively retire stale image textures (>= 10 s unused, keeping the
     // active map's tilesets/characters resident across menus while freeing
@@ -6020,6 +6096,7 @@ void install() {
 
 void shutdown() {
     canvas2d::setBackend(nullptr);
+    g_backend.dropLayer();
     for (auto &entry : g_canvases)
         destroyGpuCanvas(entry.second);
     g_canvases.clear();
