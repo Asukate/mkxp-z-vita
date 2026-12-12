@@ -6384,6 +6384,50 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
             loopFastCount++;
         }
     }
+    // YEP Battle Engine Core asks for two fresh battle member arrays per
+    // actor, plus one to end the loop, even when no HUD redraw is due.
+    // Only answer the all-clean case. Run the original loop from the start
+    // for dirty actors so redraw callbacks can still change the party.
+    if (typeof Window_BattleStatus === 'function' && typeof Game_Party === 'function' &&
+        typeof Game_Actors === 'function' && typeof Game_Actor === 'function' &&
+        typeof BattleManager !== 'undefined') {
+        var statusWindow = Window_BattleStatus.prototype;
+        var statusRequests = statusWindow.updateStatusRequests;
+        var statusParty = Game_Party.prototype;
+        var statusMembers = statusParty.battleMembers, statusAll = statusParty.allMembers;
+        var statusLimit = statusParty.maxBattleMembers, statusActor = Game_Actors.prototype.actor;
+        var statusAppeared = Game_Actor.prototype.isAppeared, statusHidden = Game_Actor.prototype.isHidden;
+        var statusRequested = Game_Actor.prototype.isStatusRefreshRequested;
+        if (srcLet(statusRequests) === 'function(){if(BattleManager._victoryPhase)return;for(vari=0;i<$gameParty.battleMembers().length;++i){varactor=$gameParty.battleMembers()[i];if(!actor)continue;if(actor.isStatusRefreshRequested())this.processStatusRefresh(i);}}' &&
+            srcLet(statusMembers) === 'function(){returnthis.allMembers().slice(0,this.maxBattleMembers()).filter(function(actor){returnactor.isAppeared();});}' &&
+            srcLet(statusAll) === 'function(){returnthis._actors.map(function(id){return$gameActors.actor(id);});}' &&
+            srcLet(statusLimit) === 'function(){return4;}' &&
+            srcLet(statusActor) === 'function(actorId){if($dataActors[actorId]){if(!this._data[actorId]){this._data[actorId]=newGame_Actor(actorId);}returnthis._data[actorId];}returnnull;}' &&
+            srcLet(statusAppeared) === 'function(){return!this.isHidden();}' &&
+            srcLet(statusHidden) === 'function(){returnthis._hidden;}' &&
+            srcLet(statusRequested) === 'function(){returnthis._statusRefreshRequested;}') {
+            statusWindow.updateStatusRequests = function() {
+                if (BattleManager._victoryPhase) return;
+                var party = $gameParty, ids = party._actors, actors = $gameActors;
+                if (party.battleMembers !== statusMembers || party.allMembers !== statusAll ||
+                    party.maxBattleMembers !== statusLimit || actors.actor !== statusActor ||
+                    !Array.isArray(ids) || ids.constructor !== Array || ids.length > 4 ||
+                    ids.map !== Array.prototype.map || !Array.isArray(actors._data))
+                    return statusRequests.call(this);
+                for (var i = 0; i < ids.length; i++) {
+                    var id = ids[i];
+                    if (typeof id !== 'number') return statusRequests.call(this);
+                    var actor = actors._data[id];
+                    if (!actor || !$dataActors[id] || actor.isAppeared !== statusAppeared ||
+                        actor.isHidden !== statusHidden || actor.isStatusRefreshRequested !== statusRequested ||
+                        (!actor._hidden && actor._statusRefreshRequested))
+                        return statusRequests.call(this);
+                }
+            };
+            console.log('[logic-fast] YEP clean battle status check on');
+        }
+    }
+
     // MV Window_Selectable closed inactive fast path.
     if (typeof Window_Selectable === 'function' && Window_Selectable.prototype &&
         typeof Window_Base === 'function' && Window_Base.prototype) {
