@@ -2251,11 +2251,27 @@ function __hrpgApplyLogicFast() {
                 srcLet(CB.realMoveSpeed) === 'function(){returnthis._moveSpeed+(this.isDashing()?1:0);}' &&
                 srcLet(CB.isDashing) === 'function(){returnfalse;}' &&
                 srcLet(CB.updatePattern) === 'function(){if(!this.hasStepAnime()&&this._stopCount>0){this.resetPattern();}else{this._pattern=(this._pattern+1)%this.maxPattern();}}' &&
-                srcLet(CB.maxPattern) === 'function(){return4;}' &&
+                srcLet(CB.maxPattern) === 'function(){return4;}';
+            // A stepping event always advances its frame and never runs
+            // resetPattern. Only the non-stepping path needs that guard.
+            var resetInlineStock =
                 srcLet(CB.resetPattern) === 'function(){this.setPattern(this._originalPattern);}' &&
                 srcLet(CB.setPattern) === 'function(pattern){this._pattern=pattern;}';
             var f_animWait = CB.animationWait, f_realSpd = CB.realMoveSpeed, f_isDash = CB.isDashing,
                 f_updPat = CB.updatePattern, f_maxPat = CB.maxPattern;
+            function canCycleStandingEvent(ev) {
+                return ev.animationWait === f_animWait && ev.realMoveSpeed === f_realSpd &&
+                    ev.isDashing === f_isDash && ev.updatePattern === f_updPat &&
+                    ev.maxPattern === f_maxPat && ev.hasStepAnime === f_step &&
+                    ev.updateAnimation === f_anim && ev.updateAnimationCount === f_animCount &&
+                    ev.updateStop === f_updateStop && ev.updateSelfMovement === f_usm &&
+                    ev.isStopping === f_isStopping && ev.isMoving === f_isMoving &&
+                    ev.isJumping === f_isJumping && ev.isMoveRouteForcing === f_forcing &&
+                    ev.checkEventTriggerAuto === f_trig && ev.updateParallel === f_par &&
+                    f_prevent && ev.preventSelfMovement === f_prevent &&
+                    (!geYepEcp || (ev.updateAlert === f_alert && ev.alertConditions === f_alertCond &&
+                        ev.updateReturnPhase === f_ret));
+            }
             // Active-event partition: completely inert fixed events (stopCount>=2,
             // no movement/route/stepAnime/interpreter/auto-trigger/chase/flee/alert)
             // are removed from the per-tick scan list and woken on any mutating method.
@@ -2345,7 +2361,8 @@ function __hrpgApplyLogicFast() {
                                 }
                                 continue;
                             }
-                            if (canStepInline) {
+                            if (canStepInline && (resetInlineStock || (ev._stepAnime && !evInterp &&
+                                !geSrdCam && canCycleStandingEvent(ev)))) {
                                 ev._stopCount++;
                                 if (ev._stepAnime || (ev._pattern < 3 ? ev._pattern : 1) !== ev._originalPattern) {
                                     ev._animationCount++;
