@@ -621,7 +621,24 @@ static bool underRoot(const std::string &full) {
 
 // Caller holds the lock.
 static bool readExact(SceUID fd, void *buf, uint32_t n, uint64_t off) {
-    return n == 0 || sceIoPread(fd, buf, n, (SceOff)off) == (int)n;
+    // A partial transfer is not EOF. Retry one interrupted pack read before
+    // falling back to the original asset, which may be in a very slow folder.
+    uint32_t got = 0;
+    bool retried = false;
+    while (got < n) {
+        int rc = sceIoPread(fd, static_cast<uint8_t *>(buf)+got, n-got, (SceOff)(off+got));
+        if (rc > 0) {
+            got += (uint32_t)rc;
+        } else if (!retried) {
+            retried = true;
+            plog("[fs-pack] retry read rc=%08x off=%llu bytes=%u/%u\n",
+                 (unsigned)rc, (unsigned long long)off, got, n);
+            sceKernelDelayThread(2000);
+        } else {
+            return false;
+        }
+    }
+    return true;
 }
 static void resetPack(const std::string &path, const SceIoStat &sys, const char *why) {
     if (g_fd >= 0) sceIoClose(g_fd);
@@ -816,7 +833,7 @@ void noteMissing(const std::string &full, uint64_t us) {
     const std::string dir = dirOf(full);
     lock();
     if (us >= kSlowOpenUs) g_slowDirs.insert(dir);
-    if (g_slowDirs.count(dir)) g_missing.insert(full);
+    if (g_slowDirs.count(dir) && !g_files.count(full)) g_missing.insert(full);
     unlock();
 }
 } // namespace slowdir
@@ -840,7 +857,18 @@ static FileData *readFileSceIo(const std::string &full) {
     const uint64_t openStart = slowdir::nowUs();
     SceUID fd = sceIoOpen(full.c_str(), SCE_O_RDONLY, 0);
     const uint64_t openUs = slowdir::nowUs() - openStart;
-    if (fd < 0) { slowdir::noteMissing(full, openUs); return nullptr; }
+    if (fd < 0) {
+        // VitaSDK maps the low byte of a filesystem error to errno. A slow
+        // device error does not mean a file is missing for the whole session.
+        if ((fd & 0xff) == ENOENT) {
+            slowdir::noteMissing(full, openUs);
+            return nullptr;
+        }
+        slowdir::plog("[fs] retry open rc=%08x %s\n", (unsigned)fd, full.c_str());
+        sceKernelDelayThread(2000);
+        fd = sceIoOpen(full.c_str(), SCE_O_RDONLY, 0);
+        if (fd < 0) return nullptr;
+    }
     const SceOff end = sceIoLseek(fd, 0, SCE_SEEK_END);
     if (end < 0 || end > 0x7fffffff || sceIoLseek(fd, 0, SCE_SEEK_SET) != 0) {
         sceIoClose(fd);
@@ -1046,7 +1074,7 @@ bool fileExists(const std::string &path) {
     if (slowdir::knownMissing(full)) return false;
     const uint64_t t0 = slowdir::nowUs();
     if (stat(full.c_str(), &st) == 0) return true;
-    slowdir::noteMissing(full, slowdir::nowUs() - t0);
+    if (errno == ENOENT) slowdir::noteMissing(full, slowdir::nowUs() - t0);
 #else
     if (stat(full.c_str(), &st) == 0) return true;
 #endif
