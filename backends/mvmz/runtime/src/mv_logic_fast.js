@@ -2629,6 +2629,30 @@ function __hrpgApplyLogicFast() {
         }
     }
 
+    // Window palette reads consume exactly one pixel. The native scalar
+    // helper follows the same getImageData path without creating an array.
+    var stockGetPixel = "function(x,y){vardata=this._context.getImageData(x,y,1,1).data;varresult='#';for(vari=0;i<3;i++){result+=data[i].toString(16).padZero(2);}returnresult;}";
+    if (typeof Bitmap !== 'undefined' && srcLet(Bitmap.prototype.getPixel) === stockGetPixel &&
+        srcLet(String.prototype.padZero) === "function(length){vars=this;while(s.length<length){s='0'+s;}returns;}") {
+        var originalPixel = Bitmap.prototype.getPixel;
+        var nativeImageData = null;
+        Bitmap.prototype.getPixel = function(x, y) {
+            var context = this._context;
+            if (context && typeof context.__hrpgReadRGB === 'function' &&
+                typeof x === 'number' && typeof y === 'number') {
+                if (!nativeImageData && typeof context.getImageData === 'function' &&
+                    Function.prototype.toString.call(context.getImageData).indexOf('[native code]') >= 0)
+                    nativeImageData = context.getImageData;
+                if (nativeImageData && context.getImageData === nativeImageData) {
+                    var rgb = context.__hrpgReadRGB(x, y);
+                    if (rgb >= 0) return '#' + (rgb + 0x1000000).toString(16).slice(1);
+                }
+            }
+            return originalPixel.call(this, x, y);
+        };
+        console.log('[logic-fast] scalar MV palette reads on');
+    }
+
     // J. Bitmap.adjustTone in C. Every window tints its background with it
     // (getImageData, a JS loop over every pixel, putImageData: ~40 ms per
     // window on the Vita). The native call gives the same pixels; see

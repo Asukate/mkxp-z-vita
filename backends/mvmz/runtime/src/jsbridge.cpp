@@ -551,6 +551,19 @@ CTX_IMPL(__hrpgPixel)
     return JS_NewFloat64(ctx, (double)v);
 }
 
+// Same read, bounds handling, and unpremultiplication as getImageData.
+// Stock MV getPixel needs only RGB; avoid allocating a typed array, backing
+// buffer, and ImageData wrapper for every window palette lookup.
+CTX_IMPL(__hrpgReadRGB)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    if (!c || argc < 2) return JS_NewInt32(ctx, -1);
+    int32_t x, y;
+    if (JS_ToInt32(ctx, &x, argv[0]) || JS_ToInt32(ctx, &y, argv[1])) return JS_EXCEPTION;
+    uint8_t rgba[4] = {};
+    canvas2d::getImageData(c, x, y, 1, 1, rgba);
+    return JS_NewInt32(ctx, (rgba[0] << 16) | (rgba[1] << 8) | rgba[2]);
+}
+
 CTX_IMPL(__hrpgAdjustTone)
     dom::Canvas *c = getCanvas(ctx, this_val);
     if (!c || argc < 3) return JS_UNDEFINED;
@@ -7183,6 +7196,7 @@ static const JSCFunctionListEntry g_contextProto[] = {
     JS_CFUNC_DEF("__hrpgAdjustTone", 3, js_ctx___hrpgAdjustTone),
     JS_CFUNC_DEF("__hrpgRotateHue", 1, js_ctx___hrpgRotateHue),
     JS_CFUNC_DEF("__hrpgPixel", 2, js_ctx___hrpgPixel),
+    JS_CFUNC_DEF("__hrpgReadRGB", 2, js_ctx___hrpgReadRGB),
     JS_CFUNC_DEF("__hrpgApngLoad", 1, js_ctx___hrpgApngLoad),
     JS_CFUNC_DEF("__hrpgApngShow", 2, js_ctx___hrpgApngShow),
     JS_CFUNC_DEF("__hrpgApngForget", 0, js_ctx___hrpgApngForget),
