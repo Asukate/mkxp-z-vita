@@ -1089,6 +1089,18 @@ CTX_IMPL(strokeText)
     canvas2d::strokeText(c, text, (float)x, (float)y, (float)mw);
     return JS_UNDEFINED;
 }
+// Stock MV measureTextWidth saves state only to change the font. Keep
+// the original font locally and avoid traversing the JS pattern owner stack.
+CTX_IMPL(__hrpgMeasureWidth)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    if (!c || argc < 2) return JS_UNDEFINED;
+    auto font = toStr(ctx, argv[0]);
+    const auto text = toStr(ctx, argv[1]);
+    font.swap(c->state.font);
+    const float width = canvas2d::measureText(c, text);
+    font.swap(c->state.font);
+    return JS_NewFloat64(ctx, width);
+}
 CTX_IMPL(measureText)
     dom::Canvas *c = getCanvas(ctx, this_val);
     if (!c || argc < 1) return JS_UNDEFINED;
@@ -7231,6 +7243,7 @@ static const JSCFunctionListEntry g_contextProto[] = {
     JS_CFUNC_DEF("__hrpgBitmapText", 9, js_ctx___hrpgBitmapText),
     JS_CFUNC_DEF("fillText", 3, js_ctx_fillText),
     JS_CFUNC_DEF("strokeText", 3, js_ctx_strokeText),
+    JS_CFUNC_DEF("__hrpgMeasureWidth", 2, js_ctx___hrpgMeasureWidth),
     JS_CFUNC_DEF("measureText", 1, js_ctx_measureText),
     JS_CFUNC_DEF("createLinearGradient", 4, js_ctx_createLinearGradient),
     JS_CFUNC_DEF("createRadialGradient", 6, js_ctx_createRadialGradient),

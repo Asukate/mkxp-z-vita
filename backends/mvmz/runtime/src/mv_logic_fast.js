@@ -2703,6 +2703,30 @@ function __hrpgApplyLogicFast() {
         }
     }
 
+    if (typeof Bitmap !== 'undefined' && srcLet(Bitmap.prototype.measureTextWidth) ===
+        'function(text){varcontext=this._context;context.save();context.font=this._makeFontNameText();varwidth=context.measureText(text).width;context.restore();returnwidth;}') {
+        var measureStock = Bitmap.prototype.measureTextWidth;
+        var measureMethods = null;
+        Bitmap.prototype.measureTextWidth = function(text) {
+            var c = this._context;
+            if (!c || typeof c.__hrpgMeasureWidth !== 'function' ||
+                (typeof text !== 'string' && typeof text !== 'number'))
+                return measureStock.call(this, text);
+            if (!measureMethods) {
+                var f = [c.save, c.restore, c.measureText];
+                for (var j = 0; j < f.length; ++j)
+                    if (typeof f[j] !== 'function' ||
+                        Function.prototype.toString.call(f[j]).indexOf('[native code]') < 0)
+                        return measureStock.call(this, text);
+                measureMethods = f;
+            }
+            if (c.save !== measureMethods[0] || c.restore !== measureMethods[1] ||
+                c.measureText !== measureMethods[2]) return measureStock.call(this, text);
+            return c.__hrpgMeasureWidth(this._makeFontNameText(), text);
+        };
+        console.log('[logic-fast] scalar MV text width on');
+    }
+
     // J. Bitmap.adjustTone in C. Every window tints its background with it
     // (getImageData, a JS loop over every pixel, putImageData: ~40 ms per
     // window on the Vita). The native call gives the same pixels; see
