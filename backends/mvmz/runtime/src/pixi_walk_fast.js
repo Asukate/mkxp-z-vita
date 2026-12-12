@@ -518,6 +518,7 @@
             var pWid = pTr._worldID;
             var pt = pTr.worldTransform;
             var pta = pt.a, ptb = pt.b, ptc = pt.c, ptd = pt.d, pttx = pt.tx, ptty = pt.ty;
+            var translated = pta === 1 && ptb === 0 && ptc === 0 && ptd === 1;
             for (var i = 0, j = chs.length; i < j; ++i) {
                 var c = chs[i];
                 if (!c.visible) continue;
@@ -525,12 +526,16 @@
                 if (v5 && c.sortableChildren && c.sortDirty) c.sortChildren();
                 c._boundsID++;
                 c.worldAlpha = c.alpha * this.worldAlpha;
-                if (c._renderCanvas === mvSpriteRC || (c._renderCanvas === pixiSpriteRC && c._frame !== undefined)) {
-                    var fr = c._frame, bm = c._bitmap;
-                    if ((bm === emptyBmCache || isEmptyBitmap(bm)) && (!fr || !(fr.width > 1 && fr.height > 1))) continue;
-                }
+                // A clean TransformStatic would do nothing. Check the IDs
+                // before invoking MV's bitmap dimensions (native accessors).
                 var ct = c.transform;
-                if (tsStockUT && ct.updateTransform === tsStockUT) {
+                var stock = tsStockUT && ct.updateTransform === tsStockUT;
+                if (stock && ct._parentID === pWid && ct._localID === ct._currentLocalID) continue;
+                if (c._renderCanvas === mvSpriteRC || (c._renderCanvas === pixiSpriteRC && c._frame !== undefined)) {
+                    var fr = c._frame;
+                    if ((!fr || !(fr.width > 1 && fr.height > 1)) && isEmptyBitmap(c._bitmap)) continue;
+                }
+                if (stock) {
                     var lt = ct.localTransform;
                     if (ct._localID !== ct._currentLocalID) {
                         var sx = ct.scale._x, sy = ct.scale._y;
@@ -545,12 +550,19 @@
                     }
                     if (ct._parentID !== pWid) {
                         var wt = ct.worldTransform;
-                        wt.a = lt.a * pta + lt.b * ptc;
-                        wt.b = lt.a * ptb + lt.b * ptd;
-                        wt.c = lt.c * pta + lt.d * ptc;
-                        wt.d = lt.c * ptb + lt.d * ptd;
-                        wt.tx = lt.tx * pta + lt.ty * ptc + pttx;
-                        wt.ty = lt.tx * ptb + lt.ty * ptd + ptty;
+                        if (translated) {
+                            wt.a = lt.a; wt.b = lt.b;
+                            wt.c = lt.c; wt.d = lt.d;
+                            wt.tx = lt.tx + pttx;
+                            wt.ty = lt.ty + ptty;
+                        } else {
+                            wt.a = lt.a * pta + lt.b * ptc;
+                            wt.b = lt.a * ptb + lt.b * ptd;
+                            wt.c = lt.c * pta + lt.d * ptc;
+                            wt.d = lt.c * ptb + lt.d * ptd;
+                            wt.tx = lt.tx * pta + lt.ty * ptc + pttx;
+                            wt.ty = lt.tx * ptb + lt.ty * ptd + ptty;
+                        }
                         ct._parentID = pWid;
                         ct._worldID++;
                     }
