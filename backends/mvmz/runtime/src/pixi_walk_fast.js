@@ -604,6 +604,14 @@
             VictorEngine.DiagonalMovement && typeof VictorEngine.DiagonalMovement.isImageChanged === 'function' &&
             norm(VictorEngine.DiagonalMovement.isImageChanged) === stockIic;
         if (iicNorm !== stockIic && !hasVeDiag) { stats.offscreenRefused = 'isImageChanged'; return false; }
+        // VE Diagonal Movement tracks _isDiagonal when setting a character
+        // sheet, but never when setting a tile. Its comparison can stay true
+        // forever for a tile even though MV would reassign the same bitmap.
+        var veTile = hasVeDiag && !mz && ubNorm === stockUb &&
+            norm(SC.setTileBitmap) === 'function(){this.bitmap=this.tilesetBitmap(this._tileId);}' &&
+            norm(SC.tilesetBitmap) === 'function(tileId){vartileset=$gameMap.tileset();varsetNumber=5+Math.floor(tileId/256);returnImageManager.loadTileset(tileset.tilesetNames[setNumber]);}';
+        var setTile = SC.setTileBitmap, getTile = SC.tilesetBitmap;
+        var imageChanged = hasVeDiag && VictorEngine.DiagonalMovement.isImageChanged;
         want.updateFrame = 'function(){if(this._tileId>0){this.updateTileFrame();}else{this.updateCharacterFrame();}}';
         want.updateOther = 'function(){this.opacity=this._character.opacity();this.blendMode=this._character.blendMode();this._bushDepth=this._character.bushDepth();}';
         want.updatePosition = 'function(){this.x=this._character.screenX();this.y=this._character.screenY();this.z=this._character.screenZ();}';
@@ -813,10 +821,26 @@
             normLet(CB.characterIndex) === 'function(){returnthis._characterIndex;}';
         var c_tid = CB && CB.tileId, c_cn = CB && CB.characterName, c_ci = CB && CB.characterIndex;
         var hasOliviaHorror = typeof Olivia === 'object' && Olivia && !!Olivia.HorrorEffects;
+        // Olivia attaches a source to every character even when there is
+        // nothing to synchronize. Only recognize the runtime-rewritten
+        // Sprite.update, the matching sync function, and MV's child loop.
+        var olivia = hasOliviaHorror && Olivia.HorrorEffects;
+        var horrorUpdate = olivia && Sprite.prototype.update;
+        var horrorSync = olivia && Sprite.prototype.synchronizeHorrorFiltersWithSource;
+        var horrorBase = olivia && olivia.___Sprite_update___;
+        var knownSync = !mz && olivia && hash(norm(horrorUpdate)) === 3036810928 &&
+            hash(norm(horrorSync)) === 853441472 && hash(norm(horrorBase)) === 673510278;
         function spriteNoHorror(s) {
             if (!hasOliviaHorror) return true;
-            if (s._horrorFiltersSource) return false;
             var hf = s._horrorFilters;
+            if (hf && (hf.noiseFilter || hf.glitchFilter || hf.tvFilter)) return false;
+            var source = s._horrorFiltersSource;
+            if (!source) return true;
+            if (!knownSync || source !== s._character || s._picture ||
+                Sprite.prototype.update !== horrorUpdate ||
+                s.synchronizeHorrorFiltersWithSource !== horrorSync ||
+                olivia.___Sprite_update___ !== horrorBase) return false;
+            hf = source._horrorFilters;
             return !hf || (!hf.noiseFilter && !hf.glitchFilter && !hf.tvFilter);
         }
         var FL = window.__hrpgFlags || (window.__hrpgFlags = {});
@@ -891,7 +915,13 @@
                     this._characterName !== ch._characterName || this._characterIndex !== ch._characterIndex)
                     return fullUpdate(this);
             } else if (this.isImageChanged()) {
-                return fullUpdate(this);
+                // Preserve ImageManager's lookup and cache touch. A real
+                // tileset, character, bitmap or plugin change uses stock.
+                if (!(veTile && fastSc && fastGe && this._tileId > 0 && !this._hrpgPendingCharBmp &&
+                      this.setTileBitmap === setTile && this.tilesetBitmap === getTile &&
+                      VictorEngine.DiagonalMovement.isImageChanged === imageChanged && !imageChanged.call(this) &&
+                      bm && bm._loadingState === 'loaded' && this.tilesetBitmap(this._tileId) === bm))
+                    return fullUpdate(this);
             }
             var zStock = fastGe ? geZStock : (screenZStock && ch.screenZ === c_sz);
             var m = this._hrpgPos;
