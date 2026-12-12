@@ -860,17 +860,27 @@ static FileData *readFileSceIo(const std::string &full) {
     if (fd < 0) {
         // VitaSDK maps the low byte of a filesystem error to errno. A slow
         // device error does not mean a file is missing for the whole session.
-        if ((fd & 0xff) == ENOENT) {
+        const int err = fd & 0xff;
+        if (err == EINVAL) return nullptr; // invalid path, e.g. a nested mount prefix
+        if (err == ENOENT && openUs < slowdir::kSlowOpenUs) {
             slowdir::noteMissing(full, openUs);
             return nullptr;
         }
-        slowdir::plog("[fs] retry open rc=%08x %s\n", (unsigned)fd, full.c_str());
+        // Confirm an unusually slow ENOENT before treating it as a missing
+        // game asset. An interrupted device read can otherwise poison the
+        // negative cache for the rest of the session.
+        slowdir::plog("[fs] retry open rc=%08x us=%llu %s\n", (unsigned)fd,
+                      (unsigned long long)openUs, full.c_str());
         sceKernelDelayThread(2000);
         fd = sceIoOpen(full.c_str(), SCE_O_RDONLY, 0);
-        if (fd < 0) return nullptr;
+        if (fd < 0) {
+            if (err == ENOENT && (fd & 0xff) == ENOENT) slowdir::noteMissing(full, openUs);
+            return nullptr;
+        }
     }
     const SceOff end = sceIoLseek(fd, 0, SCE_SEEK_END);
     if (end < 0 || end > 0x7fffffff || sceIoLseek(fd, 0, SCE_SEEK_SET) != 0) {
+        slowdir::plog("[fs] seek failed end=%lld %s\n", (long long)end, full.c_str());
         sceIoClose(fd);
         return nullptr;
     }
@@ -888,7 +898,7 @@ static FileData *readFileSceIo(const std::string &full) {
     }
     sceIoClose(fd);
     if (got != fd2->size) {
-        fprintf(stderr, "[fs] readFile short sceIoRead path=%s expected=%u got=%u\n",
+        slowdir::plog("[fs] readFile short sceIoRead path=%s expected=%u got=%u\n",
                 full.c_str(), (unsigned)fd2->size, (unsigned)got);
         freeFile(fd2);
         return nullptr;
