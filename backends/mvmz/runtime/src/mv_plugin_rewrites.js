@@ -1161,6 +1161,40 @@
         }
     };
 
+    // Terrax 1.5 parses each event's light descriptor every frame. Cache the
+    // three plain tokens only. Keep the plugin's switch, movement, flicker,
+    // clipping, time and color-cycle logic (and its random draws) in place.
+    var simpleLights = new Map();
+    window.__hrpgSimpleLight = function(note) {
+        if (typeof note !== 'string') return null;
+        var entry = simpleLights.get(note);
+        if (entry !== undefined) return entry;
+        var m = /^(fire|light) ([0-9]+) (#[0-9A-F]{6})$/i.exec(note);
+        entry = m ? { command: m[1].toLowerCase(), radius: m[2], color: m[3] } : null;
+        if (simpleLights.size >= 256) simpleLights.clear();
+        simpleLights.set(note, entry);
+        return entry;
+    };
+
+    function simpleLightingNotes(text) {
+        var start = text.indexOf('var evid = event_id[i];');
+        var end = text.indexOf('var lightid = 0;', start);
+        if (start < 0 || end <= start) return text;
+        var body = text.slice(start, end);
+        var h = 2166136261;
+        for (var i=0; i<body.length; ++i) h = Math.imul(h ^ body.charCodeAt(i), 16777619) >>> 0;
+        if (h !== 2504728026) return text;
+        body = body.replace('var note_args = note.split(" ");',
+                    'var __plain = __hrpgSimpleLight(note); var note_args = __plain ? null : note.split(" ");')
+                   .replace('var note_command = note_args.shift().toLowerCase();',
+                    'var note_command = __plain ? __plain.command : note_args.shift().toLowerCase();')
+                   .replace('light_radius = note_args.shift();',
+                    'light_radius = __plain ? __plain.radius : note_args.shift();')
+                   .replace('var colorvalue = note_args.shift();',
+                    'if (__plain) { colorvalue = __plain.color; brightness = 0; direction = 0; next_arg = undefined; } else { var colorvalue = note_args.shift();');
+        return text.slice(0, start) + body + '} ' + text.slice(end);
+    }
+
     window.__hrpgHasPluginRewrite = function(path) {
         for (var r = 0; r < rules.length; r++) {
             if (rules[r].file.test(path)) return true;
@@ -1193,6 +1227,7 @@
                 text = text.split(matched[j]).join(rule.swaps[j][1]);
             if (typeof console !== 'undefined') console.log('[rewrite] ' + path);
         }
+        if (/(^|[\/\\])TerraxLighting\.js$/.test(path)) text = simpleLightingNotes(text);
         return text;
     };
 })();
