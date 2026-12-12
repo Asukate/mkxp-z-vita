@@ -3460,8 +3460,17 @@ function applyCompiledEvents(GI, skipStock, mzExec, enterPure, exitPure, sync) {
         var mswC = argI32 && sync ? sync.metaSw() : null;
         var mvrC = argI32 && sync ? sync.metaVar() : null;
         var imgArgs = null;
+        // Use pending skip entries as a stack, ending each branch at the
+        // first command at the same or a shallower indent. This avoids
+        // rescanning deeply nested lists for every enclosing condition.
+        var pending = -1;
         for (var i = 0; i < n; i++) {
             var c = list[i], code = c.code;
+            while (pending >= 0 && !(c.indent > list[pending].indent)) {
+                var prev = skip[pending];
+                skip[pending] = i - 1;
+                pending = prev;
+            }
             skip[i] = -1;
             if (code === 111 && if111) {
                 var kind = conditionKind(c.parameters);
@@ -3514,11 +3523,8 @@ function applyCompiledEvents(GI, skipStock, mzExec, enterPure, exitPure, sync) {
                 ops[i] = OP_CALL;
             }
             if (ops[i] === OP_IF || ops[i] === OP_ELSE) {
-                // Stock skipBranch: last command deeper than this one.
-                var j = i, d = c.indent;
-                while (j + 1 < n && list[j + 1].indent > d) j++;
-                if (j + 1 >= n) ops[i] = OP_CALL;   // malformed list: let stock handle it
-                else skip[i] = j;
+                skip[i] = pending;
+                pending = i;
             }
             if (argI32) {
                 var ao = i * 6, cp = c.parameters, opi = ops[i];
@@ -3565,6 +3571,14 @@ function applyCompiledEvents(GI, skipStock, mzExec, enterPure, exitPure, sync) {
                     argI32[ao + 1] = cp[0] | 0;
                 }
             }
+        }
+        // Unclosed branches must still go through the game's own handlers.
+        while (pending >= 0) {
+            var next = skip[pending];
+            ops[pending] = OP_CALL;
+            if (argI32) argI32.fill(0, pending * 6 + 1, pending * 6 + 6);
+            skip[pending] = -1;
+            pending = next;
         }
         var prog = { list: list, n: n, cmds: list.slice(), ops: ops, kinds: kinds, skip: skip, argI32: argI32, imgArgs: imgArgs, ceMemo: null, segMemo: null };
         try {
