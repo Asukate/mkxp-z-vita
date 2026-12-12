@@ -3538,26 +3538,71 @@ function applyCompiledEvents(GI, skipStock, mzExec, enterPure, exitPure, sync) {
         return name;
     }
 
+    // Both native steppers stop before an unknown opcode. Leave untaken
+    // blocks untouched until the interpreter reaches their first command.
+    var OP_DEFER = 255;
     function compile(list) {
         var n = list.length;
         var ops = new Uint8Array(n), kinds = new Uint8Array(n), skip = new Int32Array(n);
         var argI32 = (typeof window !== 'undefined' && typeof window.__hrpgStepProg === 'function')
             ? new Int32Array(n * 6) : null;
+        var prog = { list: list, n: n, cmds: list.slice(), ops: ops, kinds: kinds, skip: skip, argI32: argI32, imgArgs: null, ceMemo: null, segMemo: null };
+        if (n >= 768) {
+            // Only command codes and indentations are needed to determine
+            // branch destinations. Classify scripts and pack native arguments
+            // in blocks of eight as needed, including after native jumps.
+            ops.fill(OP_DEFER);
+            skip.fill(-1);
+            var pending = -1;
+            for (var i = 0; i < n; i++) {
+                var c = list[i];
+                while (pending >= 0 && !(c.indent > list[pending].indent)) {
+                    var prev = skip[pending];
+                    skip[pending] = i - 1;
+                    pending = prev;
+                }
+                if (c.code === 111 || c.code === 411) {
+                    skip[i] = pending;
+                    pending = i;
+                }
+            }
+            while (pending >= 0) {
+                var next = skip[pending];
+                skip[pending] = -1;
+                pending = next;
+            }
+        } else {
+            packRange(prog, 0, n, false);
+        }
+        try {
+            Object.defineProperty(list, PROG, { value: prog, writable: true, configurable: true });
+        } catch (e) {}
+        return prog;
+    }
+
+    function packBlock(prog, index) {
+        var start = index & ~7;
+        packRange(prog, start, Math.min(prog.n, start + 8), true);
+    }
+
+    function packRange(prog, start, end, indexed) {
+        var list = prog.cmds, n = prog.n, ops = prog.ops, kinds = prog.kinds;
+        var argI32 = prog.argI32, skip = prog.skip;
         var mswC = argI32 && sync ? sync.metaSw() : null;
         var mvrC = argI32 && sync ? sync.metaVar() : null;
-        var imgArgs = null;
+        var imgArgs = prog.imgArgs;
         // Use pending skip entries as a stack, ending each branch at the
         // first command at the same or a shallower indent. This avoids
         // rescanning deeply nested lists for every enclosing condition.
         var pending = -1;
-        for (var i = 0; i < n; i++) {
+        for (var i = start; i < end; i++) {
             var c = list[i], code = c.code;
             while (pending >= 0 && !(c.indent > list[pending].indent)) {
                 var prev = skip[pending];
                 skip[pending] = i - 1;
                 pending = prev;
             }
-            skip[i] = -1;
+            if (!indexed) skip[i] = -1;
             if (code === 111 && if111) {
                 var kind = conditionKind(c.parameters);
                 if (kind) { ops[i] = OP_IF; kinds[i] = kind; }
@@ -3608,7 +3653,10 @@ function applyCompiledEvents(GI, skipStock, mzExec, enterPure, exitPure, sync) {
             } else {
                 ops[i] = OP_CALL;
             }
-            if (ops[i] === OP_IF || ops[i] === OP_ELSE) {
+            if (indexed) {
+                if (ops[i] !== OP_IF && ops[i] !== OP_ELSE) skip[i] = -1;
+                else if (skip[i] < 0) ops[i] = OP_CALL;
+            } else if (ops[i] === OP_IF || ops[i] === OP_ELSE) {
                 skip[i] = pending;
                 pending = i;
             }
@@ -3666,11 +3714,7 @@ function applyCompiledEvents(GI, skipStock, mzExec, enterPure, exitPure, sync) {
             skip[pending] = -1;
             pending = next;
         }
-        var prog = { list: list, n: n, cmds: list.slice(), ops: ops, kinds: kinds, skip: skip, argI32: argI32, imgArgs: imgArgs, ceMemo: null, segMemo: null };
-        try {
-            Object.defineProperty(list, PROG, { value: prog, writable: true, configurable: true });
-        } catch (e) {}
-        return prog;
+        prog.imgArgs = imgArgs;
     }
 
     function progFor(list) {
@@ -4036,6 +4080,7 @@ function applyCompiledEvents(GI, skipStock, mzExec, enterPure, exitPure, sync) {
         while (ci < cn) {
             var cc = childList[ci];
             if (cc !== ccmds[ci]) { cprog = compile(childList); cops = cprog.ops; ckinds = cprog.kinds; cskips = cprog.skip; ccmds = cprog.cmds; cn = cprog.n; cimg = cprog.imgArgs; continue; }
+            if (cops[ci] === OP_DEFER) { packBlock(cprog, ci); cimg = cprog.imgArgs; }
             var cop = cops[ci];
             if (cop === OP_IF) {
                 var cres = condition(interp, ckinds[ci], cc.parameters, childEventId, tmpVars);
@@ -4187,6 +4232,7 @@ function applyCompiledEvents(GI, skipStock, mzExec, enterPure, exitPure, sync) {
         while (i < n) {
             command = list[i];
             if (command !== cmds[i]) { prog = compile(list); ops = prog.ops; kinds = prog.kinds; skips = prog.skip; cmds = prog.cmds; n = prog.n; continue; }
+            if (ops[i] === OP_DEFER) packBlock(prog, i);
             if ((!tActive || !tPure) && (nativeStepProgShadow || nativeStepProg) && prog.argI32 && list.length === n) {
                 var nf = 0;
                 if (nativeStepProgShadow) {
@@ -4209,6 +4255,7 @@ function applyCompiledEvents(GI, skipStock, mzExec, enterPure, exitPure, sync) {
                     if (i >= n) break;
                     command = list[i];
                     if (command !== cmds[i]) { prog = compile(list); ops = prog.ops; kinds = prog.kinds; skips = prog.skip; cmds = prog.cmds; n = prog.n; continue; }
+                    if (ops[i] === OP_DEFER) packBlock(prog, i);
                 }
             }
             var op = ops[i];

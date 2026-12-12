@@ -19,6 +19,16 @@ function check(native) {
     function verify(commands) {
         const list = commands.map(([code, indent]) => ({code, indent, parameters: [0, 17, 1]}));
         const program = env.compile(list);
+        if (list.length >= 768) {
+            assert(program.ops.every(op => op === env.OP_DEFER));
+            // Simulate reaching a later block first after a native branch.
+            env.packBlock(program, list.length - 1);
+            assert.equal(program.ops[0], env.OP_DEFER);
+            for (let i = list.length - 1; i >= 0; i--) {
+                if (program.ops[i] === env.OP_DEFER) env.packBlock(program, i);
+            }
+            assert(!program.ops.includes(env.OP_DEFER));
+        }
         for (let i = 0; i < list.length; i++) {
             const c = list[i];
             if (c.code !== 111 && c.code !== 411) {
@@ -44,6 +54,9 @@ function check(native) {
     verify([[111,0],[111,1],[0,2],[411,1],[0,2],[412,1],[0,0]]);
     verify([[111,0],[411,1],[111,3],[0,2]]);
     verify(Array.from({length:512}, (_,i) => [111,i]).concat([[0,0]]));
+    verify(Array.from({length:1024}, (_,i) => [111,i]).concat([[0,0]]));
+    verify(Array.from({length:769}, (_,i) => [111,i]));
+    verify(Array.from({length:768}, (_,i) => [i % 11 ? 411 : 111,i % 9]));
     let seed = 1729;
     function random() {
         seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
