@@ -7,6 +7,7 @@
 
 #include "jsbridge.h"
 #include "canvas2d.h"
+#include "mv_bitmap_text.h"
 #include "apng_player.h"
 #ifdef VITA
 #include "audio.h"   // outside namespace jsbridge: it declares vita_audio::
@@ -1052,6 +1053,18 @@ CTX_IMPL(reset)
     JSValue owners = JS_GetPropertyStr(ctx, this_val, "__patternOwnerStack");
     if (JS_IsArray(ctx, owners)) JS_SetPropertyStr(ctx, owners, "length", JS_NewUint32(ctx, 0));
     JS_FreeValue(ctx, owners);
+    return JS_UNDEFINED;
+}
+CTX_IMPL(__hrpgBitmapText)
+    dom::Canvas *c = getCanvas(ctx, this_val);
+    if (!c || argc < 9) return JS_UNDEFINED;
+    double x, y, width, thickness;
+    if (JS_ToFloat64(ctx, &x, argv[1]) || JS_ToFloat64(ctx, &y, argv[2]) ||
+        JS_ToFloat64(ctx, &width, argv[3]) || JS_ToFloat64(ctx, &thickness, argv[7]))
+        return JS_EXCEPTION;
+    canvas2d::drawBitmapText(c, toStr(ctx, argv[0]), (float)x, (float)y,
+                            (float)width, toStr(ctx, argv[4]), toStr(ctx, argv[5]),
+                            toStr(ctx, argv[6]), (float)thickness, toStr(ctx, argv[8]));
     return JS_UNDEFINED;
 }
 CTX_IMPL(fillText)
@@ -7215,6 +7228,7 @@ static const JSCFunctionListEntry g_contextProto[] = {
     JS_CFUNC_DEF("scale", 2, js_ctx_scale),
     JS_CFUNC_DEF("translate", 2, js_ctx_translate),
     JS_CFUNC_DEF("createPattern", 2, js_ctx_createPattern),
+    JS_CFUNC_DEF("__hrpgBitmapText", 9, js_ctx___hrpgBitmapText),
     JS_CFUNC_DEF("fillText", 3, js_ctx_fillText),
     JS_CFUNC_DEF("strokeText", 3, js_ctx_strokeText),
     JS_CFUNC_DEF("measureText", 1, js_ctx_measureText),

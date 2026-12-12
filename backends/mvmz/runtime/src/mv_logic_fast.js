@@ -2653,6 +2653,56 @@ function __hrpgApplyLogicFast() {
         console.log('[logic-fast] scalar MV palette reads on');
     }
 
+    // Keep the YEP wrapper's own position rounding. Fuse only the exact
+    // stock text sequence, and honor plugins overriding either drawing pass.
+    if (typeof Bitmap !== 'undefined') {
+        var textOwner = Bitmap.prototype, textKey = 'drawText';
+        if (typeof Yanfly !== 'undefined' && Yanfly && Yanfly.Core &&
+            srcLet(textOwner.drawText) === 'function(text,x,y,mW,l,align){x=Math.floor(x);y=Math.floor(y);if(mW<0)mW=0;mW=Math.floor(mW);l=Math.floor(l);Yanfly.Core.Bitmap_drawText.call(this,text,x,y,mW,l,align);}') {
+            textOwner = Yanfly.Core;
+            textKey = 'Bitmap_drawText';
+        }
+        var drawStock = textOwner[textKey];
+        var outlineStock = Bitmap.prototype._drawTextOutline, bodyStock = Bitmap.prototype._drawTextBody;
+        if (srcLet(drawStock) === "function(text,x,y,maxWidth,lineHeight,align){if(text!==undefined){vartx=x;varty=y+lineHeight-(lineHeight-this.fontSize*0.7)/2;varcontext=this._context;varalpha=context.globalAlpha;maxWidth=maxWidth||0xffffffff;if(align==='center'){tx+=maxWidth/2;}if(align==='right'){tx+=maxWidth;}context.save();context.font=this._makeFontNameText();context.textAlign=align;context.textBaseline='alphabetic';context.globalAlpha=1;this._drawTextOutline(text,tx,ty,maxWidth);context.globalAlpha=alpha;this._drawTextBody(text,tx,ty,maxWidth);context.restore();this._setDirty();}}" &&
+            srcLet(outlineStock) === "function(text,tx,ty,maxWidth){varcontext=this._context;context.strokeStyle=this.outlineColor;context.lineWidth=this.outlineWidth;context.lineJoin='round';context.strokeText(text,tx,ty,maxWidth);}" &&
+            srcLet(bodyStock) === 'function(text,tx,ty,maxWidth){varcontext=this._context;context.fillStyle=this.textColor;context.fillText(text,tx,ty,maxWidth);}') {
+            var textMethods = null;
+            function nativeTextMethods(c) {
+                if (!textMethods) {
+                    var f = [c.save, c.restore, c.strokeText, c.fillText];
+                    for (var j = 0; j < f.length; ++j)
+                        if (typeof f[j] !== 'function' ||
+                            Function.prototype.toString.call(f[j]).indexOf('[native code]') < 0) return false;
+                    textMethods = f;
+                }
+                return c.save === textMethods[0] && c.restore === textMethods[1] &&
+                    c.strokeText === textMethods[2] && c.fillText === textMethods[3];
+            }
+            textOwner[textKey] = function(text, x, y, maxWidth, lineHeight, align) {
+                if (text === undefined) return;
+                var c = this._context;
+                if (this._drawTextOutline !== outlineStock || this._drawTextBody !== bodyStock ||
+                    !c || typeof c.__hrpgBitmapText !== 'function' ||
+                    (typeof text !== 'string' && typeof text !== 'number') ||
+                    typeof x !== 'number' || typeof y !== 'number' || typeof lineHeight !== 'number' ||
+                    (maxWidth !== undefined && typeof maxWidth !== 'number') ||
+                    (align !== undefined && typeof align !== 'string') ||
+                    typeof this.textColor !== 'string' || typeof this.outlineColor !== 'string' ||
+                    typeof this.outlineWidth !== 'number' || !nativeTextMethods(c))
+                    return drawStock.apply(this, arguments);
+                var tx = x, ty = y + lineHeight - (lineHeight - this.fontSize * 0.7) / 2;
+                maxWidth = maxWidth || 0xffffffff;
+                if (align === 'center') tx += maxWidth / 2;
+                if (align === 'right') tx += maxWidth;
+                c.__hrpgBitmapText(text, tx, ty, maxWidth, this._makeFontNameText(), align,
+                                   this.outlineColor, this.outlineWidth, this.textColor);
+                this._setDirty();
+            };
+            console.log('[logic-fast] stock MV text in one canvas call on');
+        }
+    }
+
     // J. Bitmap.adjustTone in C. Every window tints its background with it
     // (getImageData, a JS loop over every pixel, putImageData: ~40 ms per
     // window on the Vita). The native call gives the same pixels; see
