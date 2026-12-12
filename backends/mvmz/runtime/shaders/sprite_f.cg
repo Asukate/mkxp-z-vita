@@ -1,0 +1,8 @@
+// Sprite batches read premultiplied canvas pixels. Keep them
+// premultiplied through globalAlpha and into the fixed-function blend.
+uniform sampler2D uTex;
+uniform float uAlpha;
+
+float4 main(float2 uv : TEXCOORD0) : COLOR {
+    return tex2D(uTex, uv) * uAlpha;
+}

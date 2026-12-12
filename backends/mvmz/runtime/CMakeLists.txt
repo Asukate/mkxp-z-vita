@@ -470,6 +470,7 @@ if(VITA)
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/canvas_v.gxp=shaders/canvas_v.gxp
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/solid_f.gxp=shaders/solid_f.gxp
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/texture_f.gxp=shaders/texture_f.gxp
+                -a ${CMAKE_SOURCE_DIR}/shaders/bin/sprite_f.gxp=shaders/sprite_f.gxp
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/text_f.gxp=shaders/text_f.gxp
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/gradient_f.gxp=shaders/gradient_f.gxp
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/tint_f.gxp=shaders/tint_f.gxp

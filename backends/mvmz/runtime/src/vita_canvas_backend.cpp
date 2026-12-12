@@ -591,6 +591,7 @@ struct Program {
 
 static Program g_solidProgram;
 static Program g_textureProgram;
+static Program g_spriteProgram;
 static Program g_gradientProgram;
 static Program g_textProgram;
 static Program g_tintProgram;
@@ -1690,7 +1691,17 @@ static bool applyBlend(dom::Gco gco) {
     }
 }
 
-static bool applyImageBlend(dom::Gco gco, bool &premultiplyRgb) {
+static bool applyImageBlend(dom::Gco gco, bool &premultiplyRgb, bool premultiplied = false) {
+    // For source-over and additive sprites, a premultiplied texture can
+    // reach the blend unit directly. Other supported image modes already
+    // consume premultiplied RGB or ignore source RGB (destination-in).
+    if (premultiplied && (gco == dom::Gco::SOURCE_OVER || gco == dom::Gco::LIGHTER)) {
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ONE, gco == dom::Gco::SOURCE_OVER ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE);
+        premultiplyRgb = true;
+        return true;
+    }
     premultiplyRgb = false;
     if (applyBlend(gco)) return true;
 
@@ -4666,6 +4677,8 @@ public:
     // which then takes the ordinary per-item route.
     size_t drawImageRun(dom::Canvas *dst, const canvas2d::DrawItem *items, size_t n) override {
         if (dst->preferCpu || (int64_t)dst->width * dst->height < 262144) return 0;
+        const bool premultiplied = g_spriteProgram.handle != 0;
+        const Program &program = premultiplied ? g_spriteProgram : g_textureProgram;
         const uint64_t tRun0 = tex16NowUs();
         uint64_t ensureUs = 0;
         uint64_t uploadUs = 0;
@@ -4691,11 +4704,11 @@ public:
         auto flush = [&]() {
             if (verts.empty()) return;
             const int count = (int)(verts.size() / 4);
-            glEnableVertexAttribArray(g_textureProgram.pos);
-            glVertexAttribPointer(g_textureProgram.pos, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), verts.data());
-            if (g_textureProgram.uv >= 0) {
-                glEnableVertexAttribArray(g_textureProgram.uv);
-                glVertexAttribPointer(g_textureProgram.uv, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), verts.data() + 2);
+            glEnableVertexAttribArray(program.pos);
+            glVertexAttribPointer(program.pos, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), verts.data());
+            if (program.uv >= 0) {
+                glEnableVertexAttribArray(program.uv);
+                glVertexAttribPointer(program.uv, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), verts.data() + 2);
             }
             glDrawArrays(GL_TRIANGLES, 0, count);
             canvas2d::noteBatchGlDraw();
@@ -4770,28 +4783,28 @@ public:
                 begun = true;
                 applyClip(dst);
                 buildCanvasProjection(dst->width, dst->height, proj);
-                glUseProgram(g_textureProgram.handle);
-                glUniformMatrix4fv(g_textureProgram.wvp, 1, GL_FALSE, proj);
+                glUseProgram(program.handle);
+                glUniformMatrix4fv(program.wvp, 1, GL_FALSE, proj);
             } else if (g_boundFb != target->framebuffer) {
                 // uploadCpu() may unbind g_boundFb if vitaGL renames a source FBO attachment.
                 const uint64_t tTg0 = tex16NowUs();
                 if (!beginTarget(dst, *target)) break;
                 targetUs += tex16NowUs() - tTg0;
                 applyClip(dst);
-                glUseProgram(g_textureProgram.handle);
-                glUniformMatrix4fv(g_textureProgram.wvp, 1, GL_FALSE, proj);
+                glUseProgram(program.handle);
+                glUniformMatrix4fv(program.wvp, 1, GL_FALSE, proj);
                 stateSet = false;
             }
             const GLint filter = source->texW ? GL_LINEAR : GL_NEAREST;
             if (!stateSet || it.gco != curGco) {
                 bool premul = false;
                 flush();
-                if (!applyImageBlend(it.gco, premul)) break;
+                if (!applyImageBlend(it.gco, premul, premultiplied)) break;
                 curGco = it.gco;
                 if (!stateSet || premul != curPremul) {
                     curPremul = premul;
-                    if (g_textureProgram.rgbPremultiply >= 0)
-                        glUniform1f(g_textureProgram.rgbPremultiply, premul ? 1.0f : 0.0f);
+                    if (program.rgbPremultiply >= 0)
+                        glUniform1f(program.rgbPremultiply, premul ? 1.0f : 0.0f);
                 }
             }
             if (!stateSet || source->texture != curTex || filter != curFilter) {
@@ -4804,7 +4817,7 @@ public:
             }
             if (!stateSet || it.alpha != curAlpha) {
                 flush();
-                glUniform1f(g_textureProgram.alpha, it.alpha);
+                glUniform1f(program.alpha, it.alpha);
                 curAlpha = it.alpha;
             }
             stateSet = true;
@@ -5979,6 +5992,14 @@ void install() {
         destroyProgram(g_textProgram);
         return;
     }
+    if (buildProgram(g_spriteProgram, "app0:/shaders/sprite_f.gxp", true) &&
+        g_spriteProgram.wvp >= 0 && g_spriteProgram.pos >= 0 &&
+        g_spriteProgram.uv >= 0 && g_spriteProgram.alpha >= 0) {
+        cbLog("[gpu-canvas] premultiplied sprite batches ready\n");
+    } else {
+        destroyProgram(g_spriteProgram);
+        cbLog("[gpu-canvas] sprite_f.gxp unavailable; using texture shader\n");
+    }
     if (buildProgram(g_tintProgram, "app0:/shaders/tint_f.gxp", false, false, true)) {
         cbLog("[gpu-canvas] single-pass GPU tint shader ready\n");
     } else {
@@ -6001,6 +6022,7 @@ void shutdown() {
     destroyProgram(g_gradientProgram);
     destroyProgram(g_textProgram);
     destroyProgram(g_tintProgram);
+    destroyProgram(g_spriteProgram);
     if (g_radialFalloffTex) {
         glDeleteTextures(1, &g_radialFalloffTex);
         g_radialFalloffTex = 0;
