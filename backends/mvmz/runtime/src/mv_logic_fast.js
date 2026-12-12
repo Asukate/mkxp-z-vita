@@ -6506,24 +6506,39 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
             srcLet(statusAppeared) === 'function(){return!this.isHidden();}' &&
             srcLet(statusHidden) === 'function(){returnthis._hidden;}' &&
             srcLet(statusRequested) === 'function(){returnthis._statusRefreshRequested;}') {
-            statusWindow.updateStatusRequests = function() {
-                if (BattleManager._victoryPhase) return;
+            function visibleStatusMembers(checkRefresh) {
                 var party = $gameParty, ids = party._actors, actors = $gameActors;
                 if (party.battleMembers !== statusMembers || party.allMembers !== statusAll ||
                     party.maxBattleMembers !== statusLimit || actors.actor !== statusActor ||
                     !Array.isArray(ids) || ids.constructor !== Array || ids.length > 4 ||
                     ids.map !== Array.prototype.map || !Array.isArray(actors._data))
-                    return statusRequests.call(this);
+                    return -1;
+                var count = 0;
                 for (var i = 0; i < ids.length; i++) {
                     var id = ids[i];
-                    if (typeof id !== 'number') return statusRequests.call(this);
+                    if (typeof id !== 'number') return -1;
                     var actor = actors._data[id];
                     if (!actor || !$dataActors[id] || actor.isAppeared !== statusAppeared ||
-                        actor.isHidden !== statusHidden || actor.isStatusRefreshRequested !== statusRequested ||
-                        (!actor._hidden && actor._statusRefreshRequested))
-                        return statusRequests.call(this);
+                        actor.isHidden !== statusHidden) return -1;
+                    if (actor._hidden) continue;
+                    if (checkRefresh && (actor.isStatusRefreshRequested !== statusRequested ||
+                        actor._statusRefreshRequested)) return -1;
+                    count++;
                 }
+                return count;
+            }
+            statusWindow.updateStatusRequests = function() {
+                if (!BattleManager._victoryPhase && visibleStatusMembers(true) < 0)
+                    return statusRequests.call(this);
             };
+            // Arrow layout also asks for the party length every update.
+            var statusSize = statusWindow.maxItems;
+            if (srcLet(statusSize) === 'function(){return$gameParty.battleMembers().length;}') {
+                statusWindow.maxItems = function() {
+                    var n = visibleStatusMembers(false);
+                    return n < 0 ? statusSize.call(this) : n;
+                };
+            }
             console.log('[logic-fast] YEP clean battle status check on');
         }
     }
