@@ -46,6 +46,60 @@ module HardRPGCompat
   end
 end
 
+# Zeus Video Player uses Win32 MCI even on XP. Didnapper also gates its
+# opening movie on mswin in Main. Change just the condition around a lone
+# WMV call, leaving other platform checks and the original line numbers alone.
+module HardRPGZeusWMV
+  def self.arguments(node, receiver, name)
+    return unless node&.type == :CALL
+    target, method, args = node.children
+    return unless method == name && target.type == :CONST && target.children.first == receiver
+    args.children.compact if args&.type == :LIST
+  end
+
+  def self.open_guard(source)
+    return unless source.include?('mswin') && source.include?('play_movie')
+    lines = nil
+    HardRPGSpacedCall.walk(RubyVM::AbstractSyntaxTree.parse(source)) do |node|
+      next unless node.type == :IF
+      test, body, other = node.children
+      next if other || test.first_lineno != test.last_lineno
+      platform = arguments(test, :RUBY_PLATFORM, :include?)
+      next unless platform&.size == 1 && platform.first.type == :STR && platform.first.children.first == 'mswin'
+      movie = arguments(body, :Graphics, :play_movie)
+      next unless movie && movie.first.type == :STR && movie.first.children.first.match?(/\.wmv\z/i)
+      next unless movie.size <= 3 && movie.drop(1).all? { |arg| %i[TRUE FALSE].include?(arg.type) }
+      lines ||= source.lines.map(&:b)
+      lines[test.first_lineno - 1][test.first_column...test.last_column] = 'true'
+    end
+    lines&.join&.force_encoding(source.encoding)
+  rescue SyntaxError, StandardError
+    nil
+  end
+end
+
+HardRPGCompat.add('Zeus WMV playback') do
+  next false unless defined?(Graphics::ZVP_OldAviMode) && Graphics.respond_to?(:__hardrpg_play_wmv) &&
+                    Graphics.respond_to?(:play_movie) && $imported.is_a?(Hash) && $imported[:Zeus_Video_Player]
+  original = Graphics.method(:play_movie)
+  next false unless original.source_location&.first == $imported[:Zeus_Video_Player]
+  # Bypass the entire MCI method, including its ensure block. Zeus's
+  # second argument is cancellable, not the native player's volume.
+  Graphics.define_singleton_method(:play_movie) do |filename, *options|
+    if filename.is_a?(String) && filename.match?(/\.wmv\z/i) && options.size <= 2
+      __hardrpg_play_wmv(filename, 100, options.fetch(0, true))
+    else
+      original.call(filename, *options)
+    end
+  end
+  main = $RGSS_SCRIPTS.last if $RGSS_SCRIPTS.is_a?(Array)
+  if main.is_a?(Array) && main[1] == 'Main' && main[3].is_a?(String)
+    fixed = HardRPGZeusWMV.open_guard(main[3])
+    main[3] = fixed if fixed
+  end
+  true
+end
+
 # HZM QuickSkill can finish the battle inside next_command. If the actor
 # cannot act again (e.g. a self-stun), the plugin then calls the original
 # command selector. That can start a turn after battle_end cleared the phase,
@@ -649,21 +703,28 @@ module HardRPGOrphanSweep
     end
   end
 
-  module Note
-    def initialize(*args, &block)
-      super
-      HardRPGOrphanSweep.note(self)
-    end
-  end
-
-  module Transition
-    def transition(*args, &block)
-      HardRPGOrphanSweep.sweep
-      super
-    end
-  end
 end
 unless $hardrpg_orphan_sweep == false
-  [:Sprite, :Plane, :Window].each { |c| Object.const_get(c).prepend(HardRPGOrphanSweep::Note) if Object.const_defined?(c) }
-  Graphics.singleton_class.prepend(HardRPGOrphanSweep::Transition)
+  # Games alias these methods after preloads (Didnapper's F12 pause).
+  # With prepend, their alias captures our wrapper and super calls their
+  # replacement, which calls the alias again. Capture the native method once.
+  %i[Sprite Plane Window].each do |name|
+    next unless Object.const_defined?(name)
+    Object.const_get(name).class_eval do
+      next if private_method_defined?(:hardrpg_orphan_initialize)
+      alias hardrpg_orphan_initialize initialize
+      def initialize(...)
+        hardrpg_orphan_initialize(...)
+        HardRPGOrphanSweep.note(self)
+      end
+    end
+  end
+  Graphics.singleton_class.class_eval do
+    next unless method_defined?(:transition) && !method_defined?(:hardrpg_orphan_transition)
+    alias hardrpg_orphan_transition transition
+    def transition(...)
+      HardRPGOrphanSweep.sweep
+      hardrpg_orphan_transition(...)
+    end
+  end
 end

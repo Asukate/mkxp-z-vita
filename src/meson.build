@@ -60,6 +60,14 @@ if host_system == 'vita'
     if get_option('vita_libdir') == '' or get_option('vita_sdk_libdir') == ''
         error('Vita dependency and SDK library directories must be supplied by scripts/build-vita.sh')
     endif
+    global_sources += files('display/wmv-player.cpp')
+    # libav's enums are 32 bits. Do not change the ABI of the SDK-facing code.
+    decoder = static_library('wmv-decoder', 'display/wmv-decoder.cpp',
+        cpp_args: ['-fno-short-enums', '-I' + get_option('vita_libdir') + '/../include'])
+    global_dependencies += declare_dependency(link_with: decoder)
+    foreach lib : ['avformat', 'avcodec', 'swresample', 'avutil']
+        global_dependencies += compilers['cpp'].find_library(lib, dirs: get_option('vita_libdir'), static: true)
+    endforeach
     global_args += '-DMKXPZ_VITA_FLUIDLITE'
     global_dependencies += compilers['cpp'].find_library('fluidlite', dirs: vita_libdir, static: true, required: true)
     vita_gl = compilers['cpp'].find_library('vitaGL', dirs: vita_libdir, static: true, required: true)

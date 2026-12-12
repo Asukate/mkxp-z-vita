@@ -1702,6 +1702,10 @@ void graphicsBindingInit()
     //if (rgssVer >= 3)
     //{
     _rb_define_module_function(module, "play_movie", graphicsPlayMovie);
+#ifdef __vita__
+    // Remains available even when a Windows plugin replaces Graphics.play_movie.
+    _rb_define_module_function(module, "__hardrpg_play_wmv", graphicsPlayMovie);
+#endif
     //}
     
     INIT_GRA_PROP_BIND( Fullscreen,       "fullscreen"         );

@@ -21,6 +21,9 @@
  */
 
 #include "graphics.h"
+#ifdef __vita__
+#include "wmv-player.h"
+#endif
 #include <atomic>
 #include "performance-overlay.h"
 #include "fast-forward.h"
@@ -3229,6 +3232,52 @@ bool Graphics::updateMovieInput(Movie *movie) {
 }
 
 void Graphics::playMovie(const char *filename, int volume_, bool skippable) {
+#ifdef __vita__
+    const char *extension = strrchr(filename, '.');
+    if (extension && strcasecmp(extension, ".wmv") == 0) {
+        // Play independently of the RGSS scene, even between freeze and
+        // transition. Alternate uploads while the GPU presents the last frame.
+        struct Frames {
+            GraphicsPrivate *state;
+            TEXFBO textures[2]{};
+            int count = 0;
+            ~Frames() {
+                for (int i = 0; i < std::min(2, count); ++i)
+                    TEXFBO::fini(textures[i]);
+                state->fpsLimiter.resetFrameAdjust();
+            }
+        } frames{p};
+        hardrpg::showWmv(filename, volume_, skippable, [&](uint8_t *rgba, int w, int h) {
+            p->checkSyncLock();
+            p->checkResize();
+            TEXFBO &frame = frames.textures[frames.count % 2];
+            if (frames.count < 2) {
+                TEXFBO::init(frame);
+                TEXFBO::allocEmpty(frame, w, h);
+                TEXFBO::linkFBO(frame);
+            }
+            ++frames.count;
+            TEX::bind(frame.tex);
+            TEX::uploadSubImage(0, 0, w, h, rgba, GL_RGBA);
+            double scale = std::min(double(p->scSize.x)/w, double(p->scSize.y)/h);
+            int dw = int(w*scale+0.5), dh = int(h*scale+0.5);
+            int x = p->scOffset.x + (p->scSize.x-dw)/2;
+            int y = p->scOffset.y + (p->scSize.y-dh)/2;
+            IntRect source(0, 0, w, h);
+            int mode = GLMeta::blitScaleIsSpecial(p->integerScaleBuffer, false,
+                                                  IntRect(0, 0, dw, dh), frame, source);
+            GLMeta::blitBeginScreen(p->winSize, mode);
+            GLMeta::blitSource(frame, mode);
+            FBO::clear();
+            GLMeta::blitRectangle(source, IntRect(x, y+dh, dw, -dh), GLMeta::smoothFilter(mode));
+            GLMeta::blitEnd();
+            SDL_GL_SwapWindow(p->threadData->window);
+            p->threadData->ethread->notifyFrame();
+        });
+        return;
+    }
+
+#endif
     if (shState->config().enableHires) {
         Debug() << "BUG: High-res Graphics playMovie not implemented";
     }

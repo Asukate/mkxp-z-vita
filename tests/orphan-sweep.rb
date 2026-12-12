@@ -17,7 +17,15 @@ class Sprite
   def disposed? = @disposed
 end
 module Graphics
-  def self.transition(*) = nil
+  def self.transition(*args) = args
+end
+class Plane
+  attr_reader :viewport
+  def initialize(viewport) = @viewport = viewport
+end
+class Window
+  attr_reader :viewport
+  def initialize(viewport) = @viewport = viewport
 end
 module SceneManager
   @stack = []
@@ -33,6 +41,22 @@ require_relative '../launcher/rgss_extensions'
 def check(label, ok)
   raise "#{label} failed" unless ok
 end
+
+# Didnapper's F12 script aliases transition AFTER the engine preloads. Games
+# also wrap the constructors this way. Each alias must reach the native method.
+class << Graphics
+  alias_method :pause_transition, :transition
+  def transition(...) = pause_transition(...)
+end
+[Sprite, Plane, Window].each do |klass|
+  klass.class_eval do
+    alias_method :game_initialize, :initialize
+    def initialize(...) = game_initialize(...)
+  end
+end
+check('game transition receives arguments and result', Graphics.transition(20) == [20])
+check('plane alias reaches initialize', Plane.new(4).viewport == 4)
+check('window alias reaches initialize', Window.new(5).viewport == 5)
 
 class Scene_Map
   attr_reader :hud

@@ -12,6 +12,7 @@ in source. The source paths below refer to the matching source distribution.
 | Mbed TLS 3.6.5 | VitaSDK library used by the launcher HTTPS client; GPL-2.0-or-later choice of its dual license. Copyright The Mbed TLS Contributors. Source: https://github.com/Mbed-TLS/mbedtls/tree/mbedtls-3.6.5, [GPL text](COPYING). |
 | Mozilla CA certificate bundle | Mozilla certificate data, extracted by curl on 2026-09-25; MPL-2.0 [license](LICENSES/MPL-2.0.txt). Bundle: `assets/ca-certificates.crt`, SHA-256 a41b5d356aea97a529fe27e0f7316d2f9d946d75927476cf9cf1b90637d00505. Source/extraction: https://curl.se/docs/caextract.html. |
 | FluidLite 1.2.2 | Native Vita MIDI synthesis; Robin Lobel and FluidSynth authors. LGPL-2.1-or-later, [notice](LICENSES/FluidLite.txt), with [LGPL-3.0](LICENSES/LGPL-3.0.txt) supplied for the later-version option. VitaSDK source commit `4a01cf1c67419e71da971d209f2855bbf4f3bab8`: https://github.com/divideconcept/FluidLite/tree/4a01cf1c67419e71da971d209f2855bbf4f3bab8. |
+| FFmpeg 7.1.3 | RGSS movie playback uses static libavformat, libavcodec, libswresample and libavutil. Copyright the FFmpeg developers, [LGPL-2.1-or-later](LICENSES/LGPL-2.1.txt). [Source archive](https://ffmpeg.org/releases/ffmpeg-7.1.3.tar.xz), [build recipe](scripts/bootstrap-ffmpeg-vita.sh) and [Vita patch](scripts/ffmpeg-vita.patch) limiting transforms to 8192 samples. This software is based in part on the work of the Independent JPEG Group. The IJG source files in FFmpeg are unchanged. |
 | TimGM6mb SoundFont | Default General MIDI bank, Copyright Tim Brechbill and David Bolton, GPL-2.0-only. [Notice and source hashes](LICENSES/TimGM6mb.txt). Unmodified editable SoundFont source included in `assets/TimGM6mb.sf2`. |
 | Ruby 3.1 | Bundled source snapshot under `deps/vendor/`; Ruby license and alternative BSD terms in its `COPYING` and `BSDL`. The Vita patch is included in `deps/`. |
 | SDL-derived headers | SDL 2.30.0, zlib license: [LICENSE-SDL.txt](deps/vendor/vita-sdl2-shim/LICENSE-SDL.txt). |
@@ -43,7 +44,7 @@ PhysicsFS (zlib), uchardet (MPL-1.1 / GPL / LGPL), and libiconv (LGPL).
 
 The VPK includes this document as `THIRD-PARTY-NOTICES.md` and the following
 files under `licenses/`: `GPL-2.0.txt` (the engine's `COPYING`), `GPL-3.0.txt`,
-`LGPL-3.0.txt`, `Liberation.txt`, `Kosugi.txt`, `math-neon.txt`, `libnsgif.txt`, `curl.txt`, `MPL-2.0.txt`, `FluidLite.txt`, `TimGM6mb.txt`, `Rajdhani.txt` and `Vita-illustration.txt`. Other
+`LGPL-2.1.txt`, `LGPL-3.0.txt`, `Liberation.txt`, `Kosugi.txt`, `math-neon.txt`, `libnsgif.txt`, `curl.txt`, `MPL-2.0.txt`, `FluidLite.txt`, `TimGM6mb.txt`, `Rajdhani.txt` and `Vita-illustration.txt`. Other
 component notices remain in their source files or dependency source trees.
 The matching source revision, patches, dependency lock, and build recipes
 must accompany binary distribution. The repository includes no commercial game

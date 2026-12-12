@@ -184,6 +184,7 @@ VPK="$OUT/HardRPG-$TITLE_ID-$PROFILE.vpk"
     -a "$ROOT/THIRD-PARTY-NOTICES.md=THIRD-PARTY-NOTICES.md" \
     -a "$ROOT/COPYING=licenses/GPL-2.0.txt" \
     -a "$ROOT/LICENSES/GPL-3.0.txt=licenses/GPL-3.0.txt" \
+    -a "$ROOT/LICENSES/LGPL-2.1.txt=licenses/LGPL-2.1.txt" \
     -a "$ROOT/LICENSES/LGPL-3.0.txt=licenses/LGPL-3.0.txt" \
     -a "$ROOT/LICENSES/Liberation.txt=licenses/Liberation.txt" \
     -a "$ROOT/LICENSES/Kosugi.txt=licenses/Kosugi.txt" \

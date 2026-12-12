@@ -54,6 +54,7 @@ cpp_args = ['-marm', '-mcpu=cortex-a9', '-mfpu=neon', '-mfloat-abi=hard', '-O3',
 cpp_link_args = ['-Wl,-q', '-Wl,--allow-multiple-definition', '-L$PREFIX/lib']
 EOF2
 
+bash "$SCRIPT_DIR/bootstrap-ffmpeg-vita.sh" "$WS" "$JOBS"
 bash "$SCRIPT_DIR/bootstrap-release-network.sh" "$WS" "$JOBS"
 NETWORK="$WS/release-network/prefix/lib"
 if [[ ! -f "$BUILD/build.ninja" ]]; then
