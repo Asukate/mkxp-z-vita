@@ -7,6 +7,7 @@
 // mv_natives.js skips itself when __mvNatives is absent.
 #include "lazy_json.h"
 #include "event_list_cache.h"
+#include "event_command_json.h"
 
 #if defined(VITA) || defined(__vita__)
 #include <psp2/io/fcntl.h>
@@ -14,6 +15,7 @@
 #endif
 #include <cstdio>
 #include <cstring>
+#include <new>
 #include <string>
 #include <vector>
 #include "mv_natives.h"
@@ -48,24 +50,8 @@ inline size_t skipWs(const char *s, size_t i, size_t n) {
     while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
     return i;
 }
-inline size_t skipString(const char *s, size_t i, size_t n) {
-    for (++i; i < n; ++i) {
-        if (s[i] == '\\') { ++i; continue; }
-        if (s[i] == '"') return i + 1;
-    }
-    return n;
-}
-size_t skipValue(const char *s, size_t i, size_t n) {
-    int depth = 0;
-    while (i < n) {
-        const char c = s[i];
-        if (c == '"') { i = skipString(s, i, n); continue; }
-        if (c == '[' || c == '{') ++depth;
-        else if ((c == ']' || c == '}') && --depth == 0) return i + 1;
-        ++i;
-    }
-    return n;
-}
+using command_json::skipString;
+using command_json::skipValue;
 
 // __hrpgLazyJsonRead(path, offset, length): parse one list from the file.
 JSValue jsRead(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
@@ -140,12 +126,36 @@ JSValue jsRead(JSContext *ctx, JSValueConst, int argc, JSValueConst *argv) {
     }
     JS_FreeCString(ctx, path);
     ++g_stats.materialized;
+    // The internal getter opts into triples. Direct three-argument calls
+    // still return command objects, as do nonstandard or small lists.
+    if (argc >= 4 && JS_IsBool(argv[3]) && JS_ToBool(ctx, argv[3])) {
+        std::string compact;
+        try {
+            if (command_json::compactCommands(buf.data(), buf.size(), compact))
+                buf.swap(compact);
+        } catch (const std::bad_alloc &) {
+            // The original JSON is intact. No temporary copy is required.
+        }
+    }
     return JS_ParseJSON(ctx, buf.data(), buf.size(), "<lazy list>");
 }
 
 const char kJs[] = R"JS(
 (function (g) {
-  var parse = JSON.parse, read = g.__hrpgLazyJsonRead, pending = [];
+  var parse = JSON.parse, readRaw = g.__hrpgLazyJsonRead, pending = [];
+  function read(path, off, len) {
+    var rows = readRaw(path, off, len, true);
+    // Deferred lists always start with a command object. Only a compact
+    // list starts with a numeric opcode. Rebuild in place, in key order.
+    if (rows && typeof rows[0] === 'number') {
+      var size = rows.length / 3;
+      for (var i = 0, j = 0; i < size; i++, j += 3) {
+        rows[i] = { code: rows[j], indent: rows[j + 1], parameters: rows[j + 2] };
+      }
+      rows.length = size;
+    }
+    return rows;
+  }
   g.__hrpgLazyJsonRegister = function (full, cut, path, offs) {
     pending.push({ full: full, cut: cut, path: path, offs: offs });
     if (pending.length > 4) pending.shift();
