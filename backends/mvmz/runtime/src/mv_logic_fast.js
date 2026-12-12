@@ -6743,11 +6743,71 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
         typeof Decrypter.decryptImg === 'function' &&
         !Decrypter.decryptImg.__hrpgUrlTagged) {
         var origDecryptImg = Decrypter.decryptImg;
+        // The stock MV loader owns its XHR privately. After decryption has
+        // sliced a distinct buffer, V8 can free the encrypted input now.
+        var tryEarlyImage = (function() {
+            if (typeof XMLHttpRequest !== 'function' || !XMLHttpRequest.prototype ||
+                typeof ArrayBuffer !== 'function' || !ArrayBuffer.prototype) return;
+            // Check the stock MV functions once. A plugin can retain or share
+            // the response, so leave custom implementations untouched.
+            function matches(fn, length, hash) {
+                var s = srcLet(fn), h = 0;
+                for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0;
+                return s.length === length && h === hash;
+            }
+            function nativeFn(fn, name) {
+                return typeof fn === 'function' &&
+                    Function.prototype.toString.call(fn).replace(/\s+/g, '') === 'function' + name + '(){[nativecode]}';
+            }
+            var d = Decrypter, a = ArrayBuffer.prototype, xhr = XMLHttpRequest;
+            var decrypt = d.decryptArrayBuffer, cut = d.cutArrayHeader, slice = a.slice;
+            var extension = d.extToEncryptExt;
+            var transfer = a.transfer, open = xhr.prototype.open, send = xhr.prototype.send;
+            if (!matches(extension, 261, 0xfc19bde0) ||
+                !matches(d.decryptImg, 669, 0xdd92f4a7) || !matches(decrypt, 698, 0x33c973f5) ||
+                !matches(cut, 62, 0x496a5a8f) || !nativeFn(transfer, 'transfer') ||
+                !nativeFn(xhr, 'XMLHttpRequest') || !nativeFn(open, 'open') ||
+                !nativeFn(send, 'send') || !nativeFn(slice, 'slice')) return;
+            console.log('[logic-fast] release stock encrypted image responses after copying');
+            return function(url, bitmap) {
+                if (this !== d || xhr !== XMLHttpRequest || xhr.prototype.open !== open || xhr.prototype.send !== send ||
+                    d !== Decrypter || d.extToEncryptExt !== extension ||
+                    d.decryptArrayBuffer !== decrypt || d.cutArrayHeader !== cut ||
+                    a.slice !== slice || a.transfer !== transfer)
+                    return origDecryptImg.apply(this, arguments);
+                var path = this.extToEncryptExt(url);
+                var request = new xhr();
+                open.call(request, 'GET', path);
+                request.responseType = 'arraybuffer';
+                send.call(request);
+                request.onload = function() {
+                    if (!(this.status < Decrypter._xhrOk)) return;
+                    var encrypted = request.response;
+                    var own = Decrypter === d && d.decryptArrayBuffer === decrypt &&
+                        d.cutArrayHeader === cut && a.slice === slice;
+                    var decoded = Decrypter.decryptArrayBuffer(encrypted);
+                    // A zero-length transfer detaches the old storage. Only
+                    // this private request owned the encrypted data. Blob receives
+                    // the independent copy made by cutArrayHeader.
+                    if (own && encrypted && decoded && encrypted !== decoded &&
+                        decoded.byteLength + 16 === encrypted.byteLength) {
+                        try { transfer.call(encrypted, 0); } catch (_) { /* V8 will collect the buffer normally. */ }
+                    }
+                    bitmap._image.src = Decrypter.createBlobUrl(decoded);
+                    bitmap._image.addEventListener('load', bitmap._loadListener = Bitmap.prototype._onLoad.bind(bitmap));
+                    bitmap._image.addEventListener('error', bitmap._errorListener = bitmap._loader || Bitmap.prototype._onError.bind(bitmap));
+                };
+                request.onerror = function() {
+                    if (bitmap._loader) bitmap._loader();
+                    else bitmap._onError();
+                };
+            };
+        }());
         Decrypter.decryptImg = function(url, bitmap) {
             if (bitmap && bitmap._image && url) {
                 bitmap._image.__hrpgUrl = url;
             }
-            return origDecryptImg.apply(this, arguments);
+            return (tryEarlyImage || origDecryptImg).apply(this, arguments);
         };
         Decrypter.decryptImg.__hrpgUrlTagged = true;
     }
