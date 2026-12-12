@@ -802,25 +802,24 @@ static void drawQuad(float x, float y, float w, float h) {
 // 960x720 MV canvas fit to 544 lines = 0.756). One bilinear tap per screen
 // pixel lands between source texels at an irregular phase, so 1-px font
 // strokes get 25-100% weight and thin text breaks up. Four taps spread over
-// the screen pixel's footprint, averaged with ordinary alpha blending (draw k
-// at alpha 1/k), behave like a box filter. Uses the precompiled canvas
-// texture shader (it has an alpha uniform), so no new GXP is needed.
+// the screen pixel's footprint, averaged with coverage 1/k at draw k, behave like
+// a box filter. Compose all four taps in one fragment program for normal
+// source-over canvases. Retain the four draws for CSS screen blending
+// and as a fallback when the presentation shader is unavailable.
 // ux0:/data/present_bilinear.flag restores the single tap for comparison.
 struct DownscaleProgram {
     GLuint handle = 0;
-    GLint wvp = -1, pos = -1, uv = -1, alpha = -1, premul = -1;
+    GLint wvp = -1, pos = -1, uv = -1, alpha = -1, premul = -1, step = -1;
+    bool tried = false;
 };
-static DownscaleProgram g_down;
-static bool g_downTried = false;
-static bool g_downOff = false;
+static DownscaleProgram g_box, g_down;
 
-static bool initDownscaleProgram() {
-    if (g_downTried) return g_down.handle != 0;
-    g_downTried = true;
-    g_downOff = fileFlagPresent("ux0:/data/present_bilinear.flag");
-    if (g_downOff) { logV("[present] 4-tap downscale off by flag\n"); return false; }
+static bool initDownscaleProgram(DownscaleProgram &p, bool singlePass) {
+    if (p.tried) return p.handle != 0;
+    p.tried = true;
     GLuint vs = vita_shader_binary::load(GL_VERTEX_SHADER, "app0:/shaders/canvas_v.gxp");
-    GLuint fs = vita_shader_binary::load(GL_FRAGMENT_SHADER, "app0:/shaders/texture_f.gxp");
+    GLuint fs = vita_shader_binary::load(GL_FRAGMENT_SHADER, singlePass ?
+        "app0:/shaders/present_box_f.gxp" : "app0:/shaders/texture_f.gxp");
     if (!vs || !fs) {
         if (vs) glDeleteShader(vs);
         if (fs) glDeleteShader(fs);
@@ -840,37 +839,62 @@ static bool initDownscaleProgram() {
         logV("[present] 4-tap downscale: link failed\n");
         return false;
     }
-    g_down.handle = prog;
-    g_down.wvp = glGetUniformLocation(prog, "wvp");
-    g_down.pos = glGetAttribLocation(prog, "aPos");
-    g_down.uv = glGetAttribLocation(prog, "aUV");
-    g_down.alpha = glGetUniformLocation(prog, "uAlpha");
-    g_down.premul = glGetUniformLocation(prog, "uRgbPremultiply");
+    p.handle = prog;
+    p.wvp = glGetUniformLocation(prog, "wvp");
+    p.pos = glGetAttribLocation(prog, "aPos");
+    p.uv = glGetAttribLocation(prog, "aUV");
+    if (singlePass) {
+        p.step = glGetUniformLocation(prog, "uStep");
+    } else {
+        p.alpha = glGetUniformLocation(prog, "uAlpha");
+        p.premul = glGetUniformLocation(prog, "uRgbPremultiply");
+    }
     glUseProgram(prog);
     glUniform1i(glGetUniformLocation(prog, "uTex"), 0);
-    if (g_down.wvp < 0 || g_down.pos < 0 || g_down.uv < 0 || g_down.alpha < 0) {
+    if (p.wvp < 0 || p.pos < 0 || p.uv < 0 || (singlePass ? p.step : p.alpha) < 0) {
         glDeleteProgram(prog);
-        g_down = {};
+        p.handle = 0;
         logV("[present] 4-tap downscale: missing uniforms\n");
         return false;
     }
-    logV("[present] 4-tap downscale ready\n");
+    logV("[present] 4-tap downscale ready (%s)\n", singlePass ? "one pass" : "four passes");
     return true;
 }
 
 // Draws the bound texture into (x,y,w,h) with four taps at +-1/4 screen pixel.
 // Returns false when unavailable; the caller then uses drawQuad.
 static bool drawQuadDownscaled(float x, float y, float w, float h,
-                               int srcW, int srcH) {
-    if (g_downOff || !initDownscaleProgram()) return false;
+                               bool screenBlend) {
+    static const bool off = fileFlagPresent("ux0:/data/present_bilinear.flag");
+    if (off) return false;
+    const float du = 1.0f / w, dv = 1.0f / h;
+    if (!screenBlend && initDownscaleProgram(g_box, true)) {
+        glUseProgram(g_box.handle);
+        glUniformMatrix4fv(g_box.wvp, 1, GL_FALSE, g_proj);
+        glUniform2f(g_box.step, 0.25f * du, 0.25f * dv);
+        const float verts[4 * 4] = {
+            x,     y,     0, 0,
+            x + w, y,     1, 0,
+            x,     y + h, 0, 1,
+            x + w, y + h, 1, 1,
+        };
+        glEnableVertexAttribArray(g_box.pos);
+        glEnableVertexAttribArray(g_box.uv);
+        glVertexAttribPointer(g_box.pos, 2, GL_FLOAT, GL_FALSE, 16, verts);
+        glVertexAttribPointer(g_box.uv, 2, GL_FLOAT, GL_FALSE, 16, verts + 2);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                            GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(g_prog);
+        return true;
+    }
+    if (!initDownscaleProgram(g_down, false)) return false;
     glUseProgram(g_down.handle);
     glUniformMatrix4fv(g_down.wvp, 1, GL_FALSE, g_proj);
     if (g_down.premul >= 0) glUniform1f(g_down.premul, 0.0f);
-    // One screen pixel in UV units, per axis.
-    const float du = 1.0f / w, dv = 1.0f / h;
     static const float offs[4][2] = {
         {-0.25f, -0.25f}, {0.25f, 0.25f}, {0.25f, -0.25f}, {-0.25f, 0.25f}};
-    (void)srcW; (void)srcH;
     glEnableVertexAttribArray(g_down.pos);
     glEnableVertexAttribArray(g_down.uv);
     for (int k = 0; k < 4; ++k) {
@@ -3464,7 +3488,7 @@ static void presentGameCanvases(bool nativeMovieBlocking) {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
 
-        if (down && drawQuadDownscaled(px, py, dw, dh, c->width, c->height)) {
+        if (down && drawQuadDownscaled(px, py, dw, dh, c->cssScreenBlend)) {
             // presented with 4-tap box filter
         } else if (up && drawQuadSharp(px, py, dw, dh,
                                        std::max(1, (int)std::ceil(c->width * texScale)),

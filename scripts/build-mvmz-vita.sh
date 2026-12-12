@@ -110,7 +110,7 @@ ASSETS=(polyfills.js rpg_update_helpers.js mv_natives.js mv_logic_fast.js mv_plu
         mz/pixi-legacy-5.2.4.min.js mz/pixi-legacy-5.3.12.min.js mz/mz_adapter_early.js mz/mz_file_store.js
         mz/mz_adapter_late.js mz/mz_canvas_screen.js mz/mz_canvas_tiles.js mz/mz_webaudio_stream.js
         mz/mz_pattern_release.js mz/mz_font_fallback.ttf
-        shaders/present_v.gxp shaders/present_f.gxp shaders/present_sharp_f.gxp shaders/canvas_v.gxp
+        shaders/present_v.gxp shaders/present_f.gxp shaders/present_sharp_f.gxp shaders/present_box_f.gxp shaders/canvas_v.gxp
         shaders/solid_f.gxp shaders/texture_f.gxp shaders/text_f.gxp shaders/gradient_f.gxp shaders/tint_f.gxp
         shaders/efk_v.gxp shaders/efk_f.gxp
         pixi7_canvas.js hrpg_fault.suprx hrpg_fault_old.suprx)

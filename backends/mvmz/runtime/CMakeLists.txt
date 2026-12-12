@@ -466,6 +466,7 @@ if(VITA)
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/present_v.gxp=shaders/present_v.gxp
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/present_f.gxp=shaders/present_f.gxp
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/present_sharp_f.gxp=shaders/present_sharp_f.gxp
+                -a ${CMAKE_SOURCE_DIR}/shaders/bin/present_box_f.gxp=shaders/present_box_f.gxp
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/canvas_v.gxp=shaders/canvas_v.gxp
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/solid_f.gxp=shaders/solid_f.gxp
                 -a ${CMAKE_SOURCE_DIR}/shaders/bin/texture_f.gxp=shaders/texture_f.gxp

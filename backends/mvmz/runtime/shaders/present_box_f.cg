@@ -1,0 +1,17 @@
+// Same four bilinear samples as the downscale passes in vita_main.cpp.
+// Canvas data is already premultiplied. Fold the passes in draw order,
+// using 1/k coverage at step k, then composite with ONE, ONE_MINUS_SRC_ALPHA.
+// This reduces to the arithmetic mean for opaque game canvases.
+uniform sampler2D uTex;
+uniform float2 uStep;
+
+float4 main(float2 uv : TEXCOORD0) : COLOR {
+    float2 diagonal = float2(uStep.x, -uStep.y);
+    half4 a = tex2D(uTex, uv - uStep);
+    half4 b = tex2D(uTex, uv + uStep);
+    half4 c = tex2D(uTex, uv + diagonal);
+    half4 d = tex2D(uTex, uv - diagonal);
+    half4 v = b * 0.5h + a * (1.0h - b.a * 0.5h);
+    v = c * (1.0h / 3.0h) + v * (1.0h - c.a * (1.0h / 3.0h));
+    return d * 0.25h + v * (1.0h - d.a * 0.25h);
+}
