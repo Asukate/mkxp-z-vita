@@ -8,6 +8,7 @@
 #include "dom_shim.h"
 #include "host_iface.h"
 #include "tex16.h"
+#include "tile_textures.h"
 #include "upscale.h"
 
 #include <vitaGL.h>
@@ -62,7 +63,7 @@ struct GpuCanvas {
     // Big decoded images: kTile x kTile textures, row-major, instead of
     // `texture`. Only drawImage reads them; any other use turns the canvas
     // back into one texture (untileCanvas).
-    std::vector<GLuint> tiles;
+    canvas2d::TileTextures tiles;
     int tileCols = 0;
     bool tiles16 = false;            // tiles hold dithered 16-bit pixels
     // A decoded image whose CPU copy (pixels or `deflated`) still matches its
@@ -162,7 +163,7 @@ static uint32_t g_memoryEvents = 0;
 static uint64_t gpuBytes(const GpuCanvas &g) {
     if ((!g.texture && g.tiles.empty()) || g.width <= 0 || g.height <= 0) return 0;
     const unsigned bpp = g.tiles.empty() ? tex16::bytesPerPixel(g.texFmt) : (g.tiles16 ? 2u : 4u);
-    if (!g.tiles.empty()) return (uint64_t)g.width * (uint64_t)g.height * bpp;
+    if (!g.tiles.empty()) return g.tiles.attributedBytes((uint64_t)g.width * g.height * bpp);
     return (uint64_t)texWidth(g) * (uint64_t)texHeight(g) * bpp;
 }
 
@@ -690,9 +691,9 @@ static void buildCanvasProjection(int width, int height, float *m) {
 }
 
 static void deleteTiles(GpuCanvas &g) {
-    if (!g.tiles.empty())
+    if (!g.tiles.empty() && !g.tiles.shared())
         glDeleteTextures((GLsizei)g.tiles.size(), g.tiles.data());
-    std::vector<GLuint>().swap(g.tiles);
+    g.tiles.reset();
     g.tileCols = 0;
     g.tiles16 = false;
 }
@@ -827,7 +828,8 @@ static bool canEvictTiledImage(const dom::Canvas *c, const GpuCanvas &g, uint32_
 // Retires every tile through the same quarantine as retireTextureOnly().
 static void retireTiledImage(GpuCanvas &g) {
     const uint32_t now = vglGetFrameNumber();
-    for (size_t i = 0; i < g.tiles.size(); ++i) {
+    const size_t retiring = g.tiles.shared() ? 0 : g.tiles.size();
+    for (size_t i = 0; i < retiring; ++i) {
         if (!g.tiles[i]) continue;
         RetiredGpuCanvas retired;
         retired.gpu.texture = g.tiles[i];
@@ -838,7 +840,7 @@ static void retireTiledImage(GpuCanvas &g) {
         retired.noReuse = true;
         g_retiredCanvases.push_back(retired);
     }
-    std::vector<GLuint>().swap(g.tiles);
+    g.tiles.reset();
     g.tileCols = 0;
     g.tiles16 = false;
     g.width = 0;
@@ -2375,7 +2377,7 @@ static void evictIdleImagesAtFrameBoundaryImpl() {
             break;
         GpuCanvas &g = g_canvases[item.second];
         const char from = g.mem;
-        const uint64_t bytes = gpuBytes(g);
+        const uint64_t bytes = g.tiles.shared() ? 0 : gpuBytes(g);
         if (preferDemote && from == 'V') {
             if (demoteVramImageToRam(g, finishedGpu)) {
                 demotedBytes += bytes;
@@ -3425,7 +3427,7 @@ public:
         }
         b.t16 = t16;
         b.fmt.assign((size_t)cols, tex16::k565);
-        g.tiles.swap(tiles);
+        g.tiles.take(std::move(tiles));
         g.tileCols = cols;
         g.tiles16 = t16;
         g.width = w;
@@ -3572,6 +3574,34 @@ public:
             forceDefer = f ? 1 : 0;
             if (f) fclose(f);
         }
+        // Reuse a resident copy before considering deferral. Deferring a
+        // duplicate would decode and upload the PNG again on the render
+        // thread when the second canvas is first drawn. Do not merge by URL
+        // or dimensions alone, and never reuse an in-progress tile build.
+        if (!forceDefer) {
+            for (const auto &entry : g_canvases) {
+                const GpuCanvas &src = entry.second;
+                if (src.width != w || src.height != h || !src.gpuValid ||
+                    !src.tiles16 || src.tileCols != cols ||
+                    src.tiles.size() != (size_t)cols * rows || !src.deflatedIsEncoded ||
+                    g_tiledBuilds.count(entry.first) ||
+                    !canvas2d::sameEncodedTiles(src.deflated, encodedData, encodedSize))
+                    continue;
+                g.tiles = src.tiles;
+                g.tileCols = cols;
+                g.tiles16 = true;
+                g.width = w;
+                g.height = h;
+                g.gpuValid = true;
+                g.cpuValid = false;
+                g.deflated = src.deflated;
+                g.deflatedIsEncoded = true;
+                g.lastSampleFrame = vglGetFrameNumber();
+                cbLog("[gpu-canvas-tile] shared c=%p from=%p %dx%d saved=%lluKB\n",
+                      (void *)c, (void *)entry.first, w, h, (unsigned long long)(need >> 10));
+                return true;
+            }
+        }
         if (forceDefer || poolFree() < need + kDeferMargin) {
             g.deflated.assign(encodedData, encodedData + encodedSize);
             g.deflatedIsEncoded = true;
@@ -3621,7 +3651,7 @@ public:
         }
         if (preferRam) vglHrpgTexturesPreferRam(GL_FALSE);
         const uint64_t upUs = tex16NowUs() - t0;
-        g.tiles.swap(tiles);
+        g.tiles.take(std::move(tiles));
         g.tileCols = cols;
         g.tiles16 = true;
         g.width = w;
