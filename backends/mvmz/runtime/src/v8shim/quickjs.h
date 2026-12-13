@@ -446,8 +446,12 @@ int JS_V8_StackSummary(char *buf, int len);
 void JS_HrpgFinalizerStats(uint64_t *us, uint32_t *count);
 // Where the shim's own messages (uncaught microtask errors) go; default stderr.
 void JS_V8_SetLogger(void (*log)(const char *msg));
-// Single-file per-game V8 code cache pack: loads once at start of bootGame,
-// serves all scripts >= 4 KB from RAM with zero SD opens, flushes atomically
-// once if updated, and frees all pack buffers before gameplay.
+// Single-file per-game V8 code cache pack: loads once at start of bootGame
+// (optionally preloaded asynchronously during GL init), serves all scripts
+// >= 4 KB from RAM with zero SD opens, serializes in RAM, and flushes in
+// large chunks on a background thread once Scene_Boot completes.
+void JS_V8_PreloadCodeCachePackAsync(const char *packKey);
 void JS_V8_BeginCodeCachePack(const char *packKey);
 void JS_V8_EndCodeCachePack(void);
+void JS_V8_TriggerPendingCodeCacheFlush(void);
+void JS_V8_WaitPendingCodeCacheFlush(void);

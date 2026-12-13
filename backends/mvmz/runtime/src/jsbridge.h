@@ -136,6 +136,7 @@ void callRescueReport(JSContext *ctx, const std::string &errorMsg);
 
 // Background script prefetch during bootGame (bounded lookahead, joined & freed on stop).
 void startScriptPrefetch(const std::vector<std::string> &paths);
+void appendScriptPrefetch(const std::vector<std::string> &paths);
 void stopScriptPrefetch();
 
 // Evaluate a JS file from the game dir (already decrypted by host fs layer).

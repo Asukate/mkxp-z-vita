@@ -212,6 +212,9 @@ void setDiagnosticsEnabled(bool enabled) { g_diagnosticsEnabled = enabled; }
 // and can create visible stalls; opt into it explicitly for a memory-pressure run.
 static int g_gcIntervalFrames = 0;
 static int loadGcInterval() {
+#ifdef VITA
+    if (!vita_mem::ux0DataMayExist("ux0:/data/runtime_gc_frames.txt")) return 0;
+#endif
     FILE *f = fopen("ux0:/data/runtime_gc_frames.txt", "rb");
     if (!f) return 0;
     char buf[24] = {0};
@@ -3793,6 +3796,7 @@ struct BgAudioXhrJob {
     std::string url;
     JSValue xhr = JS_UNDEFINED;
     host::XhrResult *result = nullptr;
+    lazy_json::PreparedXhr *lazyPrep = nullptr;
     uint64_t readUs = 0;
 };
 static SceUID g_bgAudXhrMu = -1;
@@ -3802,16 +3806,17 @@ static std::deque<BgAudioXhrJob *> g_bgAudXhrDone;
 static std::deque<BgAudioXhrJob *> g_bgEncImgDone;
 static std::deque<BgAudioXhrJob *> g_bgJsonDone;
 static size_t g_bgEncImgDoneBytes = 0;
+static size_t g_bgJsonDoneBytes = 0;
 static bool g_bgAudXhrStarted = false;
 
 // Main-thread-only staging queues for memory-bounded off-thread XHR I/O.
 static std::deque<std::pair<std::string, JSValue>> g_bgEncImgWaiting;
 static std::deque<std::pair<std::string, JSValue>> g_bgJsonWaiting;
 static size_t g_bgEncImgInFlight = 0;
-static bool g_bgJsonInFlight = false;
+static size_t g_bgJsonInFlight = 0;
 
 static void *bgAudioXhrWorkerEntry(void *) {
-    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_1);
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_2);
     sceKernelChangeThreadPriority(0, 175);
     for (;;) {
         if (g_bgAudXhrSema >= 0) sceKernelWaitSema(g_bgAudXhrSema, 1, nullptr);
@@ -3827,6 +3832,16 @@ static void *bgAudioXhrWorkerEntry(void *) {
         const uint64_t t0 = splitNowUs();
         job->result = host::xhrGet(job->url);
         job->readUs = splitNowUs() - t0;
+        if (job->kind == BgFileXhrKind::DeferredJson &&
+            job->result && job->result->status < 400 && job->result->data &&
+            job->result->size >= 256u * 1024u) {
+            const uint8_t *tp = job->result->data;
+            size_t tn = job->result->size;
+            if (tn >= 3 && tp[0] == 0xEF && tp[1] == 0xBB && tp[2] == 0xBF) {
+                tp += 3; tn -= 3;
+            }
+            job->lazyPrep = lazy_json::prepareXhrText(host::resolvePath(job->url), tp, tn);
+        }
         sceKernelLockMutex(g_bgAudXhrMu, 1, nullptr);
         if (job->kind == BgFileXhrKind::Audio) {
             g_bgAudXhrDone.push_back(job);
@@ -3835,6 +3850,8 @@ static void *bgAudioXhrWorkerEntry(void *) {
                 g_bgEncImgDoneBytes += job->result->size;
             g_bgEncImgDone.push_back(job);
         } else {
+            if (job->result && job->result->data)
+                g_bgJsonDoneBytes += job->result->size;
             g_bgJsonDone.push_back(job);
         }
         sceKernelUnlockMutex(g_bgAudXhrMu, 1);
@@ -3883,7 +3900,9 @@ static void kickBgFileXhrQueues() {
         ++g_bgEncImgInFlight;
         ++pushed;
     }
-    if (!g_bgJsonWaiting.empty() && !g_bgJsonInFlight) {
+    const size_t jsonDoneBytes = g_bgJsonDoneBytes;
+    while (!g_bgJsonWaiting.empty() && g_bgJsonInFlight < 4u &&
+           jsonDoneBytes < (4u << 20)) {
         auto item = std::move(g_bgJsonWaiting.front());
         g_bgJsonWaiting.pop_front();
         BgAudioXhrJob *job = new BgAudioXhrJob();
@@ -3891,7 +3910,7 @@ static void kickBgFileXhrQueues() {
         job->url = std::move(item.first);
         job->xhr = item.second;
         g_bgAudXhrPending.push_back(job);
-        g_bgJsonInFlight = true;
+        ++g_bgJsonInFlight;
         ++pushed;
     }
     sceKernelUnlockMutex(g_bgAudXhrMu, 1);
@@ -4303,8 +4322,11 @@ static int g_bgImgEnabled = -1;
 
 static bool bgImgAsyncEnabled() {
     if (g_bgImgEnabled < 0) {
-        g_bgImgEnabled = (!host::fileExists("ux0:/data/runtime_sync_img.flag") &&
-                          !host::fileExists("ux0:/data/runtime_tex32.flag")) ? 1 : 0;
+        const bool syncImg = vita_mem::ux0DataMayExist("ux0:/data/runtime_sync_img.flag") &&
+                             host::fileExists("ux0:/data/runtime_sync_img.flag");
+        const bool tex32 = vita_mem::ux0DataMayExist("ux0:/data/runtime_tex32.flag") &&
+                           host::fileExists("ux0:/data/runtime_tex32.flag");
+        g_bgImgEnabled = (!syncImg && !tex32) ? 1 : 0;
     }
     return g_bgImgEnabled == 1 && canvas2d::backend() != nullptr;
 }
@@ -7401,14 +7423,22 @@ static int g_sceneGcAlwaysFlag = -1;
 static int g_pressureGcEnabledFlag = -1;
 static void preloadJsRuntimeFlags() {
     if (g_sceneGcAlwaysFlag < 0) {
-        FILE *f = fopen("ux0:/data/runtime_scene_gc_always.flag", "rb");
-        g_sceneGcAlwaysFlag = f ? 1 : 0;
-        if (f) fclose(f);
+        if (!vita_mem::ux0DataMayExist("ux0:/data/runtime_scene_gc_always.flag")) {
+            g_sceneGcAlwaysFlag = 0;
+        } else {
+            FILE *f = fopen("ux0:/data/runtime_scene_gc_always.flag", "rb");
+            g_sceneGcAlwaysFlag = f ? 1 : 0;
+            if (f) fclose(f);
+        }
     }
     if (g_pressureGcEnabledFlag < 0) {
-        FILE *f = fopen("ux0:/data/runtime_no_pressure_gc.flag", "rb");
-        g_pressureGcEnabledFlag = f ? 0 : 1;
-        if (f) fclose(f);
+        if (!vita_mem::ux0DataMayExist("ux0:/data/runtime_no_pressure_gc.flag")) {
+            g_pressureGcEnabledFlag = 1;
+        } else {
+            FILE *f = fopen("ux0:/data/runtime_no_pressure_gc.flag", "rb");
+            g_pressureGcEnabledFlag = f ? 0 : 1;
+            if (f) fclose(f);
+        }
     }
     (void)bgImgAsyncEnabled();
 }
@@ -7423,7 +7453,13 @@ void install(JSContext *ctx, dom::Window *win) {
 #endif
     // Event command lists stay compressed until an event first reads them
     // (see lazy_json.h). The flag restores plain JSON.parse for comparisons.
+#ifdef VITA
+    const bool eagerJson = vita_mem::ux0DataMayExist("ux0:/data/runtime_eager_json.flag") &&
+                           host::fileExists("ux0:/data/runtime_eager_json.flag");
+    lazy_json::setEnabled(!eagerJson);
+#else
     lazy_json::setEnabled(!host::fileExists("ux0:/data/runtime_eager_json.flag"));
+#endif
     lazy_json::install(ctx, vita_log);
     // __mvNatives for mv_natives.js (native stock MV methods).
     mv_natives::install(ctx, vita_log);
@@ -8709,14 +8745,14 @@ static std::condition_variable g_prefetchCv;
 static std::deque<std::string> g_prefetchQueue;
 static std::unordered_map<std::string, std::vector<char>> g_prefetchReady;
 static size_t g_prefetchBytes = 0;
-static constexpr size_t kPrefetchMaxBytes = 4u * 1024u * 1024u;
+static constexpr size_t kPrefetchMaxBytes = 6u * 1024u * 1024u;
 static bool g_prefetchStop = false;
 static bool g_prefetchRunning = false;
 static pthread_t g_prefetchThread{};
 
 static void *scriptPrefetchWorker(void *) {
 #ifdef VITA
-    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_1);
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_2);
     sceKernelChangeThreadPriority(0, 178);
 #endif
     for (;;) {
@@ -8771,6 +8807,20 @@ void startScriptPrefetch(const std::vector<std::string> &paths) {
     pthread_attr_destroy(&attr);
 }
 
+void appendScriptPrefetch(const std::vector<std::string> &paths) {
+    if (paths.empty()) return;
+    if (!g_prefetchRunning) {
+        startScriptPrefetch(paths);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_prefetchMu);
+        for (const std::string &p : paths) g_prefetchQueue.push_back(p);
+    }
+    g_prefetchCv.notify_all();
+    vlogf("[boot-prefetch] appended %u scripts\n", (unsigned)paths.size());
+}
+
 void stopScriptPrefetch() {
     bool join = false;
     {
@@ -8808,6 +8858,65 @@ static double bootNowMs() {
 
 BootResult evalFile(JSContext *ctx, const std::string &path) {
     BootResult res;
+#ifdef VITA
+    // Fast native-backed short-circuit for stbvorbis_stream.js and stbvorbis.js
+    // (AudioStreaming.js / OggOnly.js): skips XHR-fetching 210 KB asm.js blobs
+    // and allocating 2 x 16 MB = 32 MB of unused asm.js Worker ArrayBuffers
+    // because native C++ audio.cpp / __nativeVorbisDecode handles OGG directly.
+    {
+        const size_t sl = path.find_last_of("/\\");
+        const char *base = (sl == std::string::npos) ? path.c_str() : (path.c_str() + sl + 1);
+        auto ieq = [](const char *a, const char *b) {
+            while (*a && *b) {
+                char ca = *a++, cb = *b++;
+                if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + 32);
+                if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + 32);
+                if (ca != cb) return false;
+            }
+            return *a == 0 && *b == 0;
+        };
+        const bool isStream = ieq(base, "stbvorbis_stream.js");
+        const bool isWhole = !isStream && ieq(base, "stbvorbis.js");
+        if ((isStream || isWhole) &&
+            !(vita_mem::ux0DataMayExist("ux0:/data/runtime_scripted_vorbis.flag") &&
+              host::fileExists("ux0:/data/runtime_scripted_vorbis.flag"))) {
+            static const char kStreamStub[] =
+                "(function(G){"
+                "G.stbvorbis=G.stbvorbis||{};"
+                "if(typeof G.stbvorbis.decodeStream!=='function'){"
+                "  G.stbvorbis.decodeStream=function(cb){"
+                "    return function(inp){ if(!inp||inp.eof) cb({data:null,sampleRate:0,eof:true,error:'native vorbis missing'}); };"
+                "  };"
+                "}"
+                "if(typeof G.__tryAudioSwap==='function') G.__tryAudioSwap();"
+                "})(typeof globalThis!=='undefined'?globalThis:this);";
+            static const char kWholeStub[] =
+                "(function(G){"
+                "G.stbvorbis=G.stbvorbis||{};"
+                "G.stbvorbis.decode=function(buf){"
+                "  return new Promise(function(resolve,reject){"
+                "    try{"
+                "      var u8=buf instanceof Uint8Array?buf:new Uint8Array(buf);"
+                "      var r=G.__nativeVorbisDecode([u8]);"
+                "      if(!r||r.error||!r.data) reject(new Error((r&&r.error)||'native vorbis decode failed'));"
+                "      else resolve({data:r.data,sampleRate:r.sampleRate});"
+                "    }catch(e){ reject(e); }"
+                "  });"
+                "};"
+                "})(typeof globalThis!=='undefined'?globalThis:this);";
+            const char *code = isStream ? kStreamStub : kWholeStub;
+            JSValue v = JS_Eval(ctx, code, std::strlen(code), path.c_str(), JS_EVAL_TYPE_GLOBAL);
+            if (!JS_IsException(v)) {
+                JS_FreeValue(ctx, v);
+                vlogf("[audio] native stbvorbis fast-stub for %s (skipped asm.js worker)\n", path.c_str());
+                res.ok = true;
+                g_scriptSrcs.push_back(path);
+                return res;
+            }
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+    }
+#endif
     const double tRead0 = bootNowMs();
     std::vector<char> buf;
     size_t evalSize = 0;
@@ -9717,18 +9826,26 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
     // while we iterate (decryptImg chains another XHR).
     const uint64_t tXhr0 = splitNowUs();
 #ifdef VITA
-    // 3a) deliver completed off-thread async .json XHRs (1 in-flight at a time
-    // to keep Look Outside's 58 MB database peak flat while avoiding main-thread
-    // SD2Vita read stalls during gameplay map transfers).
+    // 3a) deliver completed off-thread async .json XHRs (pipelined up to 4 in
+    // flight while buffered < 4 MB so small Scene_Boot DB files stream quickly
+    // while huge files like Look Outside's 58 MB DB keep peak RAM flat).
     if (g_bgAudXhrStarted) {
-        BgAudioXhrJob *jjob = nullptr;
-        sceKernelLockMutex(g_bgAudXhrMu, 1, nullptr);
-        if (!g_bgJsonDone.empty()) {
-            jjob = g_bgJsonDone.front();
-            g_bgJsonDone.pop_front();
-        }
-        sceKernelUnlockMutex(g_bgAudXhrMu, 1);
-        if (jjob) {
+        size_t asyncJsonFired = 0;
+        while (asyncJsonFired < 8u) {
+            if (asyncJsonFired >= 1u && (splitNowUs() - tXhr0) >= 12000u) break;
+            BgAudioXhrJob *jjob = nullptr;
+            sceKernelLockMutex(g_bgAudXhrMu, 1, nullptr);
+            if (!g_bgJsonDone.empty()) {
+                jjob = g_bgJsonDone.front();
+                g_bgJsonDone.pop_front();
+                if (jjob->result && jjob->result->data) {
+                    const size_t b = jjob->result->size;
+                    g_bgJsonDoneBytes = g_bgJsonDoneBytes >= b ? (g_bgJsonDoneBytes - b) : 0;
+                }
+            }
+            sceKernelUnlockMutex(g_bgAudXhrMu, 1);
+            if (!jjob) break;
+            ++asyncJsonFired;
             host::XhrResult *r = jjob->result;
             const int status = r ? r->status : 404;
             const size_t sz = (r && r->data) ? r->size : 0;
@@ -9746,12 +9863,21 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
                     ? JS_V8_NewExternalStringUtf8(ctx, tp, tn)
                     : JS_NewStringLen(ctx, tp, tn);
                 const uint64_t textUs = splitNowUs() - textStart;
-                lazy_json::registerXhrText(ctx, host::resolvePath(jjob->url), (const uint8_t *)tp, tn, text);
+                if (jjob->lazyPrep) {
+                    lazy_json::commitPreparedXhr(ctx, jjob->lazyPrep, text);
+                    jjob->lazyPrep = nullptr;
+                } else {
+                    lazy_json::registerXhrText(ctx, host::resolvePath(jjob->url), (const uint8_t *)tp, tn, text);
+                }
                 if (jjob->readUs + textUs >= 50000)
                     vlogf("[xhr-time] %s async_read_ms=%.1f text_ms=%.1f bytes=%d\n",
                           jjob->url.c_str(), jjob->readUs / 1000.0, textUs / 1000.0, (int)r->size);
                 JS_SetPropertyStr(ctx, jjob->xhr, "responseText", JS_DupValue(ctx, text));
                 JS_SetPropertyStr(ctx, jjob->xhr, "response", text);
+            }
+            if (jjob->lazyPrep) {
+                lazy_json::freePreparedXhr(jjob->lazyPrep);
+                jjob->lazyPrep = nullptr;
             }
             if (r) host::freeXhr(r);
             if (!js_xhr_isAborted(ctx, jjob->xhr)) {
@@ -9781,7 +9907,7 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
             JS_FreeValue(ctx, jjob->xhr);
             delete jjob;
             JS_V8_FlushReleases();
-            g_bgJsonInFlight = false;
+            if (g_bgJsonInFlight > 0) --g_bgJsonInFlight;
             kickBgFileXhrQueues();
         }
 

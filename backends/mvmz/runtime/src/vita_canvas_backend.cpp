@@ -203,12 +203,18 @@ static std::set<const dom::Canvas *> g_empty;
 static bool g_inClear = false;
 static uint64_t g_emptySkips = 0;
 static double g_areaEmptySkip = 0;
+static bool ux0FlagExists(const char *path) {
+    if (!vita_mem::ux0DataMayExist(path)) return false;
+    FILE *f = std::fopen(path, "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+
 static bool emptySkipEnabled() {
     static int on = -1;
     if (on < 0) {
-        FILE *f = fopen("ux0:/data/runtime_no_empty_skip.flag", "rb");
-        on = f ? 0 : 1;
-        if (f) fclose(f);
+        on = ux0FlagExists("ux0:/data/runtime_no_empty_skip.flag") ? 0 : 1;
     }
     return on == 1;
 }
@@ -295,9 +301,7 @@ static bool restorePixelsFromDeflated(dom::Canvas *c, const GpuCanvas &g) {
 static bool renderScaleAllowed() {
     static int on = -1;
     if (on < 0) {
-        FILE *f = fopen("ux0:/data/runtime_full_res.flag", "rb");
-        on = f ? 0 : 1;
-        if (f) fclose(f);
+        on = ux0FlagExists("ux0:/data/runtime_full_res.flag") ? 0 : 1;
     }
     return on == 1;
 }
@@ -305,9 +309,7 @@ static bool renderScaleAllowed() {
 static bool lazyBlankEnabled() {
     static int on = -1;
     if (on < 0) {
-        FILE *f = fopen("ux0:/data/runtime_eager_canvas.flag", "rb");
-        on = f ? 0 : 1;
-        if (f) fclose(f);
+        on = ux0FlagExists("ux0:/data/runtime_eager_canvas.flag") ? 0 : 1;
         cbLog("[gpu-canvas] blank canvases without CPU pixels: %s\n", on ? "on" : "off");
     }
     return on == 1;
@@ -322,9 +324,7 @@ static uint64_t g_tex16ByFmt[4] = {0, 0, 0, 0};
 static bool tiles32Enabled() {
     static int on = -1;
     if (on < 0) {
-        FILE *f = fopen("ux0:/data/runtime_tiles32.flag", "rb");
-        on = f ? 1 : 0;
-        if (f) fclose(f);
+        on = ux0FlagExists("ux0:/data/runtime_tiles32.flag") ? 1 : 0;
     }
     return on == 1;
 }
@@ -332,9 +332,7 @@ static bool tiles32Enabled() {
 static bool deferTiledEnabled() {
     static int on = -1;
     if (on < 0) {
-        FILE *f = fopen("ux0:/data/runtime_defer_tiled.flag", "rb");
-        on = f ? 1 : 0;
-        if (f) fclose(f);
+        on = ux0FlagExists("ux0:/data/runtime_defer_tiled.flag") ? 1 : 0;
     }
     return on == 1;
 }
@@ -342,9 +340,7 @@ static bool deferTiledEnabled() {
 static bool tex16Enabled() {
     static int on = -1;
     if (on < 0) {
-        FILE *f = fopen("ux0:/data/runtime_tex32.flag", "rb");
-        on = f ? 0 : 1;
-        if (f) fclose(f);
+        on = ux0FlagExists("ux0:/data/runtime_tex32.flag") ? 0 : 1;
         cbLog("[gpu-tex16] 16-bit image textures: %s\n", on ? "on" : "off");
     }
     return on == 1;
@@ -977,9 +973,7 @@ static uint64_t g_imageTexturesDropped = 0, g_imageTexturesRestored = 0;
 static bool dropIdleImagesEnabled() {
     static int enabled = -1;
     if (enabled < 0) {
-        FILE *f = fopen("ux0:/data/runtime_drop_idle_images.flag", "rb");
-        enabled = f ? 1 : 0;
-        if (f) fclose(f);
+        enabled = ux0FlagExists("ux0:/data/runtime_drop_idle_images.flag") ? 1 : 0;
         cbLog("[gpu-tex] drop idle image textures: %s\n", enabled ? "on" : "off");
     }
     return enabled == 1;
@@ -1441,9 +1435,7 @@ static bool allocateFramebuffer(dom::Canvas *c, GpuCanvas &g) {
 static bool picturesPreferRam() {
     static int on = -1;
     if (on < 0) {
-        FILE *f = fopen("ux0:/data/runtime_vram_first_all.flag", "rb");
-        on = f ? 0 : 1;
-        if (f) fclose(f);
+        on = ux0FlagExists("ux0:/data/runtime_vram_first_all.flag") ? 0 : 1;
         cbLog("[gpu-tex] pictures prefer RAM: %s\n", on ? "on" : "off");
     }
     return on == 1;
@@ -2253,9 +2245,7 @@ static GLuint ensureRadialFalloffTex() {
 static bool frameEvictEnabled() {
     static int on = -1;
     if (on < 0) {
-        FILE *f = fopen("ux0:/data/runtime_no_frame_evict.flag", "rb");
-        on = f ? 0 : 1;
-        if (f) fclose(f);
+        on = ux0FlagExists("ux0:/data/runtime_no_frame_evict.flag") ? 0 : 1;
         cbLog("[gpu-tex] frame-boundary idle image eviction: %s\n", on ? "on" : "off");
     }
     return on == 1;
@@ -3250,9 +3240,7 @@ static uint64_t g_vramMoves = 0, g_vramMoveBytes = 0, g_vramMoveFails = 0;
 static bool vramMoveEnabled() {
     static int on = -1;
     if (on < 0) {
-        FILE *f = fopen("ux0:/data/runtime_no_vram_move.flag", "rb");
-        on = f ? 0 : 1;
-        if (f) fclose(f);
+        on = ux0FlagExists("ux0:/data/runtime_no_vram_move.flag") ? 0 : 1;
         cbLog("[gpu-move] move textures to VRAM: %s\n", on ? "on" : "off");
     }
     return on == 1;
@@ -7175,9 +7163,7 @@ void install() {
         g_pixLookupMu = sceKernelCreateMutex("rth_pixl", 0, 0, nullptr);
     bool ok = false;
     vita_render_thread::runSync([&] {
-        FILE *trace = std::fopen("ux0:/data/gpu_canvas_trace.flag", "rb");
-        g_traceCanvas = trace != nullptr;
-        if (trace) std::fclose(trace);
+        g_traceCanvas = ux0FlagExists("ux0:/data/gpu_canvas_trace.flag");
         if (!buildProgram(g_solidProgram, "app0:/shaders/solid_f.gxp", false) ||
             !buildProgram(g_textureProgram, "app0:/shaders/texture_f.gxp", true) ||
             !buildProgram(g_gradientProgram, "app0:/shaders/gradient_f.gxp", false, true) ||

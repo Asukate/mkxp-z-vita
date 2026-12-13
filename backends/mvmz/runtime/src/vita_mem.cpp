@@ -5,8 +5,11 @@
 #include <cstring>
 
 #ifdef VITA
+#include <psp2/io/dirent.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
+#include <string>
+#include <unordered_set>
 #endif
 
 namespace vita_mem {
@@ -320,6 +323,70 @@ unsigned reclaimHitsTotal() noexcept {
     return g_reclaimHits.load(std::memory_order_relaxed);
 #else
     return 0;
+#endif
+}
+
+namespace {
+#ifdef VITA
+std::atomic<bool> g_ux0IndexReady{false};
+std::unordered_set<std::string> g_ux0DataNames;
+
+inline std::string asciiLower(const char *s) {
+    std::string out;
+    if (!s) return out;
+    out.reserve(std::strlen(s));
+    for (const unsigned char *p = reinterpret_cast<const unsigned char *>(s); *p; ++p) {
+        unsigned char c = *p;
+        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c + 32);
+        out.push_back(static_cast<char>(c));
+    }
+    return out;
+}
+#endif
+} // namespace
+
+void preloadUx0DataIndex() noexcept {
+#ifdef VITA
+    if (g_ux0IndexReady.load(std::memory_order_acquire)) return;
+    SceUID dfd = sceIoDopen("ux0:/data");
+    if (dfd < 0) return;
+    try {
+        g_ux0DataNames.reserve(256);
+        SceIoDirent ent;
+        std::memset(&ent, 0, sizeof(ent));
+        while (sceIoDread(dfd, &ent) > 0) {
+            if (ent.d_name[0] &&
+                std::strcmp(ent.d_name, ".") != 0 &&
+                std::strcmp(ent.d_name, "..") != 0) {
+                g_ux0DataNames.insert(asciiLower(ent.d_name));
+            }
+            std::memset(&ent, 0, sizeof(ent));
+        }
+        g_ux0IndexReady.store(true, std::memory_order_release);
+    } catch (...) {
+        g_ux0DataNames.clear();
+    }
+    sceIoDclose(dfd);
+#endif
+}
+
+bool ux0DataMayExist(const char *path) noexcept {
+#ifdef VITA
+    if (!path || !g_ux0IndexReady.load(std::memory_order_acquire)) return true;
+    static constexpr const char kPrefix[] = "ux0:/data/";
+    static constexpr size_t kPrefixLen = sizeof(kPrefix) - 1;
+    if (std::strncmp(path, kPrefix, kPrefixLen) != 0) return true;
+    const char *name = path + kPrefixLen;
+    if (!name[0] || std::strchr(name, '/') != nullptr || std::strchr(name, '\\') != nullptr)
+        return true;
+    try {
+        return g_ux0DataNames.find(asciiLower(name)) != g_ux0DataNames.end();
+    } catch (...) {
+        return true;
+    }
+#else
+    (void)path;
+    return true;
 #endif
 }
 

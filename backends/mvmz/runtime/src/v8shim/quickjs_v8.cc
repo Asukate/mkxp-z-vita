@@ -22,6 +22,8 @@
 #include <vector>
 
 #if defined(__vita__) || defined(VITA)
+#include "../vita_mem.h"
+#include <pthread.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
@@ -884,9 +886,11 @@ JSRuntime *JS_NewRuntime(void)
     g_iso->AddMessageListener(onMessage);
     g_atoms.emplace_back();   // atom 0 = JS_ATOM_NULL
 #if defined(__vita__) || defined(VITA)
-    if (FILE *pf = fopen("ux0:/data/v8runtime_native_prof.flag", "rb")) {
-        fclose(pf);
-        g_nativeProf = true;
+    if (vita_mem::ux0DataMayExist("ux0:/data/v8runtime_native_prof.flag")) {
+        if (FILE *pf = fopen("ux0:/data/v8runtime_native_prof.flag", "rb")) {
+            fclose(pf);
+            g_nativeProf = true;
+        }
     }
 #else
     g_nativeProf = getenv("V8SHIM_NATIVE_PROF") != nullptr;
@@ -956,11 +960,20 @@ int JS_V8_StackSummary(char *buf, int len)
 #if defined(__vita__) || defined(VITA)
 static const char kCodeCacheDir[] = "ux0:/data/hardrpg/v8cache";
 // ux0:/data/v8runtime_no_code_cache.flag turns the code cache off.
-static const bool g_codeCacheOff = [] {
-    FILE *f = fopen("ux0:/data/v8runtime_no_code_cache.flag", "rb");
-    if (f) fclose(f);
-    return f != nullptr;
-}();
+// Evaluated lazily after preloadUx0DataIndex() so process init avoids a FAT32 scan.
+static bool codeCacheOff() {
+    static int off = -1;
+    if (off < 0) {
+        if (!vita_mem::ux0DataMayExist("ux0:/data/v8runtime_no_code_cache.flag")) {
+            off = 0;
+        } else {
+            FILE *f = fopen("ux0:/data/v8runtime_no_code_cache.flag", "rb");
+            if (f) fclose(f);
+            off = f != nullptr ? 1 : 0;
+        }
+    }
+    return off == 1;
+}
 
 struct V8PackKey {
     uint64_t hash;
@@ -987,6 +1000,21 @@ static uint32_t g_packHits = 0;
 static uint32_t g_packMisses = 0;
 static uint32_t g_packRejected = 0;
 
+// Async pack preload state (overlaps SD read with vglInit/shader setup on Core 2).
+static pthread_t g_packPreloadThread{};
+static bool g_packPreloadRunning = false;
+static std::string g_packPreloadPath;
+static std::vector<uint8_t> g_packPreloadBuf;
+static std::unordered_map<V8PackKey, V8PackSpan, V8PackKeyHash> g_packPreloadIndex;
+static bool g_packPreloadFound = false;
+static uint64_t g_packPreloadReadUs = 0;
+
+// Deferred contiguous pack flush state (written on Core 2 after Scene_Boot).
+static std::string g_packFlushPath;
+static std::vector<uint8_t> g_packFlushBuf;
+static pthread_t g_packFlushThread{};
+static bool g_packFlushRunning = false;
+
 static void writeAllSce(SceUID fd, const uint8_t *p, size_t n, bool &ok) {
     size_t sent = 0;
     while (sent < n) {
@@ -997,63 +1025,191 @@ static void writeAllSce(SceUID fd, const uint8_t *p, size_t n, bool &ok) {
     }
 }
 
+static bool loadPackFromDisk(const char *path, std::vector<uint8_t> &outBuf,
+                             std::unordered_map<V8PackKey, V8PackSpan, V8PackKeyHash> &outIdx) {
+    outBuf.clear();
+    outIdx.clear();
+    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0) return false;
+    const SceOff sz = sceIoLseek(fd, 0, SCE_SEEK_END);
+    if (sz >= 16 && sz <= 32 * 1024 * 1024) {
+        sceIoLseek(fd, 0, SCE_SEEK_SET);
+        outBuf.resize((size_t)sz);
+        size_t got = 0;
+        while (got < (size_t)sz) {
+            const size_t chunk = std::min<size_t>((size_t)sz - got, 4u * 1024u * 1024u);
+            const int r = sceIoRead(fd, outBuf.data() + got, (SceSize)chunk);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        if (got == (size_t)sz && memcmp(outBuf.data(), "V8PK", 4) == 0) {
+            uint32_t ver = 0, count = 0;
+            memcpy(&ver, outBuf.data() + 4, 4);
+            memcpy(&count, outBuf.data() + 8, 4);
+            if (ver == 1 && count <= 4096) {
+                size_t pos = 16;
+                outIdx.reserve(count);
+                for (uint32_t i = 0; i < count && pos + 16 <= outBuf.size(); ++i) {
+                    uint64_t sh = 0;
+                    uint32_t sl = 0, bl = 0;
+                    memcpy(&sh, outBuf.data() + pos, 8);
+                    memcpy(&sl, outBuf.data() + pos + 8, 4);
+                    memcpy(&bl, outBuf.data() + pos + 12, 4);
+                    pos += 16;
+                    if (pos + bl > outBuf.size()) break;
+                    outIdx[{sh, sl}] = {(uint32_t)pos, bl};
+                    pos += bl;
+                }
+            } else {
+                outBuf.clear();
+            }
+        } else {
+            outBuf.clear();
+        }
+    }
+    sceIoClose(fd);
+    return true;
+}
+
+static void *packPreloadWorker(void *) {
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_2);
+    sceKernelChangeThreadPriority(0, 176);
+    const uint64_t t0 = shimNowUs();
+    g_packPreloadFound = loadPackFromDisk(g_packPreloadPath.c_str(),
+                                          g_packPreloadBuf, g_packPreloadIndex);
+    g_packPreloadReadUs = shimNowUs() - t0;
+    return nullptr;
+}
+
+void JS_V8_PreloadCodeCachePackAsync(const char *packKey) {
+    if (g_packPreloadRunning || codeCacheOff() || !packKey || !packKey[0]) return;
+    char path[180];
+    snprintf(path, sizeof path, "%s/pack-%s.bin", kCodeCacheDir, packKey);
+    g_packPreloadPath = path;
+    g_packPreloadFound = false;
+    g_packPreloadReadUs = 0;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64 * 1024);
+    if (pthread_create(&g_packPreloadThread, &attr, packPreloadWorker, nullptr) == 0) {
+        g_packPreloadRunning = true;
+    } else {
+        g_packPreloadPath.clear();
+    }
+    pthread_attr_destroy(&attr);
+}
+
+static void *packFlushWorker(void *) {
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_2);
+    sceKernelChangeThreadPriority(0, 182);
+    const uint64_t t0 = shimNowUs();
+    bool ok = false;
+    const size_t totalBytes = g_packFlushBuf.size();
+    if (!g_packFlushPath.empty() && totalBytes > 0) {
+        mkdir("ux0:/data/hardrpg", 0777);
+        mkdir(kCodeCacheDir, 0777);
+        std::string tmp = g_packFlushPath + ".tmp";
+        SceUID fd = sceIoOpen(tmp.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
+        if (fd >= 0) {
+            ok = true;
+            writeAllSce(fd, g_packFlushBuf.data(), totalBytes, ok);
+            sceIoClose(fd);
+            if (ok) {
+                remove(g_packFlushPath.c_str());
+                if (rename(tmp.c_str(), g_packFlushPath.c_str()) != 0) {
+                    remove(tmp.c_str());
+                    ok = false;
+                }
+            } else {
+                remove(tmp.c_str());
+            }
+        }
+    }
+    const uint64_t t1 = shimNowUs();
+    logf("[v8-pack] bg-flush wrote=%uKB ms=%.1f ok=%d",
+         (unsigned)(totalBytes >> 10), (t1 - t0) / 1000.0, ok ? 1 : 0);
+    std::vector<uint8_t>().swap(g_packFlushBuf);
+    g_packFlushPath.clear();
+    return nullptr;
+}
+
+void JS_V8_TriggerPendingCodeCacheFlush(void) {
+    if (g_packFlushRunning || g_packFlushBuf.empty() || g_packFlushPath.empty()) return;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64 * 1024);
+    if (pthread_create(&g_packFlushThread, &attr, packFlushWorker, nullptr) == 0) {
+        g_packFlushRunning = true;
+    } else {
+        // Fallback: write inline if thread creation fails.
+        packFlushWorker(nullptr);
+    }
+    pthread_attr_destroy(&attr);
+}
+
+void JS_V8_WaitPendingCodeCacheFlush(void) {
+    if (!g_packFlushRunning && !g_packFlushBuf.empty()) {
+        JS_V8_TriggerPendingCodeCacheFlush();
+    }
+    if (g_packFlushRunning) {
+        pthread_join(g_packFlushThread, nullptr);
+        g_packFlushRunning = false;
+    }
+}
+
 void JS_V8_BeginCodeCachePack(const char *packKey) {
+    JS_V8_WaitPendingCodeCacheFlush();
     g_packActive = false;
     g_packDirty = false;
     g_packHits = g_packMisses = g_packRejected = 0;
     g_packBuf.clear();
     g_packIndex.clear();
     g_packNew.clear();
-    if (g_codeCacheOff || !packKey || !packKey[0]) return;
+    if (codeCacheOff() || !packKey || !packKey[0]) {
+        if (g_packPreloadRunning) {
+            pthread_join(g_packPreloadThread, nullptr);
+            g_packPreloadRunning = false;
+            std::vector<uint8_t>().swap(g_packPreloadBuf);
+            std::unordered_map<V8PackKey, V8PackSpan, V8PackKeyHash>().swap(g_packPreloadIndex);
+            g_packPreloadPath.clear();
+        }
+        return;
+    }
 
     char path[180];
     snprintf(path, sizeof path, "%s/pack-%s.bin", kCodeCacheDir, packKey);
     g_packPath = path;
     g_packActive = true;
 
+    const uint64_t tWait0 = shimNowUs();
+    if (g_packPreloadRunning) {
+        pthread_join(g_packPreloadThread, nullptr);
+        g_packPreloadRunning = false;
+        if (g_packPreloadPath == g_packPath) {
+            const uint64_t waitUs = shimNowUs() - tWait0;
+            g_packBuf.swap(g_packPreloadBuf);
+            g_packIndex.swap(g_packPreloadIndex);
+            g_packPreloadPath.clear();
+            if (!g_packPreloadFound) {
+                logf("[v8-pack] miss (new pack, preloaded wait_ms=%.1f) %s",
+                     waitUs / 1000.0, path);
+            } else {
+                logf("[v8-pack] loaded %s entries=%u size=%uKB read_ms=%.1f wait_ms=%.1f",
+                     path, (unsigned)g_packIndex.size(), (unsigned)(g_packBuf.size() >> 10),
+                     g_packPreloadReadUs / 1000.0, waitUs / 1000.0);
+            }
+            return;
+        }
+        std::vector<uint8_t>().swap(g_packPreloadBuf);
+        std::unordered_map<V8PackKey, V8PackSpan, V8PackKeyHash>().swap(g_packPreloadIndex);
+        g_packPreloadPath.clear();
+    }
+
     const uint64_t t0 = shimNowUs();
-    SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
-    if (fd < 0) {
+    if (!loadPackFromDisk(path, g_packBuf, g_packIndex)) {
         logf("[v8-pack] miss (new pack) %s", path);
         return;
     }
-    const SceOff sz = sceIoLseek(fd, 0, SCE_SEEK_END);
-    if (sz >= 16 && sz <= 32 * 1024 * 1024) {
-        sceIoLseek(fd, 0, SCE_SEEK_SET);
-        g_packBuf.resize((size_t)sz);
-        size_t got = 0;
-        while (got < (size_t)sz) {
-            const size_t chunk = std::min<size_t>((size_t)sz - got, 4u * 1024u * 1024u);
-            const int r = sceIoRead(fd, g_packBuf.data() + got, (SceSize)chunk);
-            if (r <= 0) break;
-            got += (size_t)r;
-        }
-        if (got == (size_t)sz && memcmp(g_packBuf.data(), "V8PK", 4) == 0) {
-            uint32_t ver = 0, count = 0;
-            memcpy(&ver, g_packBuf.data() + 4, 4);
-            memcpy(&count, g_packBuf.data() + 8, 4);
-            if (ver == 1 && count <= 4096) {
-                size_t pos = 16;
-                g_packIndex.reserve(count);
-                for (uint32_t i = 0; i < count && pos + 16 <= g_packBuf.size(); ++i) {
-                    uint64_t sh = 0;
-                    uint32_t sl = 0, bl = 0;
-                    memcpy(&sh, g_packBuf.data() + pos, 8);
-                    memcpy(&sl, g_packBuf.data() + pos + 8, 4);
-                    memcpy(&bl, g_packBuf.data() + pos + 12, 4);
-                    pos += 16;
-                    if (pos + bl > g_packBuf.size()) break;
-                    g_packIndex[{sh, sl}] = {(uint32_t)pos, bl};
-                    pos += bl;
-                }
-            } else {
-                g_packBuf.clear();
-            }
-        } else {
-            g_packBuf.clear();
-        }
-    }
-    sceIoClose(fd);
     const uint64_t t1 = shimNowUs();
     logf("[v8-pack] loaded %s entries=%u size=%uKB read_ms=%.1f",
          path, (unsigned)g_packIndex.size(), (unsigned)(g_packBuf.size() >> 10),
@@ -1063,59 +1219,66 @@ void JS_V8_BeginCodeCachePack(const char *packKey) {
 void JS_V8_EndCodeCachePack(void) {
     if (!g_packActive) return;
     const uint64_t t0 = shimNowUs();
-    size_t wroteBytes = 0;
+    size_t queuedBytes = 0;
     if (g_packDirty && !g_packPath.empty()) {
-        mkdir("ux0:/data/hardrpg", 0777);
-        mkdir(kCodeCacheDir, 0777);
-        // Count merged entries (surviving old + new).
-        uint32_t totalCount = (uint32_t)g_packNew.size();
+        // Count merged entries & exact serialized byte size so we assemble one
+        // contiguous buffer in RAM (~5 ms) and defer the SD write to Core 2
+        // after Scene_Boot completes (zero cold-boot stall + 1-3 big writes).
+        uint32_t totalCount = 0;
+        size_t totalBytes = 16;
         for (const auto &kv : g_packIndex) {
-            if (g_packNew.find(kv.first) == g_packNew.end())
+            if (g_packNew.find(kv.first) != g_packNew.end()) continue;
+            if (kv.second.offset + kv.second.size <= g_packBuf.size()) {
                 ++totalCount;
+                totalBytes += 16u + kv.second.size;
+            }
         }
-        std::string tmp = g_packPath + ".tmp";
-        SceUID fd = sceIoOpen(tmp.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
-        if (fd >= 0) {
-            bool ok = true;
-            uint8_t hdr[16];
-            memcpy(hdr, "V8PK", 4);
-            const uint32_t ver = 1, res = 0;
-            memcpy(hdr + 4, &ver, 4);
-            memcpy(hdr + 8, &totalCount, 4);
-            memcpy(hdr + 12, &res, 4);
-            writeAllSce(fd, hdr, 16, ok);
-            wroteBytes += 16;
-            auto writeEntry = [&](const V8PackKey &k, const uint8_t *blob, uint32_t blen) {
-                if (!ok) return;
-                uint8_t eh[16];
-                memcpy(eh, &k.hash, 8);
-                memcpy(eh + 8, &k.len, 4);
-                memcpy(eh + 12, &blen, 4);
-                writeAllSce(fd, eh, 16, ok);
-                writeAllSce(fd, blob, blen, ok);
-                wroteBytes += 16u + blen;
-            };
-            for (const auto &kv : g_packIndex) {
-                if (g_packNew.find(kv.first) != g_packNew.end()) continue;
-                if (kv.second.offset + kv.second.size <= g_packBuf.size())
-                    writeEntry(kv.first, g_packBuf.data() + kv.second.offset, kv.second.size);
-            }
-            for (const auto &kv : g_packNew) {
-                writeEntry(kv.first, kv.second.data(), (uint32_t)kv.second.size());
-            }
-            sceIoClose(fd);
-            if (ok) {
-                remove(g_packPath.c_str());
-                if (rename(tmp.c_str(), g_packPath.c_str()) != 0) remove(tmp.c_str());
-            } else {
-                remove(tmp.c_str());
+        for (const auto &kv : g_packNew) {
+            ++totalCount;
+            totalBytes += 16u + kv.second.size();
+        }
+        if (totalBytes <= 24u * 1024u * 1024u) {
+            try {
+                std::vector<uint8_t> out;
+                out.resize(totalBytes);
+                uint8_t *dst = out.data();
+                memcpy(dst, "V8PK", 4);
+                const uint32_t ver = 1, res = 0;
+                memcpy(dst + 4, &ver, 4);
+                memcpy(dst + 8, &totalCount, 4);
+                memcpy(dst + 12, &res, 4);
+                size_t pos = 16;
+                auto appendEntry = [&](const V8PackKey &k, const uint8_t *blob, uint32_t blen) {
+                    memcpy(dst + pos, &k.hash, 8);
+                    memcpy(dst + pos + 8, &k.len, 4);
+                    memcpy(dst + pos + 12, &blen, 4);
+                    pos += 16;
+                    if (blen > 0) {
+                        memcpy(dst + pos, blob, blen);
+                        pos += blen;
+                    }
+                };
+                for (const auto &kv : g_packIndex) {
+                    if (g_packNew.find(kv.first) != g_packNew.end()) continue;
+                    if (kv.second.offset + kv.second.size <= g_packBuf.size())
+                        appendEntry(kv.first, g_packBuf.data() + kv.second.offset, kv.second.size);
+                }
+                for (const auto &kv : g_packNew) {
+                    appendEntry(kv.first, kv.second.data(), (uint32_t)kv.second.size());
+                }
+                g_packFlushPath = g_packPath;
+                g_packFlushBuf.swap(out);
+                queuedBytes = pos;
+            } catch (...) {
+                g_packFlushPath.clear();
+                std::vector<uint8_t>().swap(g_packFlushBuf);
             }
         }
     }
     const uint64_t t1 = shimNowUs();
-    logf("[v8-pack] end hits=%u misses=%u rejected=%u wrote=%uKB flush_ms=%.1f",
+    logf("[v8-pack] end hits=%u misses=%u rejected=%u queued=%uKB flush_ms=%.1f",
          g_packHits, g_packMisses, g_packRejected,
-         (unsigned)(wroteBytes >> 10), (t1 - t0) / 1000.0);
+         (unsigned)(queuedBytes >> 10), (t1 - t0) / 1000.0);
     std::vector<uint8_t>().swap(g_packBuf);
     std::unordered_map<V8PackKey, V8PackSpan, V8PackKeyHash>().swap(g_packIndex);
     std::unordered_map<V8PackKey, std::vector<uint8_t>, V8PackKeyHash>().swap(g_packNew);
@@ -1124,8 +1287,11 @@ void JS_V8_EndCodeCachePack(void) {
     g_packDirty = false;
 }
 #else
+void JS_V8_PreloadCodeCachePackAsync(const char *) {}
 void JS_V8_BeginCodeCachePack(const char *) {}
 void JS_V8_EndCodeCachePack(void) {}
+void JS_V8_TriggerPendingCodeCacheFlush(void) {}
+void JS_V8_WaitPendingCodeCacheFlush(void) {}
 #endif
 static uint64_t g_pumpBudgetUs = 4000;   // V8 task time per frame (JS_V8_SetPumpBudgetUs)
 static uint32_t g_pumpSaturated = 0;     // frames whose V8 tasks used the whole budget
@@ -1609,7 +1775,7 @@ JSValue JS_Eval(JSContext *ctx, const char *input, size_t input_len, const char 
     // bytecode entries once at end of bootGame. Outside bootGame, keep the
     // legacy per-file >= 16 KB cache fallback.
     const size_t minCacheBytes = g_packActive ? 4096u : 16384u;
-    if (filename && input_len >= minCacheBytes && !g_codeCacheOff) {
+    if (filename && input_len >= minCacheBytes && !codeCacheOff()) {
         const uint64_t t0 = shimNowUs();
         // Fast 32-bit-word dual-lane hash (avoids slow 64-bit byte-by-byte FNV on 32-bit ARM).
         uint32_t h1 = 0x811c9dc5u ^ (uint32_t)input_len;

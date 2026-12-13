@@ -1,4 +1,5 @@
 #include "vita_shader_binary.h"
+#include "vita_mem.h"
 
 #include <psp2/gxm.h>
 
@@ -38,9 +39,13 @@ static bool readFile(const char *path, std::vector<unsigned char> &out) {
 static bool gxpTraceEnabled() {
     static int on = -1;
     if (on < 0) {
-        FILE *f = std::fopen("ux0:/data/gxp_trace.flag", "rb");
-        on = f ? 1 : 0;
-        if (f) std::fclose(f);
+        if (!vita_mem::ux0DataMayExist("ux0:/data/gxp_trace.flag")) {
+            on = 0;
+        } else {
+            FILE *f = std::fopen("ux0:/data/gxp_trace.flag", "rb");
+            on = f ? 1 : 0;
+            if (f) std::fclose(f);
+        }
     }
     return on == 1;
 }

@@ -379,6 +379,8 @@ static std::string g_archivedLogPath;
 
 static void archivePreviousPlaytestLog() {
     static const char *kActiveLog = "ux0:/data/fearhunger_log.txt";
+    if (!vita_mem::ux0DataMayExist(kActiveLog))
+        return;
     SceIoStat st{};
     if (sceIoGetstat(kActiveLog, &st) < 0 || st.st_size <= 0)
         return;
@@ -541,9 +543,11 @@ static void logInit() {
     g_logPending.reserve(65536);
     g_logFlushBuf.reserve(65536);
     bool disableFileLog = false;
-    if (FILE *nf = fopen("ux0:/data/mvmz_no_log.flag", "rb")) {
-        fclose(nf);
-        disableFileLog = true;
+    if (vita_mem::ux0DataMayExist("ux0:/data/mvmz_no_log.flag")) {
+        if (FILE *nf = fopen("ux0:/data/mvmz_no_log.flag", "rb")) {
+            fclose(nf);
+            disableFileLog = true;
+        }
     }
     g_logMutex.ensure("log_mu");
     g_logSinkMutex.ensure("log_sink_mu");
@@ -661,6 +665,7 @@ static bool dumpFrameWanted(uint32_t frameNo) {
 }
 
 static bool fileFlagPresent(const char *path) {
+    if (!vita_mem::ux0DataMayExist(path)) return false;
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     char raw[16] = {0};
@@ -1672,11 +1677,13 @@ static void loadFaultHelper() {
     // ux0:/data/mvmz_fault_helper.txt (device tests) names the modules to
     // try instead, e.g. the hrpg_fault_fake*.suprx builds the Vita must refuse.
     char names[256] = "hrpg_fault.suprx hrpg_fault_old.suprx";
-    if (FILE *f = fopen("ux0:/data/mvmz_fault_helper.txt", "rb")) {
-        const size_t n = fread(names, 1, sizeof names - 1, f);
-        names[n] = 0;
-        fclose(f);
-        logV("[fault] helper list from mvmz_fault_helper.txt: %s\n", names);
+    if (vita_mem::ux0DataMayExist("ux0:/data/mvmz_fault_helper.txt")) {
+        if (FILE *f = fopen("ux0:/data/mvmz_fault_helper.txt", "rb")) {
+            const size_t n = fread(names, 1, sizeof names - 1, f);
+            names[n] = 0;
+            fclose(f);
+            logV("[fault] helper list from mvmz_fault_helper.txt: %s\n", names);
+        }
     }
     char *save = nullptr;
     for (char *name = strtok_r(names, " \t\r\n", &save); name;
@@ -1878,6 +1885,24 @@ static bool g_runtimePlaytest = false;
 static bool g_runtimeBench = false;
 static bool g_runtimeProfile = false;
 
+static std::string computeCodeCachePackKey(const std::string &root) {
+    if (g_gameKey.size() == 16) return g_gameKey;
+    uint64_t h = 14695981039346656037ULL;
+    auto mix = [&](const void *p, size_t n) {
+        const unsigned char *b = static_cast<const unsigned char *>(p);
+        for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ULL; }
+    };
+    mix(root.data(), root.size());
+    SceIoStat st{};
+    if (sceIoGetstat((root + "/data/System.json").c_str(), &st) >= 0) {
+        mix(&st.st_size, sizeof(st.st_size));
+        mix(&st.st_mtime, sizeof(st.st_mtime));
+    }
+    char hex[20];
+    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+    return hex;
+}
+
 static bool bootGame(const std::string &root) {
     host::hostimpl::setGameRoot(root);
     canvas2d::init();
@@ -1919,7 +1944,7 @@ static bool bootGame(const std::string &root) {
     // V8 engine: its messages go to the runtime log; extra V8 flags (one
     // line, V8 syntax) can be tried from ux0:/data/v8runtime_flags.txt.
     JS_V8_SetLogger(vita_log);
-    if (!g_hardrpgLaunch) {
+    if (!g_hardrpgLaunch && vita_mem::ux0DataMayExist("ux0:/data/v8runtime_flags.txt")) {
         FILE *ff = fopen("ux0:/data/v8runtime_flags.txt", "rb");
         if (ff) {
             char flags[512] = {0};
@@ -1952,16 +1977,7 @@ static bool bootGame(const std::string &root) {
     g_win.gameRoot = root;
 #ifdef QUICKJS_ON_V8
     {
-        std::string packKey;
-        if (g_gameKey.size() == 16) {
-            packKey = g_gameKey;
-        } else {
-            uint64_t h = 14695981039346656037ULL;
-            for (unsigned char c : root) { h ^= c; h *= 1099511628211ULL; }
-            char hex[20];
-            snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
-            packKey = hex;
-        }
+        const std::string packKey = computeCodeCachePackKey(root);
         JS_V8_BeginCodeCachePack(packKey.c_str());
     }
     struct BootPackGuard {
@@ -1978,13 +1994,8 @@ static bool bootGame(const std::string &root) {
         JS_FreeValue(g_ctx, global);
     }
 
-    // polyfills (RegExp.$1 etc), from app0: data dir
-    {
-        std::vector<char> buf = readEntireFile("app0:/polyfills.js");
-        if (!buf.empty())
-            JS_Eval(g_ctx, buf.data(), buf.size() - 1, "polyfills.js",
-                    JS_EVAL_TYPE_GLOBAL);
-    }
+    // polyfills (RegExp.$1 etc), from app0: data dir (uses prefetched copy when ready)
+    (void)jsbridge::evalFile(g_ctx, "app0:/polyfills.js");
 
     const std::string jsDir = root + "/js";
     if (mzGame) {
@@ -2026,7 +2037,11 @@ static bool bootGame(const std::string &root) {
         }
         logV("[boot] MZ pixi-legacy: %s\n", mzPixi.c_str());
         struct MzLoad { const char *path; bool required; };
+        // Load js/plugins.js first (pure $plugins data) so Core 2 can prefetch
+        // rmmz_*.js, enabled js/plugins/*.js, and app0:/ overlays in parallel
+        // while pixi-legacy and rmmz_* evaluate on Core 0.
         const MzLoad mzScripts[] = {
+            {"js/plugins.js", true},
             {mzPixi.c_str(), true},
             {"app0:/mz/mz_adapter_early.js", true},
             {"js/libs/pako.min.js", true},
@@ -2041,20 +2056,63 @@ static bool bootGame(const std::string &root) {
             {"js/rmmz_sprites.js", true},
             {"js/rmmz_windows.js", true},
             {"app0:/rpg_update_helpers.js", true},
-            {"js/plugins.js", true},
             {"app0:/mz/mz_file_store.js", true},
             {"app0:/mz/mz_adapter_late.js", true},
             {"app0:/mz/mz_canvas_screen.js", true},
-                {"app0:/mz/mz_canvas_tiles.js", true},
+            {"app0:/mz/mz_canvas_tiles.js", true},
             {"app0:/mz/mz_webaudio_stream.js", true},
             {"app0:/mz/mz_pattern_release.js", true},
         };
-        for (const MzLoad &l : mzScripts) {
+        for (size_t mi = 0; mi < sizeof(mzScripts) / sizeof(mzScripts[0]); ++mi) {
+            const MzLoad &l = mzScripts[mi];
             std::string p = l.path;
             if (p.rfind("app0:/", 0) != 0) p = root + "/" + p;
             if (!loadScript(p)) {
                 if (l.required) return false;
                 logV("[boot] optional MZ script missing: %s\n", p.c_str());
+            }
+            if (mi == 0) {
+                std::vector<std::string> pf;
+                for (size_t mj = 1; mj < sizeof(mzScripts) / sizeof(mzScripts[0]); ++mj) {
+                    std::string q = mzScripts[mj].path;
+                    if (q.rfind("app0:/", 0) != 0) q = root + "/" + q;
+                    pf.push_back(std::move(q));
+                }
+                JSValue glob = JS_GetGlobalObject(g_ctx);
+                JSValue arr = JS_GetPropertyStr(g_ctx, glob, "$plugins");
+                if (JS_IsObject(arr)) {
+                    JSValue lenV = JS_GetPropertyStr(g_ctx, arr, "length");
+                    uint32_t len = 0;
+                    if (JS_ToUint32(g_ctx, &len, lenV) == 0 && len <= 1024) {
+                        for (uint32_t i = 0; i < len; ++i) {
+                            JSValue item = JS_GetPropertyUint32(g_ctx, arr, i);
+                            if (JS_IsObject(item)) {
+                                JSValue st = JS_GetPropertyStr(g_ctx, item, "status");
+                                if (JS_ToBool(g_ctx, st) == 1) {
+                                    JSValue nm = JS_GetPropertyStr(g_ctx, item, "name");
+                                    const char *cs = JS_ToCString(g_ctx, nm);
+                                    if (cs && cs[0])
+                                        pf.push_back(std::string("js/plugins/") + cs + ".js");
+                                    if (cs) JS_FreeCString(g_ctx, cs);
+                                    JS_FreeValue(g_ctx, nm);
+                                }
+                                JS_FreeValue(g_ctx, st);
+                            }
+                            JS_FreeValue(g_ctx, item);
+                        }
+                    }
+                    JS_FreeValue(g_ctx, lenV);
+                }
+                JS_FreeValue(g_ctx, arr);
+                JS_FreeValue(g_ctx, glob);
+                pf.push_back("app0:/mv_window_release.js");
+                pf.push_back("app0:/mv_image_adopt.js");
+                pf.push_back("app0:/mv_logic_fast.js");
+                pf.push_back("app0:/pixi_walk_fast.js");
+                pf.push_back("app0:/cheats.js");
+                pf.push_back("app0:/mvmz_osk.js");
+                pf.push_back("app0:/crash_rescue_mvmz.js");
+                jsbridge::appendScriptPrefetch(pf);
             }
         }
         // Boot directly (probe parity): stock main.js would re-add pixi.js
@@ -2298,16 +2356,24 @@ static bool bootGame(const std::string &root) {
                 }
             }
             // As soon as plugins.js defines $plugins, kick off background SD reads
-            // of all enabled js/plugins/*.js while pixi/rpg_* evaluate on main thread.
+            // of core scripts, runtime overlays, and enabled js/plugins/*.js on Core 2.
             if (s == "js/plugins.js") {
-                std::vector<std::string> pluginPaths;
+                std::vector<std::string> pf;
+                for (const std::string &ms : mvScripts) {
+                    if (ms == "js/plugins.js" || (!ms.empty() && ms[0] == '\x01')) continue;
+                    pf.push_back(root + "/" + ms);
+                }
+                pf.push_back("app0:/rpg_update_helpers.js");
+                pf.push_back("app0:/mv_plugin_rewrites.js");
+                pf.push_back("app0:/mv_window_release.js");
+                pf.push_back("app0:/mv_image_adopt.js");
                 JSValue glob = JS_GetGlobalObject(g_ctx);
                 JSValue arr = JS_GetPropertyStr(g_ctx, glob, "$plugins");
                 if (JS_IsObject(arr)) {
                     JSValue lenV = JS_GetPropertyStr(g_ctx, arr, "length");
                     uint32_t len = 0;
                     if (JS_ToUint32(g_ctx, &len, lenV) == 0 && len <= 1024) {
-                        pluginPaths.reserve(len);
+                        pf.reserve(pf.size() + len + 16);
                         for (uint32_t i = 0; i < len; ++i) {
                             JSValue item = JS_GetPropertyUint32(g_ctx, arr, i);
                             if (JS_IsObject(item)) {
@@ -2316,7 +2382,7 @@ static bool bootGame(const std::string &root) {
                                     JSValue nm = JS_GetPropertyStr(g_ctx, item, "name");
                                     const char *cs = JS_ToCString(g_ctx, nm);
                                     if (cs && cs[0])
-                                        pluginPaths.push_back(std::string("js/plugins/") + cs + ".js");
+                                        pf.push_back(std::string("js/plugins/") + cs + ".js");
                                     if (cs) JS_FreeCString(g_ctx, cs);
                                     JS_FreeValue(g_ctx, nm);
                                 }
@@ -2329,7 +2395,16 @@ static bool bootGame(const std::string &root) {
                 }
                 JS_FreeValue(g_ctx, arr);
                 JS_FreeValue(g_ctx, glob);
-                if (!pluginPaths.empty()) jsbridge::startScriptPrefetch(pluginPaths);
+                for (const std::string &ps : mvPostMainScripts) {
+                    if (!ps.empty() && ps[0] != '\x01') pf.push_back(root + "/" + ps);
+                }
+                pf.push_back("app0:/mv_natives.js");
+                pf.push_back("app0:/mv_logic_fast.js");
+                pf.push_back("app0:/pixi_walk_fast.js");
+                pf.push_back("app0:/cheats.js");
+                pf.push_back("app0:/mvmz_osk.js");
+                pf.push_back("app0:/crash_rescue_mvmz.js");
+                if (!pf.empty()) jsbridge::appendScriptPrefetch(pf);
             }
         }
         return true;
@@ -2488,6 +2563,7 @@ static std::vector<RouteEvent> g_route;
 static size_t g_routeNext = 0;
 
 static void loadRoute() {
+    if (!vita_mem::ux0DataMayExist("ux0:/data/route.txt")) return;
     FILE *f = fopen("ux0:/data/route.txt", "r");
     if (!f) return;
     char line[128];
@@ -2539,6 +2615,7 @@ static unsigned g_autoHarnessStablePlayable = 0;
 static unsigned g_autoHarnessSelectorWait = 0;
 
 static std::string loadAutoHarnessName() {
+    if (!vita_mem::ux0DataMayExist("ux0:/data/fearhunger_autoroute_name.txt")) return "Cahara";
     FILE *f = fopen("ux0:/data/fearhunger_autoroute_name.txt", "rb");
     if (!f) return "Cahara";
     char buf[64] = {0};
@@ -2669,6 +2746,7 @@ static void pumpFatalTest(const std::string &scene) {
     if (state == 0) return;
     if (state < 0) {
         state = 0;
+        if (!vita_mem::ux0DataMayExist("ux0:/data/mvmz_fatal_test.txt")) return;
         FILE *f = fopen("ux0:/data/mvmz_fatal_test.txt", "rb");
         if (!f) return;
         if (fscanf(f, "%31s %d", kind, &frames) == 2 && frames > 0) state = 1;
@@ -3697,6 +3775,7 @@ static void drainButtonsAfterModal() {
 
 int main(int argc, char **argv) {
     fhBootMark("main-enter");
+    vita_mem::preloadUx0DataIndex();
     signal(SIGSEGV, fhFaultHandler);
     signal(SIGILL, fhFaultHandler);
     signal(SIGBUS, fhFaultHandler);
@@ -3754,8 +3833,10 @@ int main(int argc, char **argv) {
     size_t initRamFree = 0, initRamTot = 0, initSlowFree = 0, initSlowTot = 0;
     size_t initVramFree = 0, initVramTot = 0;
     {
-        FILE *off = fopen("ux0:/data/runtime_vgl_no_extra_mem.flag", "rb");
-        if (off) { fclose(off); extraMemOff = true; }
+        if (vita_mem::ux0DataMayExist("ux0:/data/runtime_vgl_no_extra_mem.flag")) {
+            FILE *off = fopen("ux0:/data/runtime_vgl_no_extra_mem.flag", "rb");
+            if (off) { fclose(off); extraMemOff = true; }
+        }
     }
 #ifndef SCE_KERNEL_MAX_MAIN_CDIALOG_MEM_SIZE
 #define SCE_KERNEL_MAX_MAIN_CDIALOG_MEM_SIZE 0x8C6000
@@ -3881,15 +3962,17 @@ int main(int argc, char **argv) {
     } else {
         if (argc > 1) root = argv[1];
         // MZ test hook: point the runtime at another game dir without rebuilding.
-        // The file holds one line, e.g. "ux0:/data/mznewdata". Absent = MV default.
-        std::vector<char> rbuf = readEntireFile("ux0:/data/mztest_root.txt");
-        if (!rbuf.empty()) {
-            std::string alt(rbuf.data());
-            alt.erase(alt.find_last_not_of(" \t\r\n") + 1);
-            alt.erase(0, alt.find_first_not_of(" \t\r\n"));
-            if (!alt.empty()) {
-                logV("[boot] mztest_root.txt overrides game root: %s\n", alt.c_str());
-                root = alt;
+        // The file holds one line, e.g. "ux0:/data/mztest_root.txt". Absent = MV default.
+        if (vita_mem::ux0DataMayExist("ux0:/data/mztest_root.txt")) {
+            std::vector<char> rbuf = readEntireFile("ux0:/data/mztest_root.txt");
+            if (!rbuf.empty()) {
+                std::string alt(rbuf.data());
+                alt.erase(alt.find_last_not_of(" \t\r\n") + 1);
+                alt.erase(0, alt.find_first_not_of(" \t\r\n"));
+                if (!alt.empty()) {
+                    logV("[boot] mztest_root.txt overrides game root: %s\n", alt.c_str());
+                    root = alt;
+                }
             }
         }
     }
@@ -3898,6 +3981,25 @@ int main(int argc, char **argv) {
         logV("[gl] presentation GXP pipeline failed\n");
         return 2;
     }
+    host::hostimpl::setGameRoot(root);
+    // Overlap V8 code-cache pack read + app0:/ overlay script prefetch on Core 2
+    // with canvas shader setup, font loading, and V8 runtime creation on Core 0/1.
+    jsbridge::startScriptPrefetch({
+        "app0:/polyfills.js",
+        "app0:/rpg_update_helpers.js",
+        "app0:/mv_plugin_rewrites.js",
+        "app0:/mv_window_release.js",
+        "app0:/mv_image_adopt.js",
+        "app0:/mv_natives.js",
+        "app0:/mv_logic_fast.js",
+        "app0:/pixi_walk_fast.js",
+    });
+#ifdef QUICKJS_ON_V8
+    {
+        const std::string packKey = computeCodeCachePackKey(root);
+        JS_V8_PreloadCodeCachePackAsync(packKey.c_str());
+    }
+#endif
     fhBootMark("main-glpipeline-done");
     if (g_hardrpgLaunch) {
         g_forceCpuCanvas = false;
@@ -4187,7 +4289,13 @@ int main(int argc, char **argv) {
                 if (scene == "Scene_Title") fhBootMark("scene-title");
                 if (scene == "Scene_Load") fhBootMark("scene-load");
                 if (scene == "Scene_Map") fhBootMark("scene-map");
+#ifdef QUICKJS_ON_V8
+                if (scene != "Scene_Boot") JS_V8_TriggerPendingCodeCacheFlush();
+#endif
             }
+#ifdef QUICKJS_ON_V8
+            if (frameNo == 240u) JS_V8_TriggerPendingCodeCacheFlush();
+#endif
             curMap = currentMapId(g_ctx);
             if (curMap != lastMapId) {
                 const uint64_t now = sceKernelGetProcessTimeWide();
@@ -4567,6 +4675,9 @@ int main(int argc, char **argv) {
     });
     if (g_ctx) JS_FreeContext(g_ctx);
     if (g_rt) JS_FreeRuntime(g_rt);
+#ifdef QUICKJS_ON_V8
+    JS_V8_WaitPendingCodeCacheFlush();
+#endif
     if (g_forceCpuCanvas)
         vita_render_thread::runSync([] { shutdownCpuPresentTextures(); });
     else

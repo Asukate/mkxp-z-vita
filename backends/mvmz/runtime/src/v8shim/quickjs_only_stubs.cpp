@@ -230,12 +230,19 @@ void install(JSContext *ctx, LogFn log) {
     JS_FreeValue(ctx, r);
 }
 
-void registerXhrText(JSContext *ctx, const std::string &path, const uint8_t *data,
-                     size_t n, JSValueConst fullText) {
-    if (!g_enabled || !data) return;
-    auto *cache = database(path);
-    if (cache) cache->clear();
-    if (n < kMinText) return;
+struct PreparedXhr {
+    std::string path;
+    std::string cut;
+    std::vector<double> offs;
+    EventListCache cache;
+    bool hasCache = false;
+    bool isTroops = false;
+    bool isCommon = false;
+    uint64_t cacheUs = 0;
+};
+
+PreparedXhr *prepareXhrText(const std::string &path, const uint8_t *data, size_t n) {
+    if (!g_enabled || !data || n < kMinText) return nullptr;
     const char *s = (const char *)data;
     std::vector<double> offs;
     std::string cut;
@@ -263,49 +270,82 @@ void registerXhrText(JSContext *ctx, const std::string &path, const uint8_t *dat
         offs.push_back((double)(e - v));
         last = i = e;
     }
-    if (offs.empty()) return;
+    if (offs.empty()) return nullptr;
     cut.append(s + last, n - last);
-    // Battle event pages and shared scripts are first used during combat,
-    // sometimes while the storage device is busy streaming audio and images.
-    // Keep only the two databases. Maps and oversize files use positioned I/O.
-    if (cache) {
-        uint64_t elapsed = 0;
+
+    PreparedXhr *prep = new (std::nothrow) PreparedXhr();
+    if (!prep) return nullptr;
+    prep->path = path;
+    prep->cut = std::move(cut);
+    prep->offs = std::move(offs);
+    const size_t slash = path.find_last_of("/\\");
+    const char *file = path.c_str() + (slash == std::string::npos ? 0 : slash + 1);
+    prep->isTroops = (std::strcmp(file, "Troops.json") == 0);
+    prep->isCommon = (std::strcmp(file, "CommonEvents.json") == 0);
+    if (prep->isTroops || prep->isCommon) {
 #if defined(VITA) || defined(__vita__)
         const uint64_t start = sceKernelGetProcessTimeWide();
 #endif
-        cache->populate(path, data, n, offs, cache == &troops ? 1536u << 10 : 1024u << 10);
+        prep->hasCache = prep->cache.populate(
+            path, data, n, prep->offs, prep->isTroops ? (1536u << 10) : (1024u << 10));
 #if defined(VITA) || defined(__vita__)
-        elapsed = sceKernelGetProcessTimeWide() - start;
+        prep->cacheUs = sceKernelGetProcessTimeWide() - start;
 #endif
-        if (g_log) {
-            char line[320];
-            std::snprintf(line, sizeof(line), "[lazy-json] stored %u/%u lists %uKB in %.1fms %s\n",
-                          (unsigned)cache->count(), (unsigned)(offs.size()/2),
-                          (unsigned)(cache->size() >> 10), elapsed/1000.0, path.c_str());
-            g_log(line);
-        }
+    }
+    return prep;
+}
+
+void freePreparedXhr(PreparedXhr *prep) {
+    delete prep;
+}
+
+void commitPreparedXhr(JSContext *ctx, PreparedXhr *prep, JSValueConst fullText) {
+    if (!prep) return;
+    if (prep->isTroops) {
+        troops = std::move(prep->cache);
+    } else if (prep->isCommon) {
+        common = std::move(prep->cache);
+    }
+    if (prep->hasCache && g_log) {
+        const EventListCache &c = prep->isTroops ? troops : common;
+        char line[320];
+        std::snprintf(line, sizeof(line), "[lazy-json] stored %u/%u lists %uKB in %.1fms %s\n",
+                      (unsigned)c.count(), (unsigned)(prep->offs.size() / 2),
+                      (unsigned)(c.size() >> 10), prep->cacheUs / 1000.0, prep->path.c_str());
+        g_log(line);
     }
 
     JSValue global = JS_GetGlobalObject(ctx);
     JSValue reg = JS_GetPropertyStr(ctx, global, "__hrpgLazyJsonRegister");
     if (JS_IsFunction(ctx, reg)) {
         JSValue arr = JS_NewArray(ctx);
-        for (size_t j = 0; j < offs.size(); ++j)
-            JS_SetPropertyUint32(ctx, arr, (uint32_t)j, JS_NewFloat64(ctx, offs[j]));
+        for (size_t j = 0; j < prep->offs.size(); ++j)
+            JS_SetPropertyUint32(ctx, arr, (uint32_t)j, JS_NewFloat64(ctx, prep->offs[j]));
         JSValue args[4] = {JS_DupValue(ctx, fullText),
-                           cut.size() >= 256 * 1024
-                               ? JS_V8_NewExternalStringUtf8(ctx, cut.data(), cut.size())
-                               : JS_NewStringLen(ctx, cut.data(), cut.size()),
-                           JS_NewString(ctx, path.c_str()), arr};
+                           prep->cut.size() >= 256 * 1024
+                               ? JS_V8_NewExternalStringUtf8(ctx, prep->cut.data(), prep->cut.size())
+                               : JS_NewStringLen(ctx, prep->cut.data(), prep->cut.size()),
+                           JS_NewString(ctx, prep->path.c_str()), arr};
         JSValue r = JS_Call(ctx, reg, global, 4, args);
         if (JS_IsException(r)) JS_FreeValue(ctx, JS_GetException(ctx));
         JS_FreeValue(ctx, r);
         for (JSValue &a : args) JS_FreeValue(ctx, a);
         ++g_stats.parses;
-        g_stats.deferred += (uint32_t)(offs.size() / 2);
+        g_stats.deferred += (uint32_t)(prep->offs.size() / 2);
     }
     JS_FreeValue(ctx, reg);
     JS_FreeValue(ctx, global);
+    delete prep;
+}
+
+void registerXhrText(JSContext *ctx, const std::string &path, const uint8_t *data,
+                     size_t n, JSValueConst fullText) {
+    if (!g_enabled || !data) return;
+    auto *cache = database(path);
+    if (cache) cache->clear();
+    if (n < kMinText) return;
+    PreparedXhr *prep = prepareXhrText(path, data, n);
+    if (prep) commitPreparedXhr(ctx, prep, fullText);
 }
 
 void setEnabled(bool enabled) { g_enabled = enabled; }

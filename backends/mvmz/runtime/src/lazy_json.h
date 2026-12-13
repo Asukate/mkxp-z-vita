@@ -37,6 +37,13 @@ void setEnabled(bool enabled);
 // (path = the file on disk). The QuickJS build defers in JSON.parse itself.
 void registerXhrText(JSContext *ctx, const std::string &path, const uint8_t *data,
                      size_t size, JSValueConst fullText);
+
+// Thread-safe off-main-thread preparation for V8 lazy JSON: scans command
+// lists and populates compressed list caches without touching JS/V8 state.
+struct PreparedXhr;
+PreparedXhr *prepareXhrText(const std::string &path, const uint8_t *data, size_t size);
+void commitPreparedXhr(JSContext *ctx, PreparedXhr *prep, JSValueConst fullText);
+void freePreparedXhr(PreparedXhr *prep);
 Stats stats();
 
 } // namespace lazy_json

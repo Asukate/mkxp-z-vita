@@ -60,4 +60,12 @@ unsigned largeBlocksLive() noexcept;
 unsigned largeAllocsTotal() noexcept;
 unsigned reclaimHitsTotal() noexcept;
 
+// Scan ux0:/data once at startup so dozens of optional flag probes don't pay
+// ~150 ms per failed FAT32 directory scan on real Vita hardware.
+void preloadUx0DataIndex() noexcept;
+// Returns false immediately when `path` is a direct child of ux0:/data/ that
+// was absent during the startup scan; returns true otherwise so callers fall
+// through to normal fopen/stat.
+bool ux0DataMayExist(const char *path) noexcept;
+
 } // namespace vita_mem

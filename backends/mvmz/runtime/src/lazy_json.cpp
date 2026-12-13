@@ -307,6 +307,9 @@ void install(JSContext *ctx, LogFn log) {
 
 void setEnabled(bool enabled) { g_enabled = enabled; }
 void registerXhrText(JSContext *, const std::string &, const uint8_t *, size_t, JSValueConst) {}
+PreparedXhr *prepareXhrText(const std::string &, const uint8_t *, size_t) { return nullptr; }
+void commitPreparedXhr(JSContext *, PreparedXhr *, JSValueConst) {}
+void freePreparedXhr(PreparedXhr *) {}
 Stats stats() { return g_stats; }
 
 } // namespace lazy_json
