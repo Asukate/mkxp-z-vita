@@ -11,6 +11,8 @@ matches their own Pixi version. Effekseer draws MZ particle effects. The
 in-game menu, crash rescue, cheats and the on-screen keyboard are HardRPG's
 own, built from this repository's `src/native_launcher/`.
 
+Static WebP images are decoded by libwebp, including WebP payloads inside RPG Maker encrypted image files.
+
 No game files are included.
 
 | Folder | What it is |
@@ -109,4 +111,4 @@ free to redistribute, so the compiled programs are kept in the repository.
 The runtime is GPL-2.0-or-later, like the HardRPG engine (`COPYING`). V8 is
 BSD-3-Clause, Effekseer and PixiJS are MIT, Noto Sans is SIL OFL 1.1 (see
 `licenses/`), vitaGL and vitaShaRK are LGPL-3.0 (`LICENSES/LGPL-3.0.txt`), stb
-is public domain or MIT, and QuickJS is MIT (`runtime/third_party/quickjs/`).
+is public domain or MIT, QuickJS is MIT (`runtime/third_party/quickjs/`), and libwebp uses the [BSD 3-Clause license](licenses/libwebp.txt).

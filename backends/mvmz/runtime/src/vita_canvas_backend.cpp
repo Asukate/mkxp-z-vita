@@ -258,15 +258,15 @@ static uint8_t *allocRestorePixels(void *ctx, int w, int h) {
     return reinterpret_cast<uint8_t *>(c->pixels.data());
 }
 
-// Restores c->pixels from g.deflated (either original encoded PNG/JPEG bytes
+// Restores c->pixels from g.deflated (either original encoded image bytes
 // or zlib-compressed premultiplied RGBA). Does NOT clear g.deflated.
 static bool restorePixelsFromDeflated(dom::Canvas *c, const GpuCanvas &g) {
     const size_t count = (size_t)c->width * c->height;
     if (g.deflated.empty() || count == 0) return false;
     if (g.deflatedIsEncoded) {
         int w = 0, h = 0;
-        int ok = host::decodePngInto(g.deflated.data(), g.deflated.size(), &w, &h,
-                                     allocRestorePixels, c);
+        int ok = host::decodeImageInto(g.deflated.data(), g.deflated.size(), &w, &h,
+                                       allocRestorePixels, c);
         if (ok <= 0) {
             std::vector<dom::RGBA>().swap(c->pixels);
             uint8_t *raw = nullptr;
@@ -3891,7 +3891,7 @@ public:
             const size_t bytes = c->pixels.size() * sizeof(dom::RGBA);
             if (encodedData && encodedSize > 0 && g.gpuValid && g.cpuValid &&
                 bytes >= kCpuBackingEvictBytes) {
-                // Keep the original compressed PNG/JPEG bytes instead of
+                // Keep the original compressed image bytes instead of
                 // running zlib deflate on raw RGBA: ~0.1 ms memcpy and 3-5x smaller.
                 g.deflated.assign(encodedData, encodedData + encodedSize);
                 g.deflatedIsEncoded = true;

@@ -77,8 +77,9 @@ if(JS_ENGINE STREQUAL "V8")
         target_compile_definitions(runtime PRIVATE V8_TARGET_ARCH_ARM V8_VITA=1)
     endif()
 endif()
-target_link_libraries(runtime PUBLIC jsengine png z)
+target_link_libraries(runtime PUBLIC jsengine png z webp)
 if(VITA)
+    target_link_libraries(runtime PUBLIC sharpyuv)
     target_sources(runtime PRIVATE
         src/vita_mem.cpp
         src/vita_render_thread.cpp

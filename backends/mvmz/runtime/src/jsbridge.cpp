@@ -48,11 +48,11 @@ extern "C" bool vita_mem_has_waiters();
 #include <unordered_map>
 #include <unordered_set>
 #include <algorithm>
-#ifdef VITA
-#include <psp2/kernel/threadmgr.h>
 #include <pthread.h>
 #include <mutex>
 #include <condition_variable>
+#ifdef VITA
+#include <psp2/kernel/threadmgr.h>
 #endif
 
 // diagnostic sink for platform logs (Vita: file). Weak default = printf.
@@ -3756,9 +3756,13 @@ static void js_xhr_finish_deferred_text(JSContext *ctx, JSValueConst xhr,
         }
         // Big texts live outside the JS heap: Look Outside's 11 MB
         // CommonEvents.json alone is 22 MB as a two-byte V8 string.
+#ifdef QUICKJS_ON_V8
         JSValue text = tn >= 256 * 1024
             ? JS_V8_NewExternalStringUtf8(ctx, tp, tn)
             : JS_NewStringLen(ctx, tp, tn);
+#else
+        JSValue text = JS_NewStringLen(ctx, tp, tn);
+#endif
         const uint64_t textUs = splitNowUs() - textStart;
         lazy_json::registerXhrText(ctx, host::resolvePath(url), (const uint8_t *)tp, tn, text);
         if (readUs + textUs >= 50000)
@@ -4214,9 +4218,9 @@ static bool decodeToCanvas(JSContext *ctx, JSValueConst imgObj,
         return true;
     }
 #endif
-    // PNG: unpack rows straight into the canvas buffer, so the only big block
-    // is the canvas itself (stb needs two more of the same size).
-    int streamed = host::decodePngInto(data, size, &w, &h, allocCanvasPixels, c);
+    // PNG and WebP can decode into the canvas buffer without a separate
+    // full-size RGBA buffer to copy from.
+    int streamed = host::decodeImageInto(data, size, &w, &h, allocCanvasPixels, c);
     if (streamed == 0) {
         const struct mallinfo mi = mallinfo();
         vlogf("[img] stream decode failed: %s (%u bytes in, heap used=%uMB free=%uMB largest=%uMB)\n",
@@ -4232,7 +4236,7 @@ static bool decodeToCanvas(JSContext *ctx, JSValueConst imgObj,
 #endif
             const uint64_t tex = vita_canvas_backend::flushRetiredForSceneTransition();
             const uint64_t cpu = vita_canvas_backend::trimRedundantMirrorsForSceneTransition();
-            streamed = host::decodePngInto(data, size, &w, &h, allocCanvasPixels, c);
+            streamed = host::decodeImageInto(data, size, &w, &h, allocCanvasPixels, c);
             vlogf("[img] retry after freeing tex=%lluKB cpu=%lluKB: %s (largest=%uMB)\n",
                   (unsigned long long)(tex >> 10), (unsigned long long)(cpu >> 10),
                   streamed > 0 ? "ok" : host::lastDecodeFailure(), largestFreeBlockMB());
@@ -4240,7 +4244,8 @@ static bool decodeToCanvas(JSContext *ctx, JSValueConst imgObj,
 #endif
     }
     if (streamed <= 0) {
-        // Not a PNG (JPEG, ...) or libpng refused it: the stb path as before.
+        // Other formats use the allocating decoder. A failed direct decode
+        // can also retry with the decoder's own allocation.
         std::vector<dom::RGBA>().swap(c->pixels);
         uint8_t *pixels = nullptr;
         if (host::decodeImage(data, size, &w, &h, &pixels) <= 0) {
@@ -4263,7 +4268,7 @@ static bool decodeToCanvas(JSContext *ctx, JSValueConst imgObj,
     JS_SetPropertyStr(ctx, imgObj, "width", JS_NewInt32(ctx, w));
     JS_SetPropertyStr(ctx, imgObj, "height", JS_NewInt32(ctx, h));
     JS_SetPropertyStr(ctx, imgObj, "complete", JS_TRUE);
-    // Canvas storage is premultiplied; decoded PNG bytes are straight RGBA.
+    // Canvas storage is premultiplied; decoded bytes are straight RGBA.
     tex16::premultiplyAndClassify(reinterpret_cast<uint8_t *>(c->pixels.data()),
                                   c->pixels.size());
     JSValue canvasObj = JS_NewObjectClass(ctx, g_canvasClassId);
@@ -4641,8 +4646,8 @@ static void runBgImageJob(BgImageJob *job) {
         return;
     }
     int w = 0, h = 0;
-    int rc = host::decodePngInto(job->encoded.data(), job->encoded.size(),
-                                 &w, &h, allocBgPixels, job);
+    int rc = host::decodeImageInto(job->encoded.data(), job->encoded.size(),
+                                   &w, &h, allocBgPixels, job);
     if (rc <= 0) {
         std::vector<dom::RGBA>().swap(job->pixels);
         uint8_t *px = nullptr;
@@ -4665,7 +4670,7 @@ static void runBgImageJob(BgImageJob *job) {
     }
     uint8_t *raw = reinterpret_cast<uint8_t *>(job->pixels.data());
     uint8_t fmt = tex16::premultiplyAndClassify(raw, count);
-    // Also downscale non-PNG standalone artwork (e.g. JPEG pictures/parallaxes).
+    // Also downscale standalone artwork decoded outside the PNG strip path.
     if (shouldDownscaleArtwork(job->src, job->w, job->h, rs, artTw, artTh)) {
         try {
             const size_t dstCount = (size_t)artTw * (size_t)artTh;
@@ -7078,9 +7083,13 @@ static JSValue js_require(JSContext *ctx, JSValueConst, int argc, JSValueConst *
                     }
                     // Large text files (e.g. 10+ MB localization CSVs) live outside
                     // the V8 JS heap so reading them never triggers heap OOM.
+#ifdef QUICKJS_ON_V8
                     ret = tn >= 256u * 1024u
                         ? JS_V8_NewExternalStringUtf8(c2, tp, tn)
                         : JS_NewStringLen(c2, tp, tn);
+#else
+                    ret = JS_NewStringLen(c2, tp, tn);
+#endif
                 } else {
                     ret = JS_NewArrayBufferCopy(c2, f->data, f->size);
                 }
@@ -9899,9 +9908,13 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
                 if (tn >= 3 && (uint8_t)tp[0] == 0xEF && (uint8_t)tp[1] == 0xBB && (uint8_t)tp[2] == 0xBF) {
                     tp += 3; tn -= 3;
                 }
+#ifdef QUICKJS_ON_V8
                 JSValue text = tn >= 256 * 1024
                     ? JS_V8_NewExternalStringUtf8(ctx, tp, tn)
                     : JS_NewStringLen(ctx, tp, tn);
+#else
+                JSValue text = JS_NewStringLen(ctx, tp, tn);
+#endif
                 const uint64_t textUs = splitNowUs() - textStart;
                 if (jjob->lazyPrep) {
                     lazy_json::commitPreparedXhr(ctx, jjob->lazyPrep, text);
@@ -9946,7 +9959,9 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
             vlogf("[xhr] fire-done %s\n", jjob->url.c_str());
             JS_FreeValue(ctx, jjob->xhr);
             delete jjob;
+#ifdef QUICKJS_ON_V8
             JS_V8_FlushReleases();
+#endif
             if (g_bgJsonInFlight > 0) --g_bgJsonInFlight;
             kickBgFileXhrQueues();
         }
@@ -10100,7 +10115,9 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
             // database onloads in one frame, so without this every file's text
             // and XHR stayed alive until the frame ended (Look Outside: 67 MB
             // still held after a full GC). Nothing freed here is used again.
+#ifdef QUICKJS_ON_V8
             if (deferredText) JS_V8_FlushReleases();
+#endif
         }
 
         if (deferredAt < pending.size()) {

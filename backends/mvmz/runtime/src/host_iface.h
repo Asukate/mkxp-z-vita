@@ -91,7 +91,7 @@ struct XhrResult {
 XhrResult *xhrGet(const std::string &url);
 void freeXhr(XhrResult *r);
 
-// Image decode: decodes png/raw into RGBA8888. Returns texture id (>0).
+// Decode an image into straight RGBA8888. Returns 1 on success and 0 on failure.
 // w/h output the source dimensions.
 int decodeImage(const uint8_t *data, size_t size, int *outW, int *outH,
                 uint8_t **outPixels);
@@ -99,13 +99,12 @@ int decodeImage(const uint8_t *data, size_t size, int *outW, int *outH,
 const char *lastDecodeFailure();
 // Frees pixels returned by decodeImage (they are not always from malloc).
 void freeImage(uint8_t *pixels);
-// Streaming PNG decode: reads the header, asks `alloc` for a w*h*4 byte RGBA
-// buffer, then unpacks the rows straight into it (no full-size temporary
-// buffers). Same output as decodeImage (straight RGBA, 16-bit truncated).
-// Returns 1 on success, 0 on a decode failure, -1 if the data is not a PNG.
-int decodePngInto(const uint8_t *data, size_t size, int *outW, int *outH,
-                  uint8_t *(*alloc)(void *ctx, int w, int h), void *ctx);
-// Same decode, delivered in strips of `stripRows` rows (straight RGBA) through
+// Decode PNG or WebP directly into a w*h*4 byte buffer supplied by `alloc`.
+// The caller owns that buffer even if decoding fails after allocation.
+// Returns 1 on success, 0 on failure, -1 for a different image format.
+int decodeImageInto(const uint8_t *data, size_t size, int *outW, int *outH,
+                    uint8_t *(*alloc)(void *ctx, int w, int h), void *ctx);
+// PNG decode delivered in strips of `stripRows` rows (straight RGBA) through
 // a small buffer. `begin` sees the size first and returns 0 to decline.
 // Returns 1 on success, 0 on failure after begin accepted, -1 not a PNG,
 // -2 declined (by begin, or an interlaced PNG, which needs the whole image).

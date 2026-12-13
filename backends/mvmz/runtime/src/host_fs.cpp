@@ -79,6 +79,7 @@ void *stbiRealloc(void *p, size_t n) {
 #undef STB_VORBIS_FILE_READER
 
 #include <png.h>
+#include <webp/decode.h>
 #include <csetjmp>
 #include "host_fs.h"
 #include "host_iface.h"
@@ -1308,9 +1309,58 @@ int decodePngStrips(const uint8_t *data, size_t size, int stripRows,
     return ok;
 }
 
-int decodePngInto(const uint8_t *data, size_t size, int *outW, int *outH,
-                  uint8_t *(*alloc)(void *ctx, int w, int h), void *ctx) {
+namespace {
+bool isWebp(const uint8_t *data, size_t size) {
+    return size >= 12 && memcmp(data, "RIFF", 4) == 0 &&
+           memcmp(data + 8, "WEBP", 4) == 0;
+}
+
+int decodeWebpInto(const uint8_t *data, size_t size, int *outW, int *outH,
+                   uint8_t *(*alloc)(void *, int, int), void *ctx) {
+    WebPDecoderConfig config;
+    if (!WebPInitDecoderConfig(&config) ||
+        WebPGetFeatures(data, size, &config.input) != VP8_STATUS_OK) {
+        g_lastDecodeFailure = "webp header";
+        return 0;
+    }
+    if (config.input.has_animation) {
+        g_lastDecodeFailure = "animated webp unsupported";
+        return 0;
+    }
+
+    const int w = config.input.width;
+    const int h = config.input.height;
+    uint8_t *pixels = alloc(ctx, w, h);
+    if (!pixels) {
+        g_lastDecodeFailure = "outofmem";
+        return 0;
+    }
+
+    // Decode straight RGBA into the caller's buffer. Canvas code handles
+    // premultiplication and prepacking just as it does for PNG.
+    config.output.colorspace = MODE_RGBA;
+    config.output.is_external_memory = 1;
+    config.output.u.RGBA.rgba = pixels;
+    config.output.u.RGBA.stride = w * 4;
+    config.output.u.RGBA.size = (size_t)w * h * 4;
+    const VP8StatusCode result = WebPDecode(data, size, &config);
+    WebPFreeDecBuffer(&config.output);
+    if (result != VP8_STATUS_OK) {
+        g_lastDecodeFailure = result == VP8_STATUS_OUT_OF_MEMORY ? "outofmem" : "webp decode";
+        return 0;
+    }
+
+    *outW = w;
+    *outH = h;
+    return 1;
+}
+} // namespace
+
+int decodeImageInto(const uint8_t *data, size_t size, int *outW, int *outH,
+                    uint8_t *(*alloc)(void *ctx, int w, int h), void *ctx) {
     g_lastDecodeFailure = "";
+    if (isWebp(data, size))
+        return decodeWebpInto(data, size, outW, outH, alloc, ctx);
     if (size < 8 || png_sig_cmp(data, 0, 8) != 0) return -1;
     png_structp png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr,
                                              pngFail, pngWarn);
@@ -1331,6 +1381,21 @@ int decodeImage(const uint8_t *data, size_t size, int *outW, int *outH,
                 uint8_t **outPixels) {
     int w, h, comp;
     g_lastDecodeFailure = "";
+    if (isWebp(data, size)) {
+        uint8_t *pixels = nullptr;
+        auto allocate = [](void *ctx, int width, int height) -> uint8_t * {
+            auto &buf = *static_cast<uint8_t **>(ctx);
+            buf = static_cast<uint8_t *>(STBI_MALLOC((size_t)width * height * 4));
+            return buf;
+        };
+        const int result = decodeWebpInto(data, size, outW, outH, allocate, &pixels);
+        if (!result) {
+            freeImage(pixels);
+            return 0;
+        }
+        *outPixels = pixels;
+        return 1;
+    }
     uint8_t *px = stbi_load_from_memory(data, (int)size, &w, &h, &comp, 4);
     if (!px) {
         const char *reason = stbi_failure_reason();
