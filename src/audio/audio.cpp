@@ -430,6 +430,13 @@ void Audio::seStop()
 	p->se.stop();
 }
 
+void Audio::pumpPendingSE()
+{
+#ifdef __vita__
+	p->se.pumpAsync();
+#endif
+}
+
 void Audio::setupMidi()
 {
 	shState->midiState().initIfNeeded(shState->config());

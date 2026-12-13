@@ -791,6 +791,45 @@ bool takeSound(const std::string &name, Sound &out) {
   return true;
 }
 
+bool tryTakeSound(const std::string &name, Sound &out, bool &stillPending) {
+  stillPending = false;
+  if (!state)
+    return false;
+  std::string k = key(name);
+  {
+    Lock hold(state->lock);
+    auto found = state->sounds.find(k);
+    if (found == state->sounds.end()) {
+      if (!state->stopping && !state->released) {
+        if (state->busy == k) {
+          stillPending = true;
+        } else {
+          for (const auto &req : state->requests)
+            if (req.kind == 'S' && key(req.name) == k) {
+              stillPending = true;
+              break;
+            }
+        }
+      }
+      return false;
+    }
+    out = std::move(found->second);
+    state->sounds.erase(found);
+    state->soundBytes -= out.pcm.size();
+    unmarkRequested(*state, 'S', k);
+  }
+  SDL_CondBroadcast(state->changed);
+  note('S', name, -1);
+  return true;
+}
+
+bool activeForSound() {
+  if (!state)
+    return false;
+  Lock hold(state->lock);
+  return !state->stopping && !state->released;
+}
+
 void keepImage(const std::string &name, SDL_Surface *surface, double ms, const FileInfo &file) {
   if (!state || ms < keepMs || !surface || surface->format->format != SDL_PIXELFORMAT_ABGR8888 ||
       blockBudgetHigh() || bytesOf(surface) > keepImageMax)

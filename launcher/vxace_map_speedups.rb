@@ -3676,6 +3676,118 @@ module HardRPGLonaMenuTraits
   end
 end
 
+# LonaRPG's Lona_Portrait#assemble_portrait allocates a brand-new canvas Bitmap and fills it with
+# Color(0, 255, 0, 0) on every hit/mood change without disposing the old bitmap, forcing a fresh
+# allocation + CPU blit readback every time. Reuse the existing GPU bitmap via clear when its
+# dimensions match so all portrait-layer blits stay fast on the GPU with zero leaks.
+module HardRPGLonaPortrait
+  FILE = '09_Lona_Portrait.rb'
+  CHECK = [22, 2096181541].freeze
+
+  module Fast
+    def assemble_portrait
+      return if !@parts_changed
+      cw = @canvas[0]
+      ch = @canvas[1]
+      old = @portrait ? @portrait.bitmap : nil
+      if old && !old.disposed? && old.width == cw && old.height == ch
+        prt = old
+        prt.clear
+      else
+        old.dispose if old && !old.disposed?
+        prt = Bitmap.new(cw, ch)
+        @portrait.bitmap = prt
+      end
+      @prts.each do |part|
+        bmp = part.bitmap
+        next if bmp.nil?
+        begin
+          opa = @part_key_blacklist.include?(part.part_name) ? 0 : part.opacity
+          opa = 255 if opa.nil?
+          next if opa == 0
+          prt.blt(part.posX, part.posY, bmp, bmp.rect, opa)
+        rescue => err
+          p "Portrait missing file err.message=>#{err.message}"
+        end
+      end
+      @parts_changed = false
+    end
+  end
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def install
+      return if @status
+      return unless defined?(SceneManager) && (SceneManager.scene rescue nil)
+      @status = 'off'
+      return unless defined?(Lona_Portrait) && defined?(HardRPGLonaHotkeys)
+      return @status = 'off (crc)' unless HardRPGLonaHotkeys.lines_ok?(Lona_Portrait, :assemble_portrait, FILE, *CHECK)
+      Lona_Portrait.send(:prepend, Fast)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+end
+
+# LonaRPG's Text#parse reads dialog files using O(N^2) Array#shift and a regex match per line,
+# causing ~200 ms stalls when a new dialog/popup file loads mid-combat. Linear UTF-8-safe scan
+# produces identical blocks ~4-10x faster.
+module HardRPGLonaTextParse
+  FILE = '121_Dialog_Control_System.rb'
+  CHECK = [28, 2984519827].freeze
+
+  module Fast
+    def parse(string)
+      blocks = {}
+      lines = string.split("\n")
+      n = lines.size
+      i = 0
+      while i < n
+        line = lines[i]
+        i += 1
+        next if line.empty? || line.getbyte(0) == 35
+        id = line
+        boxes = []
+        while i < n
+          line = lines[i]
+          i += 1
+          next if line.getbyte(0) == 35
+          break if line.empty?
+          if line.include?(':') && line.getbyte(0) != 58
+            name, body = line.split(':', 2)
+            body = body.byteslice(1, body.bytesize - 1) if body.getbyte(0) == 32
+            boxes << "#{name}\n#{body}"
+          else
+            boxes << line
+          end
+        end
+        blocks[id] = boxes.join("\f")
+      end
+      blocks
+    end
+  end
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def install
+      return if @status
+      return unless defined?(SceneManager) && (SceneManager.scene rescue nil)
+      @status = 'off'
+      return unless defined?(Text) && defined?(HardRPGLonaHotkeys)
+      return @status = 'off (crc)' unless HardRPGLonaHotkeys.lines_ok?(Text, :parse, FILE, *CHECK)
+      Text.send(:prepend, Fast)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+end
+
 # LonaRPG's periodic 60-frame Game_Actor#refresh and per-step HUD skill_sealed? checks re-parse
 # every equipment item's note text via ItemConfigs#lona_effect, rebuild feature_objects.uniq
 # dozens of times per frame while equips and states have not changed, and allocate sorted item
@@ -3853,6 +3965,8 @@ class << Graphics
     HardRPGLonaSaveList.install unless HardRPGLonaSaveList.status
     HardRPGLonaMenuPages.install unless HardRPGLonaMenuPages.status
     HardRPGLonaMenuTraits.install unless HardRPGLonaMenuTraits.status
+    HardRPGLonaPortrait.install unless HardRPGLonaPortrait.status
+    HardRPGLonaTextParse.install unless HardRPGLonaTextParse.status
     if !HardRPGRefreshFilter.status && defined?(SceneManager) && defined?(Scene_Map) &&
        (SceneManager.scene.is_a?(Scene_Map) rescue false)
       HardRPGRefreshFilter.install

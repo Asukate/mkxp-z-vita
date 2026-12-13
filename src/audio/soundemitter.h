@@ -57,8 +57,25 @@ struct SoundEmitter
 	          int pitch);
 
 	void stop();
+#ifdef __vita__
+	void pumpAsync();
+#endif
 
 private:
+#ifdef __vita__
+	struct PendingPlay
+	{
+		std::string filename;
+		int volume;
+		int pitch;
+		uint32_t queuedTick;
+	};
+	std::vector<PendingPlay> pendingPlays;
+	SoundBuffer *cacheDecoded(const std::string &filename,
+	                          uint32_t format, uint8_t channels,
+	                          uint32_t rate, const void *pcm, uint32_t bytes);
+#endif
+	void playBuffer(SoundBuffer *buffer, int volume, int pitch);
 	SoundBuffer *allocateBuffer(const std::string &filename);
 };
 

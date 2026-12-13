@@ -135,17 +135,144 @@ SoundEmitter::~SoundEmitter()
 		SoundBuffer::deref(iter->second);
 }
 
+#ifdef __vita__
+static bool seFileExistsFast(FileSystem &fs, const std::string &filename)
+{
+	if (fs.exists(filename.c_str()))
+		return true;
+	static const char *const kExts[] = {".ogg", ".wav", ".mp3", ".m4a", ".mid"};
+	for (const char *ext : kExts)
+		if (fs.exists((filename + ext).c_str()))
+			return true;
+	return false;
+}
+
+SoundBuffer *SoundEmitter::cacheDecoded(const std::string &filename,
+                                        uint32_t format, uint8_t channels,
+                                        uint32_t rate, const void *pcm, uint32_t bytes)
+{
+	while (buffers.getSize() >= SE_CACHE_MAX_COUNT && !buffers.isEmpty())
+	{
+		SoundBuffer *last = buffers.tail();
+		bufferHash.remove(last->key);
+		buffers.remove(last->link);
+		bufferBytes -= last->bytes;
+		SoundBuffer::deref(last);
+	}
+
+	uint8_t sampleSize = formatSampleSize(format);
+	SoundBuffer *buffer = new SoundBuffer;
+	buffer->bytes = bytes;
+	if (!buffer->alBuffer.al)
+	{
+		SoundBuffer::deref(buffer);
+		return 0;
+	}
+	AL::Buffer::uploadData(buffer->alBuffer, chooseALFormat(sampleSize, channels),
+	                       pcm, buffer->bytes, rate);
+	buffer->key = filename;
+
+	uint32_t wouldBeBytes = bufferBytes + buffer->bytes;
+	while (wouldBeBytes > SE_CACHE_MEM && !buffers.isEmpty())
+	{
+		SoundBuffer *last = buffers.tail();
+		bufferHash.remove(last->key);
+		buffers.remove(last->link);
+		wouldBeBytes -= last->bytes;
+		SoundBuffer::deref(last);
+	}
+
+	bufferHash.insert(filename, buffer);
+	buffers.prepend(buffer->link);
+	bufferBytes = wouldBeBytes;
+	return buffer;
+}
+
+void SoundEmitter::pumpAsync()
+{
+	if (pendingPlays.empty())
+		return;
+	const Uint32 now = SDL_GetTicks();
+	for (size_t idx = 0; idx < pendingPlays.size();)
+	{
+		PendingPlay &req = pendingPlays[idx];
+		SoundBuffer *buffer = bufferHash.value(req.filename, 0);
+		bool stillPending = false;
+		if (!buffer)
+		{
+			AssetPrefetch::Sound ready;
+			if (AssetPrefetch::tryTakeSound(req.filename, ready, stillPending))
+				buffer = cacheDecoded(req.filename, ready.format, ready.channels,
+				                      ready.rate, ready.pcm.data(), uint32_t(ready.pcm.size()));
+		}
+		if (buffer)
+		{
+			const int vol = req.volume;
+			const int pit = req.pitch;
+			const bool fresh = (now - req.queuedTick) < 1500;
+			pendingPlays.erase(pendingPlays.begin() + idx);
+			if (fresh)
+				playBuffer(buffer, vol, pit);
+			continue;
+		}
+		if (!stillPending || (now - req.queuedTick) >= 2000)
+		{
+			pendingPlays.erase(pendingPlays.begin() + idx);
+			continue;
+		}
+		++idx;
+	}
+}
+#endif
+
 void SoundEmitter::play(const std::string &filename,
                         int volume,
                         int pitch)
 {
-	float _volume = clamp<int>(volume, 0, 100) / 100.0f;
-	float _pitch  = clamp<int>(pitch, 50, 150) / 100.0f;
-
+#ifdef __vita__
+	pumpAsync();
+	SoundBuffer *cached = bufferHash.value(filename, 0);
+	if (cached)
+	{
+		buffers.remove(cached->link);
+		buffers.prepend(cached->link);
+		playBuffer(cached, volume, pitch);
+		return;
+	}
+	AssetPrefetch::Sound ready;
+	bool stillPending = false;
+	if (AssetPrefetch::tryTakeSound(filename, ready, stillPending))
+	{
+		SoundBuffer *buffer = cacheDecoded(filename, ready.format, ready.channels,
+		                                   ready.rate, ready.pcm.data(), uint32_t(ready.pcm.size()));
+		if (buffer)
+			playBuffer(buffer, volume, pitch);
+		return;
+	}
+	if (AssetPrefetch::activeForSound() && seFileExistsFast(shState->fileSystem(), filename))
+	{
+		if (!stillPending)
+			AssetPrefetch::request('S', filename, /*urgent=*/true);
+		if (pendingPlays.size() >= 12)
+			pendingPlays.erase(pendingPlays.begin());
+		pendingPlays.push_back({filename, volume, pitch, SDL_GetTicks()});
+		return;
+	}
+#endif
 	SoundBuffer *buffer = allocateBuffer(filename);
 
 	if (!buffer)
 		return;
+
+	playBuffer(buffer, volume, pitch);
+}
+
+void SoundEmitter::playBuffer(SoundBuffer *buffer,
+                              int volume,
+                              int pitch)
+{
+	float _volume = clamp<int>(volume, 0, 100) / 100.0f;
+	float _pitch  = clamp<int>(pitch, 50, 150) / 100.0f;
 
 #ifdef __vita__
 	/* Release evicted sounds held by stopped voices (inaudible), then stop
@@ -229,6 +356,9 @@ void SoundEmitter::play(const std::string &filename,
 
 void SoundEmitter::stop()
 {
+#ifdef __vita__
+	pendingPlays.clear();
+#endif
 	for (size_t i = 0; i < srcCount; i++)
 		AL::Source::stop(alSrcs[i]);
 }

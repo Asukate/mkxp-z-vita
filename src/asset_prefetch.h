@@ -43,6 +43,11 @@ struct Sound {
 };
 // A decoded sound effect for this name; false when none is prepared.
 bool takeSound(const std::string &name, Sound &out);
+// Non-blocking variant: takes a prepared sound without waiting if the worker
+// is still decoding it. Sets stillPending if the file is queued or in progress.
+bool tryTakeSound(const std::string &name, Sound &out, bool &stillPending);
+// True while the background worker is alive and accepting sound requests.
+bool activeForSound();
 
 // After the game thread decoded an image itself (ABGR8888, before it is
 // uploaded): keeps a copy when it was expensive, for the next load.

@@ -67,6 +67,8 @@ public:
 	void seStop();
 	/* The sound effect player already holds this file's samples (game thread only). */
 	bool seHolds(const char *filename);
+	/* Plays any cold SE whose background decode finished (game thread only). */
+	void pumpPendingSE();
 
 	void setupMidi();
 	double bgmPos(int track = 0);

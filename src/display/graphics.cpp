@@ -2137,6 +2137,9 @@ struct GraphicsPrivate {
             sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
 #endif
         Bitmap::frameTick();
+#ifdef __vita__
+        shState->audio().pumpPendingSE();
+#endif
 #ifdef MKXPZ_VITA_DIAGNOSTICS
         s42iMark("FRAMECOUNT_DONE value=%d", frameCount);
 #endif
@@ -2200,6 +2203,9 @@ struct GraphicsPrivate {
         ffFrameEnd = nowUs();
         ++frameCount;
         Bitmap::frameTick();
+#ifdef __vita__
+        shState->audio().pumpPendingSE();
+#endif
         threadData->ethread->notifyFrame();
         updateAvgFPS();
         return true;

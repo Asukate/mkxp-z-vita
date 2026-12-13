@@ -3990,7 +3990,7 @@ void Bitmap::stretchBlt(IntRect destRect,
      * each character sheet from several such parts: 21 s before its title. */
     if (p->cpu && source.p != p && source.p->gl.fmt16 && !source.p->cpu && !source.p->surface &&
         !source.megaSurface() && !source.isAnimated() && !source.hasHires() &&
-        (int64_t)sourceRect.w * sourceRect.h >= 256 * 256)
+        (int64_t)sourceRect.w * sourceRect.h >= 64 * 64)
     {
         try
         {
