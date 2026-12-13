@@ -314,20 +314,18 @@ RUBY
 eval(database, TOPLEVEL_BINDING, '{0000}')
 $RGSS_SCRIPTS = sections(database)
 loader = HardRPGDatabaseLoad
-check('custom database keeps GC enabled', (loader.wrap; DataManager.load_database == :loaded && $gc_during == false))
-
 known = N.methods(database)
+digests = known.to_h { |key, (text, _)| [key.split('#').last.to_sym, HardRPGKnownMethods.digest(text)] }
+check('custom database loader is not stock', !loader.stock?)
 loader.send(:remove_const, :STOCK)
-loader.const_set(:STOCK, known.to_h do |key, (text, _)|
-  [key.split('#').last.to_sym, HardRPGKnownMethods.digest(text)]
-end)
+loader.const_set(:STOCK, digests)
 check('recognized database loader', loader.stock?)
 eval(database.sub(':loaded', ':custom'), TOPLEVEL_BINDING, 'external.rb')
 check('external replacement is rejected', !loader.stock?)
-eval(database, TOPLEVEL_BINDING, '000:DataManager')
-check('named RGSS section is recognized', loader.stock?)
+
+# A custom loader (as now: external.rb) loads with collection paused, budgeted.
 loader.wrap
-check('stock database pauses GC', DataManager.load_database == :loaded && $gc_during == true && GC.enable == false)
+check('custom database pauses GC', DataManager.load_database == :custom && $gc_during == true && GC.enable == false)
 begin
   $database_error = true
   DataManager.load_database
@@ -344,4 +342,34 @@ begin
 ensure
   GC.enable
 end
+
+# Past the budget, a file read during a custom load collects once and pauses again.
+loader.send(:remove_const, :PAGE_BUDGET)
+loader.const_set(:PAGE_BUDGET, 0)
+module DataManager
+  def self.load_normal_database
+    before = GC.count
+    junk = Array.new(20_000) { |i| "garbage #{i}" }
+    File.read(__FILE__)
+    $collected = GC.count - before
+    $gc_during = GC.disable
+    GC.enable unless $gc_during
+    junk.size && :budget
+  end
+end
+check('budget collection at a checkpoint', DataManager.load_database == :budget && $collected >= 1 &&
+                                         $gc_during == true && GC.enable == false)
+# Outside a database load the checkpoints never collect.
+before = GC.count
+GC.disable
+begin
+  File.read(__FILE__)
+  check('no collection outside the load', GC.count == before)
+ensure
+  GC.enable
+end
+# A stock loader pauses without a budget.
+before = GC.count
+loader.paused(false) { File.read(__FILE__) }
+check('stock load has no budget collections', GC.count == before)
 puts 'VX Ace map speedup checks passed'

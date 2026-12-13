@@ -1452,10 +1452,69 @@ module HardRPGSteadySprites
   end
 end
 
-# Stock VX Ace keeps almost everything it loads here. Custom database loaders
-# can also scan many maps or parse text, creating temporary objects that must
-# be collected during startup. Verify the resolved methods before pausing GC.
+# Database load with collection paused. DataManager.load_database reads files whose objects the game
+# keeps; a collection during the load only marks them again and again (BLACK SOULS II: 4 s of its
+# start with collection on). Stock VX Ace keeps almost everything it loads, so collection simply
+# stays paused. A custom loader can also parse text into temporary objects (LonaRPG builds its NPC
+# and item tables from text files), so for those collection stays paused only until the heap or
+# malloc'd memory has grown by a budget since the last collection: each file the loader opens is a
+# checkpoint that collects once past the budget and pauses again.
 module HardRPGDatabaseLoad
+  PAGE_BUDGET = 1536        # Ruby heap pages (16 KB each): 24 MB of new objects
+  MALLOC_BUDGET = 24 << 20  # bytes malloc'd since the last collection (strings, arrays)
+
+  # File reads and load_data are the checkpoints while a custom loader runs.
+  module Checkpoint
+    def open(...) = (HardRPGDatabaseLoad.checkpoint; super)
+    def read(...) = (HardRPGDatabaseLoad.checkpoint; super)
+    def binread(...) = (HardRPGDatabaseLoad.checkpoint; super)
+    def readlines(...) = (HardRPGDatabaseLoad.checkpoint; super)
+    def foreach(...) = (HardRPGDatabaseLoad.checkpoint; super)
+  end
+  module LoadDataCheckpoint
+    private
+
+    def load_data(...) = (HardRPGDatabaseLoad.checkpoint; super)
+  end
+
+  class << self
+    def checkpoint
+      return unless @budgeted
+      return if GC.stat(:heap_allocated_pages) - @pages < PAGE_BUDGET &&
+                GC.stat(:malloc_increase_bytes) < MALLOC_BUDGET
+      GC.enable
+      GC.start
+      GC.disable
+      @pages = GC.stat(:heap_allocated_pages)
+      @collections += 1
+    end
+
+    def paused(budgeted)
+      was_off = GC.disable
+      # A game that already paused collection itself decides when it runs.
+      if budgeted && !was_off
+        @budgeted = true
+        @pages = GC.stat(:heap_allocated_pages)
+        @collections = 0
+      end
+      yield
+    ensure
+      if @budgeted
+        @budgeted = false
+        report("database load: #{@collections} budget collection(s)") if @collections > 0
+      end
+      GC.enable unless was_off
+    end
+
+    def report(line)
+      if defined?(MKXP) && MKXP.respond_to?(:puts) then MKXP.puts(line)
+      elsif defined?(System) && System.respond_to?(:puts) then System.puts(line)
+      end
+    rescue StandardError
+      nil
+    end
+  end
+
   STOCK = {
     load_database: '2368556974:3003328761:110',
     load_normal_database: '1477784392:3720216057:734',
@@ -1481,14 +1540,16 @@ module HardRPGDatabaseLoad
 
   def self.wrap
     return if @wrapped || $hardrpg_vxace_map_speedups == false
-    return unless stock?
+    return unless defined?(DataManager) && DataManager.respond_to?(:load_database, true)
     @wrapped = true
+    budgeted = !stock?
+    if budgeted
+      IO.singleton_class.prepend(Checkpoint)
+      Kernel.prepend(LoadDataCheckpoint)
+    end
     DataManager.singleton_class.prepend(Module.new do
-      def load_database(*args, &block)
-        was_off = GC.disable
-        super
-      ensure
-        GC.enable unless was_off
+      define_method(:load_database) do |*args, &block|
+        HardRPGDatabaseLoad.paused(budgeted) { super(*args, &block) }
       end
     end)
   end
