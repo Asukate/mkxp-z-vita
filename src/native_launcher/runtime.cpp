@@ -514,13 +514,18 @@ public:
       if (has0) {
         glUseProgram(bgFadeProgram);
         activeProg = bgFadeProgram;
+        // Upload both pictures before binding either: textureFor binds the
+        // texture it fills to the active unit, so filling the new art after
+        // binding the old one put the new art in both samplers, and the
+        // first frame of every crossfade showed it in full before the fade
+        // began from the old art again.
         GLuint t0 = textureFor(*bg.hero0);
+        GLuint t1 = has1 ? textureFor(*bg.hero1) : 0;
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, t0);
         boundTex = t0;
         glUniform1i(bgfHero0Loc, 0);
         if (has1) {
-          GLuint t1 = textureFor(*bg.hero1);
           glActiveTexture(GL_TEXTURE1);
           glBindTexture(GL_TEXTURE_2D, t1);
           glActiveTexture(GL_TEXTURE0);

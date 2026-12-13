@@ -168,7 +168,7 @@ Image renderButtonIcon(const std::string &kind, int size) {
 // not redraw every frame while covers and backgrounds load.
 bool View::animating() const {
   return marqueeMoving || coversToMake || (loader && loader->ready()) ||
-         (fading && std::chrono::steady_clock::now() - fadeStart < std::chrono::milliseconds(320));
+         heroFade.animating();
 }
 
 const Image &View::icon(const std::string &name) {
@@ -659,7 +659,7 @@ void View::dropArt() {
   heroOrder.clear();
   heroShown = heroFading = nullptr;
   heroKey.clear();
-  fading = false;
+  heroFade.stop();
   loader.reset();
 }
 
@@ -771,16 +771,12 @@ void View::buildHome(const UI &u) {
       heroFading = heroShown;
       heroShown = next;
       heroKey = wantHero;
-      fadeStart = std::chrono::steady_clock::now();
-      fading = true;
+      heroFade.begin();
     }
   }
-  double fade = fading ? std::chrono::duration<double>(std::chrono::steady_clock::now() - fadeStart).count() / 0.32 : 1;
-  if (fade >= 1) {
-    fading = false;
+  double fade = heroFade.step(std::chrono::steady_clock::now());
+  if (fade >= 1)
     heroFading = nullptr;
-    fade = 1;
-  }
   if (gpu) {
     homeBg.active = true;
     homeBg.hero0 = heroFading;

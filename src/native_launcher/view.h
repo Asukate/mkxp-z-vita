@@ -1,6 +1,7 @@
 #pragma once
 #include "achievement_toast.h"
 #include "art_loader.h"
+#include "hero_fade.h"
 #include "image.h"
 #include "ui.h"
 #include <array>
@@ -93,7 +94,7 @@ public:
   bool pendingLoads = false; // art still decoding (the splash waits for it)
   bool coversToMake = false; // generated covers still to draw, one a frame
   // Ends a running crossfade at once (snapshots and tests).
-  void settle() { fading = false; }
+  void settle() { heroFade.stop(); }
   // Preloads the CJK fallback font into memory on a background core so the
   // first Japanese or Chinese title never stalls a launcher frame.
   void preloadCjk();
@@ -200,8 +201,7 @@ private:
   void composite();
   std::map<std::string, Art> art;
   std::map<std::string, Image> icons;
-  std::chrono::steady_clock::time_point fadeStart;
-  bool fading = false;
+  HeroFade heroFade;
   const Image &icon(const std::string &name);
   // distance: how far from the selection; nearer art loads first.
   Art &artFor(const UI &, const Entry &, double distance, bool needHero = false);
