@@ -1682,12 +1682,14 @@
         // The native side calls el.onloadeddata / onended / onerror; route those through
         // dispatch so listeners hear them too, and follow loadeddata with the events a
         // browser fires next.
+        var autoplay = false;
         EVENTS.forEach(function (type) {
             var fire = type === 'loadeddata'
                 ? function () {
                     if (!el.videoWidth) { el.videoWidth = 16; el.videoHeight = 16; }
                     dispatch('loadedmetadata'); dispatch('loadeddata');
                     dispatch('canplay'); dispatch('canplaythrough');
+                    if (autoplay && el.paused && !el.ended) el.play();
                 }
                 : type === 'error'
                 ? function () {
@@ -1703,6 +1705,16 @@
                 get: function () { return handlers[type] ? fire : (listeners[type] && listeners[type].length) || type === 'loadeddata' || type === 'error' ? fire : null; },
                 set: function (f) { handlers[type] = typeof f === 'function' ? f : null; }
             });
+        });
+        Object.defineProperty(el, 'autoplay', {
+            configurable: true, enumerable: true,
+            get: function () { return autoplay; },
+            set: function (v) {
+                autoplay = !!v;
+                if (autoplay && el.readyState >= 2 && el.paused && !el.ended) {
+                    el.play();
+                }
+            }
         });
         var src = '', loadCalled = false;
         var nativeLoad = el.load, nativePlay = el.play, nativePause = el.pause, nativeRemoveAttr = el.removeAttribute;
@@ -1743,7 +1755,9 @@
         };
         el.setAttribute = (function (orig) {
             return function (name, value) {
-                if (String(name).toLowerCase() === 'src') { el.src = value; return; }
+                var low = String(name).toLowerCase();
+                if (low === 'src') { el.src = value; return; }
+                if (low === 'autoplay') { el.autoplay = true; return; }
                 if (typeof orig === 'function') return orig.apply(el, arguments);
             };
         })(el.setAttribute);
