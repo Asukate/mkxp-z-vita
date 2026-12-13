@@ -125,6 +125,10 @@ struct Canvas {
     uint32_t version = 1;
     // Whole-canvas putImageData calls so far (frame players repeat them).
     uint32_t fullPuts = 0;
+    // Render-thread synchronization metadata (written only on the main thread).
+    uint32_t queuedFrame = 0;
+    uint8_t hasGpuEntry = 0;
+    uint8_t isTiledGpu = 0;
 };
 
 struct AudioElement {

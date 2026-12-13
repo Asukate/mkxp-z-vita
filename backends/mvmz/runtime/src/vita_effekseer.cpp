@@ -1,4 +1,5 @@
 #include "vita_effekseer.h"
+#include "vita_render_thread.h"
 
 #if defined(VITA) && defined(HARDRPG_EFFEKSEER)
 
@@ -734,78 +735,88 @@ static bool buildEfkProgram() {
 
 bool init() {
     if (g_efk.initialized) return g_efk.available;
-    g_efk.initialized = true;
-    if (!buildEfkProgram()) {
-        efkLog("[effekseer] shader load failed; disabled\n");
-        g_efk.available = false;
-        return false;
-    }
-    const uint32_t whitePx = 0xFFFFFFFFu;
-    glGenTextures(1, &g_efk.whiteTex);
-    glBindTexture(GL_TEXTURE_2D, g_efk.whiteTex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &whitePx);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    bool ok = false;
+    vita_render_thread::runSync([&] {
+        if (g_efk.initialized) { ok = g_efk.available; return; }
+        g_efk.initialized = true;
+        if (!buildEfkProgram()) {
+            efkLog("[effekseer] shader load failed; disabled\n");
+            g_efk.available = false;
+            return;
+        }
+        const uint32_t whitePx = 0xFFFFFFFFu;
+        glGenTextures(1, &g_efk.whiteTex);
+        glBindTexture(GL_TEXTURE_2D, g_efk.whiteTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &whitePx);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
-    g_efk.manager = Effekseer::Manager::Create(1500);
-    if (g_efk.manager.Get() == nullptr) {
-        efkLog("[effekseer] Manager::Create failed\n");
-        return false;
-    }
-    g_efk.fileIface = Effekseer::MakeRefPtr<VitaFileInterface>();
-    g_efk.texLoader = Effekseer::MakeRefPtr<VitaTextureLoader>();
-    g_efk.modelLoader = Effekseer::MakeRefPtr<VitaModelLoader>();
+        g_efk.manager = Effekseer::Manager::Create(1500);
+        if (g_efk.manager.Get() == nullptr) {
+            efkLog("[effekseer] Manager::Create failed\n");
+            return;
+        }
+        g_efk.fileIface = Effekseer::MakeRefPtr<VitaFileInterface>();
+        g_efk.texLoader = Effekseer::MakeRefPtr<VitaTextureLoader>();
+        g_efk.modelLoader = Effekseer::MakeRefPtr<VitaModelLoader>();
 
-    g_efk.manager->SetSpriteRenderer(Effekseer::MakeRefPtr<VitaSpriteRenderer>());
-    g_efk.manager->SetRibbonRenderer(Effekseer::MakeRefPtr<VitaRibbonRenderer>());
-    g_efk.manager->SetRingRenderer(Effekseer::MakeRefPtr<VitaRingRenderer>());
-    g_efk.manager->SetTrackRenderer(Effekseer::MakeRefPtr<VitaTrackRenderer>());
-    g_efk.manager->SetModelRenderer(Effekseer::MakeRefPtr<VitaModelRenderer>());
-    g_efk.manager->SetTextureLoader(g_efk.texLoader);
-    g_efk.manager->SetModelLoader(g_efk.modelLoader);
-    g_efk.manager->SetCoordinateSystem(Effekseer::CoordinateSystem::RH);
+        g_efk.manager->SetSpriteRenderer(Effekseer::MakeRefPtr<VitaSpriteRenderer>());
+        g_efk.manager->SetRibbonRenderer(Effekseer::MakeRefPtr<VitaRibbonRenderer>());
+        g_efk.manager->SetRingRenderer(Effekseer::MakeRefPtr<VitaRingRenderer>());
+        g_efk.manager->SetTrackRenderer(Effekseer::MakeRefPtr<VitaTrackRenderer>());
+        g_efk.manager->SetModelRenderer(Effekseer::MakeRefPtr<VitaModelRenderer>());
+        g_efk.manager->SetTextureLoader(g_efk.texLoader);
+        g_efk.manager->SetModelLoader(g_efk.modelLoader);
+        g_efk.manager->SetCoordinateSystem(Effekseer::CoordinateSystem::RH);
 
-    g_efk.verts.reserve(EfkState::kMaxVertsPerDraw);
-    recomputeVP();
-    g_efk.available = true;
-    efkLog("[effekseer] native vitaGL renderer ready (max=1500)\n");
-    return true;
+        g_efk.verts.reserve(EfkState::kMaxVertsPerDraw);
+        recomputeVP();
+        g_efk.available = true;
+        efkLog("[effekseer] native vitaGL renderer ready (max=1500)\n");
+        ok = true;
+    });
+    return ok;
 }
 
 void shutdown() {
-    g_efk.effects.clear();
-    if (g_efk.texLoader.Get() != nullptr) g_efk.texLoader->ClearCache();
-    if (g_efk.modelLoader.Get() != nullptr) g_efk.modelLoader->ClearCache();
-    g_efk.manager.Reset();
-    g_efk.fileIface.Reset();
-    g_efk.texLoader.Reset();
-    g_efk.modelLoader.Reset();
-    if (g_efk.whiteTex) { glDeleteTextures(1, &g_efk.whiteTex); g_efk.whiteTex = 0; }
-    if (g_efk.prog.handle) { glDeleteProgram(g_efk.prog.handle); g_efk.prog = {}; }
-    g_efk.initialized = false;
-    g_efk.available = false;
+    vita_render_thread::runSync([] {
+        g_efk.effects.clear();
+        if (g_efk.texLoader.Get() != nullptr) g_efk.texLoader->ClearCache();
+        if (g_efk.modelLoader.Get() != nullptr) g_efk.modelLoader->ClearCache();
+        g_efk.manager.Reset();
+        g_efk.fileIface.Reset();
+        g_efk.texLoader.Reset();
+        g_efk.modelLoader.Reset();
+        if (g_efk.whiteTex) { glDeleteTextures(1, &g_efk.whiteTex); g_efk.whiteTex = 0; }
+        if (g_efk.prog.handle) { glDeleteProgram(g_efk.prog.handle); g_efk.prog = {}; }
+        g_efk.initialized = false;
+        g_efk.available = false;
+    });
 }
 
 bool isAvailable() { return g_efk.available; }
 
 int loadEffect(const char *url, float magnification) {
     if (!url || !url[0] || !init()) return 0;
-    const std::u16string u16Path = utf8ToU16(url);
-    auto setting = g_efk.manager->GetSetting();
-    setting->SetEffectLoader(Effekseer::Effect::CreateEffectLoader(g_efk.fileIface));
-    auto effect = Effekseer::Effect::Create(g_efk.manager, u16Path.c_str(), magnification);
-    if (effect.Get() == nullptr) {
-        efkLog("[effekseer] loadEffect FAILED: %s\n", url);
-        return 0;
-    }
-    const int id = g_efk.nextEffectId++;
-    g_efk.effects[id] = effect;
-    efkLog("[effekseer] loaded id=%d url=%s\n", id, url);
+    int id = 0;
+    vita_render_thread::runSync([&] {
+        const std::u16string u16Path = utf8ToU16(url);
+        auto setting = g_efk.manager->GetSetting();
+        setting->SetEffectLoader(Effekseer::Effect::CreateEffectLoader(g_efk.fileIface));
+        auto effect = Effekseer::Effect::Create(g_efk.manager, u16Path.c_str(), magnification);
+        if (effect.Get() == nullptr) {
+            efkLog("[effekseer] loadEffect FAILED: %s\n", url);
+            return;
+        }
+        id = g_efk.nextEffectId++;
+        g_efk.effects[id] = effect;
+        efkLog("[effekseer] loaded id=%d url=%s\n", id, url);
+    });
     return id;
 }
 
 void releaseEffect(int effectId) {
-    g_efk.effects.erase(effectId);
+    vita_render_thread::runSync([effectId] { g_efk.effects.erase(effectId); });
 }
 
 int play(int effectId) {
@@ -872,40 +883,43 @@ void drawHandle(dom::Canvas *target, int handleId, int vx, int vy, int vw, int v
     if (!g_efk.available || g_efk.manager.Get() == nullptr || !target || handleId < 0) return;
     if (target->width <= 0 || target->height <= 0 || vw <= 0 || vh <= 0) return;
     if (!g_efk.manager->Exists((Effekseer::Handle)handleId)) return;
-    if (!vita_canvas_backend::beginExternalDraw(target, vx, vy, vw, vh)) return;
+    target->hasGpuEntry = 1;
+    vita_render_thread::runSync([&] {
+        if (!vita_canvas_backend::beginExternalDraw(target, vx, vy, vw, vh)) return;
 
-    // Fold canvas-space viewport (vx, vy, vw, vh) into vpRowMajor so vitaGL
-    // keeps glViewport(0, 0, tw, th) (avoiding negative/4096px GXM viewport
-    // issues). Also compress clip Z by 0.001 so GXM never Z-clips particles
-    // (depth test is off; Effekseer draws painter-ordered).
-    float savedVp[16];
-    std::memcpy(savedVp, g_efk.vpRowMajor, sizeof(savedVp));
-    const float W = (float)target->width;
-    const float H = (float)target->height;
-    const float sx = (float)vw / W;
-    const float tx = 2.0f * ((float)vx + 0.5f * (float)vw) / W - 1.0f;
-    const float sy = (float)vh / H;
-    const float ty = 2.0f * ((float)vy + 0.5f * (float)vh) / H - 1.0f;
-    for (int col = 0; col < 4; ++col) {
-        const float wRow = savedVp[12 + col];
-        g_efk.vpRowMajor[0 + col] = sx * savedVp[0 + col] + tx * wRow;
-        g_efk.vpRowMajor[4 + col] = sy * savedVp[4 + col] + ty * wRow;
-        g_efk.vpRowMajor[8 + col] = 0.001f * savedVp[8 + col];
-    }
+        // Fold canvas-space viewport (vx, vy, vw, vh) into vpRowMajor so vitaGL
+        // keeps glViewport(0, 0, tw, th) (avoiding negative/4096px GXM viewport
+        // issues). Also compress clip Z by 0.001 so GXM never Z-clips particles
+        // (depth test is off; Effekseer draws painter-ordered).
+        float savedVp[16];
+        std::memcpy(savedVp, g_efk.vpRowMajor, sizeof(savedVp));
+        const float W = (float)target->width;
+        const float H = (float)target->height;
+        const float sx = (float)vw / W;
+        const float tx = 2.0f * ((float)vx + 0.5f * (float)vw) / W - 1.0f;
+        const float sy = (float)vh / H;
+        const float ty = 2.0f * ((float)vy + 0.5f * (float)vh) / H - 1.0f;
+        for (int col = 0; col < 4; ++col) {
+            const float wRow = savedVp[12 + col];
+            g_efk.vpRowMajor[0 + col] = sx * savedVp[0 + col] + tx * wRow;
+            g_efk.vpRowMajor[4 + col] = sy * savedVp[4 + col] + ty * wRow;
+            g_efk.vpRowMajor[8 + col] = 0.001f * savedVp[8 + col];
+        }
 
-    g_efk.verts.clear();
-    g_efk.stateBound = false;
-    g_efk.frameVerts = 0;
+        g_efk.verts.clear();
+        g_efk.stateBound = false;
+        g_efk.frameVerts = 0;
 
-    g_efk.manager->DrawHandle((Effekseer::Handle)handleId);
-    flushBatch();
+        g_efk.manager->DrawHandle((Effekseer::Handle)handleId);
+        flushBatch();
 
-    std::memcpy(g_efk.vpRowMajor, savedVp, sizeof(savedVp));
-    if (g_efk.prog.pos >= 0) glDisableVertexAttribArray(g_efk.prog.pos);
-    if (g_efk.prog.col >= 0) glDisableVertexAttribArray(g_efk.prog.col);
-    if (g_efk.prog.uv >= 0) glDisableVertexAttribArray(g_efk.prog.uv);
+        std::memcpy(g_efk.vpRowMajor, savedVp, sizeof(savedVp));
+        if (g_efk.prog.pos >= 0) glDisableVertexAttribArray(g_efk.prog.pos);
+        if (g_efk.prog.col >= 0) glDisableVertexAttribArray(g_efk.prog.col);
+        if (g_efk.prog.uv >= 0) glDisableVertexAttribArray(g_efk.prog.uv);
 
-    vita_canvas_backend::endExternalDraw(target);
+        vita_canvas_backend::endExternalDraw(target);
+    });
 }
 
 } // namespace vita_effekseer

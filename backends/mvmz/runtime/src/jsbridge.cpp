@@ -9499,7 +9499,9 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
                 const struct mallinfo pmi = mallinfo();
                 const size_t pRoom = _newlib_heap_size_user > (unsigned)pmi.uordblks
                     ? _newlib_heap_size_user - (unsigned)pmi.uordblks : 0;
-                if (vita_canvas_backend::vramFreeKB() < 6u * 1024u && pRoom < 48u * 1024u * 1024u) {
+                if (vita_canvas_backend::vramFreeKB() < 6u * 1024u &&
+                    (pRoom < 32u * 1024u * 1024u ||
+                     (pRoom < 48u * 1024u * 1024u && st.activeCanvases >= 250))) {
                     const auto t0 = std::chrono::steady_clock::now();
                     JS_RunGC(JS_GetRuntime(ctx));
                     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(

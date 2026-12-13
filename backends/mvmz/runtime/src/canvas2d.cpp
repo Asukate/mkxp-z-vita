@@ -3,6 +3,9 @@
 #include "stb_truetype.h"
 
 #include "canvas2d.h"
+#ifdef VITA
+#include "vita_render_thread.h"
+#endif
 #include "apng_player.h"
 #include <cstring>
 #include <algorithm>
@@ -331,7 +334,17 @@ static double readbackNowMs() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+static inline void syncBeforeCpuMutation(dom::Canvas *c) {
+#ifdef VITA
+    if (c && c->queuedFrame > vita_render_thread::drawsDoneFrame())
+        vita_render_thread::waitDrawsDone(c->queuedFrame);
+#else
+    (void)c;
+#endif
+}
+
 void syncToCpu(dom::Canvas *c) {
+    syncBeforeCpuMutation(c);
     const double rbStart = g_readbackObserver ? readbackNowMs() : 0;
     if (g_backend && g_backend->syncToCpu(c)) {
         g_stats.fullReadbacks++;
@@ -365,6 +378,7 @@ void shutdown() {}
 
 void createCanvas(dom::Canvas *c, int width, int height) {
     if (c->width == width && c->height == height && !c->pixels.empty()) return;
+    syncBeforeCpuMutation(c);
     c->width = std::max(1, width);
     c->height = std::max(1, height);
     const size_t count = (size_t)c->width * c->height;
@@ -399,6 +413,7 @@ void resizeCanvas(dom::Canvas *c, int width, int height) {
 }
 
 void freeCanvas(dom::Canvas *c) {
+    syncBeforeCpuMutation(c);
     apng::forget(c);
     if (g_backend) g_backend->canvasFreed(c);
     c->pixels.clear();
@@ -1508,6 +1523,7 @@ void putImageData(dom::Canvas *c, const uint8_t *rgba, int x, int y, int w, int 
     // and APNG frame players do it once per animation frame.
     const bool full = x == 0 && y == 0 && w == c->width && h == c->height;
     if (full) {
+        syncBeforeCpuMutation(c);
         const size_t n = (size_t)c->width * (size_t)c->height;
         if (c->pixels.size() != n) c->pixels.resize(n);
         const uint8_t *src = rgba;

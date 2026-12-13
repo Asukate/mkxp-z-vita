@@ -80,6 +80,7 @@ endif()
 target_link_libraries(runtime PUBLIC jsengine png z)
 if(VITA)
     target_sources(runtime PRIVATE
+        src/vita_render_thread.cpp
         src/vita_canvas_backend.cpp
         src/vita_effekseer.cpp
         src/vita_shader_binary.cpp

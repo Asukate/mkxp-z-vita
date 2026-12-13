@@ -10,6 +10,7 @@
 #endif
 #include "host_fs.h"
 #include "canvas2d.h"
+#include "vita_render_thread.h"
 #include "vita_canvas_backend.h"
 #include "vita_effekseer.h"
 #include "vita_shader_binary.h"
@@ -741,7 +742,7 @@ static void shutdownCpuPresentTextures() {
     g_cpuPresentTextures.clear();
 }
 
-static bool initGLPipeline() {
+static bool initGLPipelineImpl() {
     GLuint vs = vita_shader_binary::load(GL_VERTEX_SHADER, "app0:/shaders/present_v.gxp");
     GLuint fs = vita_shader_binary::load(GL_FRAGMENT_SHADER, "app0:/shaders/present_f.gxp");
     if (!vs || !fs) {
@@ -782,6 +783,12 @@ static bool initGLPipeline() {
     logV("[gl] program=%u wvp=%d aPos=%d aUV=%d err=0x%x\n",
          g_prog, g_uWvp, g_aPos, g_aUV, glGetError());
     return g_prog != 0 && g_uWvp >= 0 && g_aPos >= 0 && g_aUV >= 0;
+}
+
+static bool initGLPipeline() {
+    bool ok = false;
+    vita_render_thread::runSync([&] { ok = initGLPipelineImpl(); });
+    return ok;
 }
 
 static void drawQuad(float x, float y, float w, float h) {
@@ -3220,9 +3227,15 @@ static void logRuntimeTelemetry(uint32_t frameNo, const char *tag) {
          audio.activeStreams,
          audio.lastPeakSample, audio.lastOutputResult, audio.outputErrors,
          audio.restSamples);
+    size_t vramFree = 0, ramFree = 0, slowFree = 0;
+    vita_render_thread::runSync([&] {
+        vramFree = vglMemFree(VGL_MEM_VRAM);
+        ramFree = vglMemFree(VGL_MEM_RAM);
+        slowFree = vglMemFree(VGL_MEM_SLOW);
+    });
     logV("[vgl-mem] tag=%s frame=%u free vram=%.1fMB ram=%.1fMB slow=%.1fMB tex_in_heap=%u\n",
-         tag, frameNo, vglMemFree(VGL_MEM_VRAM) / 1048576.0,
-         vglMemFree(VGL_MEM_RAM) / 1048576.0, vglMemFree(VGL_MEM_SLOW) / 1048576.0,
+         tag, frameNo, vramFree / 1048576.0,
+         ramFree / 1048576.0, slowFree / 1048576.0,
          vita_canvas_backend::texturesInGameHeap());
 }
 
@@ -3399,7 +3412,28 @@ static HardRpgSelection readHardRpgSelection() {
     return sel;
 }
 
-static void presentGameCanvases(bool nativeMovieBlocking) {
+struct PresentCanvasSnap {
+    dom::Canvas *c = nullptr;
+    int width = 0;
+    int height = 0;
+    bool cssScreenBlend = false;
+};
+
+struct PresentJob {
+    std::vector<PresentCanvasSnap> canvases;
+    HardRpgDisplaySettings settings{};
+    bool nativeMovieBlocking = false;
+    bool drawFps = false;
+    bool drawMenuOverlay = false;
+    bool fastForward = false;
+    bool gpuFinishProbe = false;
+};
+
+static PresentJob g_presentJobs[2];
+
+static void presentGameCanvasesSnap(bool nativeMovieBlocking,
+                                    const PresentCanvasSnap *snaps, size_t snapCount,
+                                    const HardRpgDisplaySettings &st) {
     if (!g_forceCpuCanvas) vita_canvas_backend::noteScreenTarget();
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, 960, 544);
@@ -3432,37 +3466,40 @@ static void presentGameCanvases(bool nativeMovieBlocking) {
     }
 
     bool firstCanvas = true;
-    for (dom::Canvas *c : g_win.doc.allCanvases) {
-        if (!c->attachedToDOM || c->width <= 0 || c->height <= 0 || c->alpha <= 0.001f) continue;
+    for (size_t si = 0; si < snapCount; ++si) {
+        dom::Canvas *c = snaps[si].c;
+        const int cw = snaps[si].width;
+        const int ch = snaps[si].height;
+        const bool screenBlend = snaps[si].cssScreenBlend;
         GLuint tex = g_forceCpuCanvas
             ? cpuPresentTexture(c)
             : canvas2d::nativeTexture(c);
         if (!tex) continue;
         float dw = 960.f, dh = 544.f;
         float scale = 1.f;
-        if (!g_hrpgSettings.fixedAspectRatio) {
+        if (!st.fixedAspectRatio) {
             dw = 960.f;
             dh = 544.f;
-            scale = std::min(960.f / (float)c->width, 544.f / (float)c->height);
-        } else if (g_hrpgSettings.integerScalingActive &&
-                   c->width <= 960 && c->height <= 544) {
-            const int k = std::max(1, std::min(960 / c->width, 544 / c->height));
+            scale = std::min(960.f / (float)cw, 544.f / (float)ch);
+        } else if (st.integerScalingActive &&
+                   cw <= 960 && ch <= 544) {
+            const int k = std::max(1, std::min(960 / cw, 544 / ch));
             scale = (float)k;
-            dw = (float)(c->width * k);
-            dh = (float)(c->height * k);
+            dw = (float)(cw * k);
+            dh = (float)(ch * k);
         } else {
-            const float rs = 960.f / (float)c->width;
-            const float rv = 544.f / (float)c->height;
+            const float rs = 960.f / (float)cw;
+            const float rv = 544.f / (float)ch;
             scale = rs < rv ? rs : rv;
-            dw = (float)c->width * scale;
-            dh = (float)c->height * scale;
+            dw = (float)cw * scale;
+            dh = (float)ch * scale;
         }
         const float px = std::floor((960.f - dw) * 0.5f);
         const float py = std::floor((544.f - dh) * 0.5f);
         const float texScale = g_forceCpuCanvas ? 1.f : canvas2d::nativeTextureScale(c);
         const float presentScale = scale / texScale;
-        const bool down = firstCanvas && g_hrpgSettings.smoothScaling != 0 && presentScale < 0.99f;
-        const bool up = firstCanvas && g_hrpgSettings.smoothScaling == 5 && presentScale > 1.01f;
+        const bool down = firstCanvas && st.smoothScaling != 0 && presentScale < 0.99f;
+        const bool up = firstCanvas && st.smoothScaling == 5 && presentScale > 1.01f;
         if (firstCanvas) {
             g_lastGameX = (int)px;
             g_gameRectX = px;
@@ -3481,7 +3518,7 @@ static void presentGameCanvases(bool nativeMovieBlocking) {
         glUseProgram(g_prog);
         glUniformMatrix4fv(g_uWvp, 1, GL_FALSE, g_proj);
         glBlendEquation(GL_FUNC_ADD);
-        if (c->cssScreenBlend) {
+        if (screenBlend) {
             glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR,
                                 GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         } else {
@@ -3490,15 +3527,15 @@ static void presentGameCanvases(bool nativeMovieBlocking) {
         }
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, tex);
-        const GLint filter = (g_hrpgSettings.smoothScaling == 0) ? GL_NEAREST : GL_LINEAR;
+        const GLint filter = (st.smoothScaling == 0) ? GL_NEAREST : GL_LINEAR;
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
 
-        if (down && drawQuadDownscaled(px, py, dw, dh, c->cssScreenBlend)) {
+        if (down && drawQuadDownscaled(px, py, dw, dh, screenBlend)) {
             // presented with 4-tap box filter
         } else if (up && drawQuadSharp(px, py, dw, dh,
-                                       std::max(1, (int)std::ceil(c->width * texScale)),
-                                       std::max(1, (int)std::ceil(c->height * texScale)),
+                                       std::max(1, (int)std::ceil(cw * texScale)),
+                                       std::max(1, (int)std::ceil(ch * texScale)),
                                        presentScale)) {
             // presented with sharp-bilinear filter
         } else {
@@ -3507,13 +3544,50 @@ static void presentGameCanvases(bool nativeMovieBlocking) {
     }
 }
 
+static void execPresentFrame(void *raw) {
+    PresentJob *pj = static_cast<PresentJob *>(raw);
+    presentGameCanvasesSnap(pj->nativeMovieBlocking,
+                            pj->canvases.data(), pj->canvases.size(),
+                            pj->settings);
+    if (pj->drawFps) drawFpsOverlay();
+#ifdef HARDRPG_IN_GAME_MENU
+    if (pj->drawMenuOverlay)
+        vita_menu::drawOverlays(g_proj, g_lastGameX, pj->fastForward);
+#endif
+    // All CPU canvas pixel reads for this frame are done; let Core 0 safely
+    // mutate CPU canvases for frame N+1 without waiting behind vglSwapBuffers.
+    vita_render_thread::markDrawsDone();
+    vglSwapBuffers(GL_FALSE);
+    vita_canvas_backend::noteScreenTarget();
+    if (!g_forceCpuCanvas) {
+        vita_canvas_backend::evictIdleImagesAtFrameBoundary();
+        vita_canvas_backend::moveTexturesToVram();
+    }
+    if (pj->gpuFinishProbe) glFinish();
+}
+
+static void presentGameCanvases(bool nativeMovieBlocking) {
+    std::vector<PresentCanvasSnap> snaps;
+    snaps.reserve(g_win.doc.allCanvases.size());
+    for (dom::Canvas *c : g_win.doc.allCanvases) {
+        if (!c->attachedToDOM || c->width <= 0 || c->height <= 0 || c->alpha <= 0.001f) continue;
+        snaps.push_back(PresentCanvasSnap{c, c->width, c->height, c->cssScreenBlend});
+    }
+    const HardRpgDisplaySettings st = g_hrpgSettings;
+    vita_render_thread::runSync([&] {
+        presentGameCanvasesSnap(nativeMovieBlocking, snaps.data(), snaps.size(), st);
+    });
+}
+
 static void drainButtonsAfterModal() {
     for (int i = 0; i < 120; ++i) {
         SceCtrlData pad{};
         sceCtrlPeekBufferPositive(0, &pad, 1);
         if (!pad.buttons) break;
-        presentGameCanvases(false);
-        vglSwapBuffers(GL_FALSE);
+        vita_render_thread::runSync([] {
+            presentGameCanvases(false);
+            vglSwapBuffers(GL_FALSE);
+        });
         sceKernelDelayThread(16000);
     }
     releaseAllHeldKeys();
@@ -3569,43 +3643,48 @@ int main(int argc, char **argv) {
     static constexpr int kAvPlayerPhycontReserve = 24 * 1024 * 1024;
     static constexpr int kVglCircularPool = 8 * 1024 * 1024;
     const bool useDoubleBuf = fileFlagPresent("ux0:/data/runtime_double_buffer.flag");
-    vglUseTripleBuffering(useDoubleBuf ? GL_FALSE : GL_TRUE);
-    vglSetCircularPoolSize(kVglCircularPool);
-    logV("[vita-mem] config ram_reserve=%dMB phycont_reserve=%dMB "
-         "circular=%dMB display_buffers=%d\n",
-         kVglRamReserve / (1024 * 1024),
-         kAvPlayerPhycontReserve / (1024 * 1024),
-         kVglCircularPool / (1024 * 1024),
-         useDoubleBuf ? 2 : 3);
-
-    // 960x544 native screen; no MSAA. Keep common-dialog memory outside
-    // vitaGL as vglInitExtended() did previously. The constant lives in
-    // vitaGL's internal utils/mem_utils.h (0x8C6000), not the public header.
+    const bool noRenderThread = fileFlagPresent("ux0:/data/runtime_no_render_thread.flag");
+    if (!noRenderThread) {
+        vita_render_thread::start();
+    }
+    GLboolean vglOk = GL_FALSE;
+    bool extraMemOff = false;
+    size_t initRamFree = 0, initRamTot = 0, initSlowFree = 0, initSlowTot = 0;
+    size_t initVramFree = 0, initVramTot = 0;
+    {
+        FILE *off = fopen("ux0:/data/runtime_vgl_no_extra_mem.flag", "rb");
+        if (off) { fclose(off); extraMemOff = true; }
+    }
 #ifndef SCE_KERNEL_MAX_MAIN_CDIALOG_MEM_SIZE
 #define SCE_KERNEL_MAX_MAIN_CDIALOG_MEM_SIZE 0x8C6000
 #endif
-    const GLboolean vglOk =
-        vglInitWithCustomThreshold(
+    vita_render_thread::runSync([&] {
+        vglUseTripleBuffering(useDoubleBuf ? GL_FALSE : GL_TRUE);
+        vglSetCircularPoolSize(kVglCircularPool);
+        vglOk = vglInitWithCustomThreshold(
             0x800000, 960, 544,
             kVglRamReserve,
             0,
             kAvPlayerPhycontReserve,
             SCE_KERNEL_MAX_MAIN_CDIALOG_MEM_SIZE,
             SCE_GXM_MULTISAMPLE_NONE);
-    // vitaGL returns whether it had to fall back to a smaller display
-    // resolution here, not a success flag. GL_FALSE means the requested
-    // 960x544 mode was accepted normally; GL_TRUE means it was clamped.
+        vglUseExtraMem(extraMemOff ? GL_FALSE : GL_TRUE);
+        initRamFree = vglMemFree(VGL_MEM_RAM);
+        initRamTot = vglMemTotal(VGL_MEM_RAM);
+        initSlowFree = vglMemFree(VGL_MEM_SLOW);
+        initSlowTot = vglMemTotal(VGL_MEM_SLOW);
+        initVramFree = vglMemFree(VGL_MEM_VRAM);
+        initVramTot = vglMemTotal(VGL_MEM_VRAM);
+    });
+    logV("[vita-mem] config ram_reserve=%dMB phycont_reserve=%dMB "
+         "circular=%dMB display_buffers=%d render_thread=%d\n",
+         kVglRamReserve / (1024 * 1024),
+         kAvPlayerPhycontReserve / (1024 * 1024),
+         kVglCircularPool / (1024 * 1024),
+         useDoubleBuf ? 2 : 3,
+         vita_render_thread::active() ? 1 : 0);
     logV("[vita] vglInitWithCustomThreshold resolutionFallback=%d\n", (int)vglOk);
-    // When its pools are full vitaGL puts allocations in the game heap
-    // (newlib memalign). That stays on as a safety net for vitaGL's own
-    // buffers (run 18 with it off took the whole Vita down); canvas textures
-    // avoid it by dropping idle images first (vita_canvas_backend).
-    {
-        FILE *off = fopen("ux0:/data/runtime_vgl_no_extra_mem.flag", "rb");
-        if (off) fclose(off);
-        vglUseExtraMem(off ? GL_FALSE : GL_TRUE);
-        logV("[vita] vitaGL allocations in game heap when pools are full: %s\n", off ? "off" : "on");
-    }
+    logV("[vita] vitaGL allocations in game heap when pools are full: %s\n", extraMemOff ? "off" : "on");
     {
         SceKernelFreeMemorySizeInfo freeInfo;
         memset(&freeInfo, 0, sizeof(freeInfo));
@@ -3614,12 +3693,12 @@ int main(int argc, char **argv) {
         logV("[vita-mem] pools after-vgl ram=%llu/%lluKB slow=%llu/%lluKB "
              "vram=%llu/%lluKB kernel_user=%uKB kernel_phycont=%uKB "
              "kernel_cdram=%uKB rc=0x%08x\n",
-             (unsigned long long)(vglMemFree(VGL_MEM_RAM) / 1024u),
-             (unsigned long long)(vglMemTotal(VGL_MEM_RAM) / 1024u),
-             (unsigned long long)(vglMemFree(VGL_MEM_SLOW) / 1024u),
-             (unsigned long long)(vglMemTotal(VGL_MEM_SLOW) / 1024u),
-             (unsigned long long)(vglMemFree(VGL_MEM_VRAM) / 1024u),
-             (unsigned long long)(vglMemTotal(VGL_MEM_VRAM) / 1024u),
+             (unsigned long long)(initRamFree / 1024u),
+             (unsigned long long)(initRamTot / 1024u),
+             (unsigned long long)(initSlowFree / 1024u),
+             (unsigned long long)(initSlowTot / 1024u),
+             (unsigned long long)(initVramFree / 1024u),
+             (unsigned long long)(initVramTot / 1024u),
              (unsigned)(freeInfo.size_user / 1024u),
              (unsigned)(freeInfo.size_phycont / 1024u),
              (unsigned)(freeInfo.size_cdram / 1024u),
@@ -3866,6 +3945,7 @@ int main(int argc, char **argv) {
             if (g_menuWanted && g_gameKey.size() == 16) {
                 g_menuWanted = false;
                 vita_menu::closeKeyboard();
+                vita_render_thread::flush();
                 logV("[menu] open frame=%u scene=%s map=%d\n",
                      frameNo, lastScene.empty() ? "unknown" : lastScene.c_str(), lastMapId);
                 releaseAllHeldKeys();
@@ -4088,62 +4168,94 @@ int main(int argc, char **argv) {
                  g_logLockWaitMaxUs.exchange(0) / 1000.0);
         if (g_lastFrameEndUs && frameStart - g_lastFrameEndUs >= 50000)
             logV("[gap-slow] frame=%u between_frames=%.1f\n", frameNo, (frameStart - g_lastFrameEndUs) / 1000.0);
-        presentGameCanvases(nativeMovieBlocking);
-        if (g_dumpCanvasPixels &&
-            dumpFrameWanted(frameNo)) {
-            // One guard, one loop. The old shape iterated allCanvases and built
-            // a fresh target set inside it, which dumped everything N times and
-            // still missed gameCanvas/hiddenCanvas when allCanvases was empty.
-            std::vector<dom::Canvas *> targets = g_win.doc.allCanvases;
-            if (g_win.doc.gameCanvas) targets.push_back(g_win.doc.gameCanvas);
-            if (g_win.doc.hiddenCanvas) targets.push_back(g_win.doc.hiddenCanvas);
-            logV("[canvas] dump frame %u: %u target(s) allCanvases=%u game=%d hidden=%d\n",
-                 frameNo, (unsigned)targets.size(),
-                 (unsigned)g_win.doc.allCanvases.size(),
-                 g_win.doc.gameCanvas ? 1 : 0, g_win.doc.hiddenCanvas ? 1 : 0);
-            for (dom::Canvas *c : targets) {
-                if (!c || c->width <= 0) continue;
-                char path[128];
-                snprintf(path, sizeof(path), "ux0:/data/fh_%s_f%u.raw",
-                         c->id.empty() ? "c" : c->id.c_str(), frameNo);
-                FILE *f = fopen(path, "wb");
-                if (f) {
-                    canvas2d::syncToCpu(c);
-                    fwrite(c->pixels.data(), 4, (size_t)c->width * c->height, f);
-                    fclose(f);
-                    logV("[loop] dumped %s (%dx%d attached=%d)\n", path,
-                         c->width, c->height, c->attachedToDOM ? 1 : 0);
-                } else {
-                    logV("[canvas] dump open failed: %s\n", path);
+        const bool wantDiagSync = (g_dumpCanvasPixels && dumpFrameWanted(frameNo)) || !g_mapShotDone;
+        uint64_t swapStart = presentStart;
+        uint64_t postSwapStart = presentStart;
+        uint64_t swapEnd = presentStart;
+        if (!wantDiagSync && vita_render_thread::active() && !g_forceCpuCanvas) {
+            PresentJob &pj = g_presentJobs[frameNo & 1];
+            pj.canvases.clear();
+            const uint32_t sf = vita_render_thread::currentSubmitFrame();
+            for (dom::Canvas *c : g_win.doc.allCanvases) {
+                if (!c->attachedToDOM || c->width <= 0 || c->height <= 0 || c->alpha <= 0.001f)
+                    continue;
+                pj.canvases.push_back(PresentCanvasSnap{c, c->width, c->height, c->cssScreenBlend});
+                c->queuedFrame = sf;
+                c->hasGpuEntry = 1;
+            }
+            pj.settings = g_hrpgSettings;
+            pj.nativeMovieBlocking = nativeMovieBlocking;
+#ifdef HARDRPG_IN_GAME_MENU
+            pj.drawFps = (g_hrpgSettings.performanceMetrics <= 0);
+            pj.drawMenuOverlay = (g_gameKey.size() == 16);
+            pj.fastForward = vita_menu::fastForwardActive();
+#else
+            pj.drawFps = true;
+            pj.drawMenuOverlay = false;
+            pj.fastForward = false;
+#endif
+            pj.gpuFinishProbe = gpuFinishProbe;
+            swapStart = sceKernelGetProcessTimeWide();
+            perfPresentDrawUs += swapStart - presentStart;
+            const uint64_t waitUs = vita_render_thread::submitFrameAndPace(execPresentFrame, &pj);
+            postSwapStart = sceKernelGetProcessTimeWide();
+            perfSwapUs += waitUs;
+            swapEnd = postSwapStart;
+            perfPostSwapUs += 0;
+        } else {
+            presentGameCanvases(nativeMovieBlocking);
+            if (g_dumpCanvasPixels &&
+                dumpFrameWanted(frameNo)) {
+                std::vector<dom::Canvas *> targets = g_win.doc.allCanvases;
+                if (g_win.doc.gameCanvas) targets.push_back(g_win.doc.gameCanvas);
+                if (g_win.doc.hiddenCanvas) targets.push_back(g_win.doc.hiddenCanvas);
+                logV("[canvas] dump frame %u: %u target(s) allCanvases=%u game=%d hidden=%d\n",
+                     frameNo, (unsigned)targets.size(),
+                     (unsigned)g_win.doc.allCanvases.size(),
+                     g_win.doc.gameCanvas ? 1 : 0, g_win.doc.hiddenCanvas ? 1 : 0);
+                for (dom::Canvas *c : targets) {
+                    if (!c || c->width <= 0) continue;
+                    char path[128];
+                    snprintf(path, sizeof(path), "ux0:/data/fh_%s_f%u.raw",
+                             c->id.empty() ? "c" : c->id.c_str(), frameNo);
+                    FILE *f = fopen(path, "wb");
+                    if (f) {
+                        canvas2d::syncToCpu(c);
+                        fwrite(c->pixels.data(), 4, (size_t)c->width * c->height, f);
+                        fclose(f);
+                        logV("[loop] dumped %s (%dx%d attached=%d)\n", path,
+                             c->width, c->height, c->attachedToDOM ? 1 : 0);
+                    } else {
+                        logV("[canvas] dump open failed: %s\n", path);
+                    }
                 }
             }
-        }
-        captureMapShotOnce(frameNo);
+            captureMapShotOnce(frameNo);
+            vita_render_thread::runSync([&] {
 #ifdef HARDRPG_IN_GAME_MENU
-        if (g_hrpgSettings.performanceMetrics <= 0) drawFpsOverlay();
-        if (g_gameKey.size() == 16)
-            vita_menu::drawOverlays(g_proj, g_lastGameX, vita_menu::fastForwardActive());
+                if (g_hrpgSettings.performanceMetrics <= 0) drawFpsOverlay();
+                if (g_gameKey.size() == 16)
+                    vita_menu::drawOverlays(g_proj, g_lastGameX, vita_menu::fastForwardActive());
 #else
-        drawFpsOverlay();
+                drawFpsOverlay();
 #endif
-        const uint64_t swapStart = sceKernelGetProcessTimeWide();
-        perfPresentDrawUs += swapStart - presentStart;
-        vglSwapBuffers(GL_FALSE);
-#ifdef HARDRPG_IN_GAME_MENU
-        vita_menu::countPowerLogFrame();
-#endif
-        const uint64_t postSwapStart = sceKernelGetProcessTimeWide();
-        perfSwapUs += postSwapStart - swapStart;
-        vita_canvas_backend::noteScreenTarget();
-        if (!g_forceCpuCanvas) {
-            vita_canvas_backend::evictIdleImagesAtFrameBoundary();
-            vita_canvas_backend::moveTexturesToVram();
-        }
-        const uint64_t swapEnd = sceKernelGetProcessTimeWide();
-        perfPostSwapUs += swapEnd - postSwapStart;
-        if (gpuFinishProbe) {
-            glFinish();
-            perfGpuFinishUs += sceKernelGetProcessTimeWide() - swapEnd;
+                swapStart = sceKernelGetProcessTimeWide();
+                perfPresentDrawUs += swapStart - presentStart;
+                vglSwapBuffers(GL_FALSE);
+                postSwapStart = sceKernelGetProcessTimeWide();
+                perfSwapUs += postSwapStart - swapStart;
+                vita_canvas_backend::noteScreenTarget();
+                if (!g_forceCpuCanvas) {
+                    vita_canvas_backend::evictIdleImagesAtFrameBoundary();
+                    vita_canvas_backend::moveTexturesToVram();
+                }
+                swapEnd = sceKernelGetProcessTimeWide();
+                perfPostSwapUs += swapEnd - postSwapStart;
+                if (gpuFinishProbe) {
+                    glFinish();
+                    perfGpuFinishUs += sceKernelGetProcessTimeWide() - swapEnd;
+                }
+            });
         }
         const uint64_t frameEnd = sceKernelGetProcessTimeWide();
         g_lastFrameEndUs = frameEnd;
@@ -4329,20 +4441,24 @@ int main(int argc, char **argv) {
         jsbridge::callRescueQuickExit(g_ctx);
     }
     vita_rescue::shutdown();
+    vita_render_thread::flush();
 #ifdef HARDRPG_IN_GAME_MENU
-    vita_menu::releaseOverlays();
+    vita_render_thread::runSync([] { vita_menu::releaseOverlays(); });
 #endif
     if (g_ctx) jsbridge::shutdownNativeMedia(g_ctx);
-    vita_video::shutdown();
-    vita_effekseer::shutdown();
-    shutdownVideoPresentTexture();
-    if (g_fpsOverlayTexture) glDeleteTextures(1, &g_fpsOverlayTexture);
+    vita_render_thread::runSync([] {
+        vita_video::shutdown();
+        vita_effekseer::shutdown();
+        shutdownVideoPresentTexture();
+        if (g_fpsOverlayTexture) glDeleteTextures(1, &g_fpsOverlayTexture);
+    });
     if (g_ctx) JS_FreeContext(g_ctx);
     if (g_rt) JS_FreeRuntime(g_rt);
     if (g_forceCpuCanvas)
-        shutdownCpuPresentTextures();
+        vita_render_thread::runSync([] { shutdownCpuPresentTextures(); });
     else
         vita_canvas_backend::shutdown();
+    vita_render_thread::stop();
     flushRuntimeLog(false);
     if (g_returnToLauncher) {
         returnToHardRpgLauncher();

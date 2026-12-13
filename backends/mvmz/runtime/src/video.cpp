@@ -8,6 +8,7 @@
 // the same Vita audio port already verified clean on physical hardware.
 
 #include "video.h"
+#include "vita_render_thread.h"
 #include "host_iface.h"
 #include "mp4_audio.h"
 #include "mp4_video.h"
@@ -1296,7 +1297,7 @@ bool init() {
 
 void shutdown() {
     stop();
-    destroyFrameTextures();
+    vita_render_thread::runSync([] { destroyFrameTextures(); });
     if (g_moduleLoaded) {
         const int rc = sceSysmoduleUnloadModule(SCE_SYSMODULE_AVPLAYER);
         vlogf("[video] AVPlayer sysmodule unload rc=0x%08x\n", (unsigned)rc);
@@ -1480,7 +1481,16 @@ void setVolume(float volume) {
     if (prev != volume) vlogf("[video] volume %.2f -> %.2f\n", prev, volume);
 }
 
+static void pumpOnRenderThread();
 void pump() {
+    const State state = g_state.load();
+    if (state == State::Idle || state == State::Ended ||
+        state == State::Error || (g_handle == 0 && !g_own.active))
+        return;
+    vita_render_thread::runSync([] { pumpOnRenderThread(); });
+}
+
+static void pumpOnRenderThread() {
     const State state = g_state.load();
     if (state == State::Idle || state == State::Ended ||
         state == State::Error || (g_handle == 0 && !g_own.active))

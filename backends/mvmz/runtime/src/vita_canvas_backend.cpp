@@ -1,4 +1,5 @@
 #include "vita_canvas_backend.h"
+#include "vita_render_thread.h"
 #include <zlib.h>
 #include "vita_shader_binary.h"
 #include "canvas2d.h"
@@ -14,8 +15,10 @@
 
 #include <vitaGL.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #include <malloc.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -510,7 +513,15 @@ static size_t cachedNewlibHeapRoom() {
 #endif
 }
 
+static bool g_inAsyncCmd = false;
+struct ScopedAsyncCmd {
+    bool prev;
+    ScopedAsyncCmd() : prev(g_inAsyncCmd) { g_inAsyncCmd = true; }
+    ~ScopedAsyncCmd() { g_inAsyncCmd = prev; }
+};
+
 static void sweepIdleEvictions(dom::Canvas *current) {
+    if (g_inAsyncCmd) return;
     if (g_canvases.empty()) return;
     uint64_t cpuResident = 0;
     for (const auto &entry : g_canvases) {
@@ -1618,7 +1629,7 @@ static bool uploadCpu(dom::Canvas *c, GpuCanvas &g) {
     }
 
     g.gpuValid = true;
-    if (!blank) evictCpuBacking(c, g, "upload");
+    if (!blank && !g_inAsyncCmd) evictCpuBacking(c, g, "upload");
     return true;
 }
 
@@ -1811,8 +1822,20 @@ static inline int scaledEdge(float v, float scale) {
     return (int)std::floor(v * scale + 0.5f);
 }
 
+static const dom::CanvasStyle *g_styleOverride = nullptr;
+static inline const dom::CanvasStyle &styleOf(const dom::Canvas *c) {
+    return g_styleOverride ? *g_styleOverride : c->state;
+}
+struct ScopedStyleOverride {
+    const dom::CanvasStyle *prev;
+    explicit ScopedStyleOverride(const dom::CanvasStyle *s) : prev(g_styleOverride) {
+        g_styleOverride = s;
+    }
+    ~ScopedStyleOverride() { g_styleOverride = prev; }
+};
+
 static void applyClip(const dom::Canvas *c) {
-    const dom::CanvasStyle &s = c->state;
+    const dom::CanvasStyle &s = styleOf(c);
     if (!s.clipping) {
         glDisable(GL_SCISSOR_TEST);
         return;
@@ -3705,7 +3728,7 @@ public:
     bool drawTiled(dom::Canvas *dst, const dom::Canvas *src, GpuCanvas &source,
                    int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh,
                    bool premultiplyRgb) {
-        const dom::CanvasStyle &s = dst->state;
+        const dom::CanvasStyle &s = styleOf(dst);
         GpuCanvas *target = ensureTarget(dst);
         if (!target || !beginTarget(dst, *target)) return false;
         applyClip(dst);
@@ -4103,7 +4126,7 @@ public:
         // [vita] tiny surfaces and write-once window canvases stay CPU-drawn
         // so they never trigger a 40-58 ms sceGxmCreateRenderTarget stall.
         if (c->preferCpu || (int64_t)c->width * c->height < 262144) return false;
-        const dom::CanvasStyle &s = c->state;
+        const dom::CanvasStyle &s = styleOf(c);
         if (w == 0 || h == 0) return true;
         if (w < 0 || h < 0) return false;
         // Full-canvas white saturation fill (MV ToneSprite gray > 0 or plugin
@@ -4515,7 +4538,7 @@ public:
         if (c->preferCpu || (int64_t)c->width * c->height < 262144) return false;
         if (w == 0 || h == 0) return true;
 
-        const dom::CanvasStyle &s = c->state;
+        const dom::CanvasStyle &s = styleOf(c);
 
         // glScissor can represent translated/scaled rectangles exactly enough
         // for MV's Canvas usage, but not a rotated or sheared clear. Let the
@@ -4613,14 +4636,14 @@ public:
             if (++slowN <= 32u)
                 cbLog("[gpu-slow-draw] ms=%.1f ok=%d dst=%dx%d src=%dx%d sw=%d sh=%d gco=%d why=%s n=%u\n",
                       us / 1000.0, (int)ok, dst->width, dst->height, src->width, src->height,
-                      sw, sh, (int)dst->state.gco, ok ? "ok" : g_refuseWhy, slowN);
+                      sw, sh, (int)styleOf(dst).gco, ok ? "ok" : g_refuseWhy, slowN);
         }
         // Big canvases on the CPU path need full-size pixel blocks: say why.
         if (!ok && (int64_t)dst->width * dst->height >= 1000000) {
             static unsigned n = 0;
             if (++n <= 40 || (n % 100) == 0)
                 cbLog("[gpu-refuse] drawImage dst=%dx%d src=%dx%d gco=%d why=%s n=%u\n",
-                      dst->width, dst->height, src->width, src->height, (int)dst->state.gco,
+                      dst->width, dst->height, src->width, src->height, (int)styleOf(dst).gco,
                       g_refuseWhy, n);
         }
         return ok;
@@ -4632,7 +4655,7 @@ public:
         g_refuseWhy = "?";
         // [vita] see fillRect: keep tiny and write-once window canvases off the GXM RT pool.
         if (dst->preferCpu || (int64_t)dst->width * dst->height < 262144) return false;
-        const dom::CanvasStyle &s = dst->state;
+        const dom::CanvasStyle &s = styleOf(dst);
         if (sw == 0 || sh == 0 || dw == 0 || dh == 0) return true;
         if (src == dst || sw < 0 || sh < 0 || dw < 0 || dh < 0) {
             g_refuseWhy = src == dst ? "self" : "empty";
@@ -4763,7 +4786,7 @@ public:
 
     bool prepareLayer(dom::Canvas *dst, const canvas2d::DrawItem *items, size_t n,
                       size_t &first, size_t &count) {
-        if (!dst->attachedToDOM || n < 3 || n > 256 || dst->state.clipping ||
+        if (!dst->attachedToDOM || n < 3 || n > 256 || styleOf(dst).clipping ||
             !g_spriteProgram.handle || g_gpuSkipMask || (int64_t)dst->width * dst->height > 524288)
             return false;
         const uint32_t frame = vglGetFrameNumber();
@@ -5034,7 +5057,7 @@ public:
                               size_t &drawnOut) override {
         drawnOut = 0;
         if (dst->preferCpu || (int64_t)dst->width * dst->height < 262144) return false;
-        const dom::CanvasStyle &dstState = dst->state;
+        const dom::CanvasStyle &dstState = styleOf(dst);
         if (std::fabs(dstState.m01) > 1e-6f || std::fabs(dstState.m10) > 1e-6f)
             return false;
 
@@ -5193,8 +5216,12 @@ public:
                 }
                 stateSet = true;
                 if (g_gpuSkipMask & 4u) continue;
-                canvas2d::setTransform(dst, it.m[0], it.m[1], it.m[2], it.m[3], it.m[4], it.m[5]);
-                const dom::CanvasStyle &st = dst->state;
+                dom::CanvasStyle st;
+                st.m00 = it.m[0]; st.m01 = it.m[1];
+                st.m10 = it.m[2]; st.m11 = it.m[3];
+                st.m02 = it.m[4]; st.m12 = it.m[5];
+                st.hasTransform = (it.m[0] != 1.f || it.m[1] != 0.f || it.m[2] != 0.f ||
+                                   it.m[3] != 1.f || it.m[4] != 0.f || it.m[5] != 0.f);
                 float p[8];
                 transformPoint(st, (float)it.dx,         (float)it.dy,         p[0], p[1]);
                 transformPoint(st, (float)it.dx + it.dw, (float)it.dy,         p[2], p[3]);
@@ -5738,23 +5765,722 @@ public:
 
 static VitaBackend g_backend;
 
-} // namespace
-
-unsigned vramFreeKB() { return (unsigned)(vglMemFree(VGL_MEM_VRAM) >> 10); }
-
-unsigned texturesInGameHeap() { return g_texturesInGameHeap; }
-void moveTexturesToVram() { moveTexturesToVramImpl(); }
-void evictIdleImagesAtFrameBoundary() { evictIdleImagesAtFrameBoundaryImpl(); }
-void setRenderScale(float scale) {
-    if (scale > 1.f) scale = 1.f;
-    if (scale != g_renderScale) {
-        cbLog("[gpu-scale] render scale %.3f -> %.3f (%s)\n", g_renderScale, scale,
-              renderScaleAllowed() ? "on" : "off by flag");
-        g_renderScale = scale;
+// ---- Dedicated Core 1 Render Thread Proxy Backend ----
+static inline bool isAsyncImageGco(dom::Gco gco) {
+    switch (gco) {
+    case dom::Gco::SOURCE_OVER:
+    case dom::Gco::LIGHTER:
+    case dom::Gco::COPY:
+    case dom::Gco::SOURCE_ATOP:
+    case dom::Gco::DESTINATION_IN:
+    case dom::Gco::MULTIPLY:
+    case dom::Gco::SCREEN:
+        return true;
+    default:
+        return false;
     }
 }
+
+static inline bool isAsyncSolidGco(const dom::CanvasStyle &s) {
+    if (s.gco == dom::Gco::SOURCE_OVER || s.gco == dom::Gco::LIGHTER)
+        return true;
+    if (s.hasGradientFill) return false;
+    if (s.gco == dom::Gco::COPY || s.gco == dom::Gco::SOURCE_ATOP)
+        return true;
+    if (s.gco == dom::Gco::DARKEN && s.fillA == 255 && s.globalAlpha >= 0.999f)
+        return true;
+    if (s.gco == dom::Gco::DIFFERENCE && s.fillA == 255 && s.globalAlpha >= 0.999f &&
+        s.fillR == 255 && s.fillG == 255 && s.fillB == 255)
+        return true;
+    return false;
+}
+
+// Copy only the POD style fields read by GPU draw/fill/clear paths (avoids
+// copying CanvasStyle's std::strings and path vectors on every command).
+static inline void snapshotGpuStyle(dom::CanvasStyle &dst, const dom::CanvasStyle &src,
+                                    bool includeGradient) {
+    dst.gco = src.gco;
+    dst.globalAlpha = src.globalAlpha;
+    dst.fillR = src.fillR; dst.fillG = src.fillG; dst.fillB = src.fillB; dst.fillA = src.fillA;
+    dst.hasPatternFill = src.hasPatternFill;
+    dst.patternCanvas = src.hasPatternFill ? src.patternCanvas : nullptr;
+    dst.patternRepeatX = src.patternRepeatX;
+    dst.patternRepeatY = src.patternRepeatY;
+    dst.hasGradientFill = includeGradient && src.hasGradientFill;
+    dst.imageSmoothingEnabled = src.imageSmoothingEnabled;
+    dst.hasTransform = src.hasTransform;
+    dst.m00 = src.m00; dst.m01 = src.m01; dst.m02 = src.m02;
+    dst.m10 = src.m10; dst.m11 = src.m11; dst.m12 = src.m12;
+    dst.clipping = src.clipping;
+    dst.clipX = src.clipX; dst.clipY = src.clipY;
+    dst.clipW = src.clipW; dst.clipH = src.clipH;
+    if (dst.hasGradientFill) {
+        dst.isRadial = src.isRadial;
+        dst.gradientVertical = src.gradientVertical;
+        dst.gx0 = src.gx0; dst.gy0 = src.gy0;
+        dst.gx1 = src.gx1; dst.gy1 = src.gy1;
+        dst.gradRadius0 = src.gradRadius0; dst.gradRadius1 = src.gradRadius1;
+        dst.gradR0 = src.gradR0; dst.gradG0 = src.gradG0; dst.gradB0 = src.gradB0; dst.gradA0 = src.gradA0;
+        dst.gradR1 = src.gradR1; dst.gradG1 = src.gradG1; dst.gradB1 = src.gradB1; dst.gradA1 = src.gradA1;
+        dst.gradientStops = src.gradientStops;
+    } else {
+        dst.gradientStops.clear();
+    }
+}
+
+struct AsyncSlot {
+    dom::Canvas *dst = nullptr;
+    dom::CanvasStyle style;
+    int x = 0, y = 0, w = 0, h = 0;
+    float bgR = 0, bgG = 0, bgB = 0;
+    std::vector<canvas2d::DrawItem> items;
+    std::vector<canvas2d::ClearRect> clears;
+    std::vector<canvas2d::RadialLightItem> lights;
+};
+
+static constexpr int kAsyncSlotCount = 16;
+static AsyncSlot g_asyncSlots[kAsyncSlotCount];
+static SceUID g_asyncSlotSema = -1;
+static uint32_t g_asyncSlotCursor = 0;
+
+static inline AsyncSlot *acquireAsyncSlot() {
+    if (g_asyncSlotSema >= 0) sceKernelWaitSema(g_asyncSlotSema, 1, nullptr);
+    return &g_asyncSlots[(g_asyncSlotCursor++) & (kAsyncSlotCount - 1)];
+}
+
+static inline void releaseAsyncSlot() {
+    if (g_asyncSlotSema >= 0) sceKernelSignalSema(g_asyncSlotSema, 1);
+}
+
+static void execAsyncDrawRun(void *raw) {
+    AsyncSlot *slot = static_cast<AsyncSlot *>(raw);
+    {
+        ScopedAsyncCmd ac;
+        ScopedStyleOverride ov(&slot->style);
+        size_t idx = 0;
+        const size_t total = slot->items.size();
+        while (idx < total) {
+            const size_t k = g_backend.drawImageRun(slot->dst, slot->items.data() + idx,
+                                                    total - idx);
+            if (k > 0) { idx += k; continue; }
+            const canvas2d::DrawItem &it = slot->items[idx];
+            dom::CanvasStyle itemStyle = slot->style;
+            itemStyle.m00 = it.m[0]; itemStyle.m01 = it.m[1];
+            itemStyle.m10 = it.m[2]; itemStyle.m11 = it.m[3];
+            itemStyle.m02 = it.m[4]; itemStyle.m12 = it.m[5];
+            itemStyle.hasTransform = (it.m[0] != 1.f || it.m[1] != 0.f || it.m[2] != 0.f ||
+                                      it.m[3] != 1.f || it.m[4] != 0.f || it.m[5] != 0.f);
+            itemStyle.globalAlpha = it.alpha;
+            itemStyle.gco = it.gco;
+            ScopedStyleOverride itemOv(&itemStyle);
+            g_backend.drawImage(slot->dst, it.src, it.sx, it.sy, it.sw, it.sh,
+                                it.dx, it.dy, it.dw, it.dh);
+            ++idx;
+        }
+    }
+    releaseAsyncSlot();
+}
+
+static void execAsyncClearAndDrawRun(void *raw) {
+    AsyncSlot *slot = static_cast<AsyncSlot *>(raw);
+    {
+        ScopedAsyncCmd ac;
+        ScopedStyleOverride ov(&slot->style);
+        size_t drawn = 0;
+        g_backend.clearAndDrawImageRun(slot->dst,
+                                       slot->clears.data(), slot->clears.size(),
+                                       slot->items.data(), slot->items.size(),
+                                       drawn);
+        size_t idx = drawn;
+        const size_t total = slot->items.size();
+        while (idx < total) {
+            const size_t k = g_backend.drawImageRun(slot->dst, slot->items.data() + idx,
+                                                    total - idx);
+            if (k > 0) { idx += k; continue; }
+            const canvas2d::DrawItem &it = slot->items[idx];
+            dom::CanvasStyle itemStyle = slot->style;
+            itemStyle.m00 = it.m[0]; itemStyle.m01 = it.m[1];
+            itemStyle.m10 = it.m[2]; itemStyle.m11 = it.m[3];
+            itemStyle.m02 = it.m[4]; itemStyle.m12 = it.m[5];
+            itemStyle.hasTransform = (it.m[0] != 1.f || it.m[1] != 0.f || it.m[2] != 0.f ||
+                                      it.m[3] != 1.f || it.m[4] != 0.f || it.m[5] != 0.f);
+            itemStyle.globalAlpha = it.alpha;
+            itemStyle.gco = it.gco;
+            ScopedStyleOverride itemOv(&itemStyle);
+            g_backend.drawImage(slot->dst, it.src, it.sx, it.sy, it.sw, it.sh,
+                                it.dx, it.dy, it.dw, it.dh);
+            ++idx;
+        }
+    }
+    releaseAsyncSlot();
+}
+
+static void execAsyncRadialLightBatch(void *raw) {
+    AsyncSlot *slot = static_cast<AsyncSlot *>(raw);
+    {
+        ScopedAsyncCmd ac;
+        g_backend.drawRadialLightBatch(slot->dst, slot->bgR, slot->bgG, slot->bgB,
+                                       slot->lights.data(), slot->lights.size());
+    }
+    releaseAsyncSlot();
+}
+
+static void execAsyncFillRect(void *raw) {
+    AsyncSlot *slot = static_cast<AsyncSlot *>(raw);
+    {
+        ScopedAsyncCmd ac;
+        ScopedStyleOverride ov(&slot->style);
+        g_backend.fillRect(slot->dst, slot->x, slot->y, slot->w, slot->h);
+    }
+    releaseAsyncSlot();
+}
+
+static void execAsyncCpuModified(void *raw) {
+    ScopedAsyncCmd ac;
+    g_backend.cpuModified(static_cast<dom::Canvas *>(raw));
+}
+
+static void execAsyncClearRect(void *raw) {
+    AsyncSlot *slot = static_cast<AsyncSlot *>(raw);
+    {
+        ScopedAsyncCmd ac;
+        ScopedStyleOverride ov(&slot->style);
+        g_backend.clearRect(slot->dst, slot->x, slot->y, slot->w, slot->h);
+    }
+    releaseAsyncSlot();
+}
+
+// Atomic telemetry cache refreshed on Core 1 at end-of-frame and after scene
+// transitions so Core 0 never stalls waiting on Core 1 just to read VRAM/stats.
+static std::atomic<unsigned> g_cachedVramFreeKB{0};
+static std::atomic<unsigned> g_cachedTexturesInGameHeap{0};
+static std::atomic<float> g_renderScaleAtomic{1.0f};
+static MemoryStats g_cachedMemStats{};
+static SceUID g_statsMu = -1;
+
+static MemoryStats computeMemoryStatsOnRenderThread() {
+    MemoryStats out;
+    out.activeCanvases = (uint32_t)g_canvases.size();
+    out.retiredCanvases = (uint32_t)g_retiredCanvases.size();
+    for (const auto &entry : g_canvases) {
+        const dom::Canvas *c = entry.first;
+        const GpuCanvas &g = entry.second;
+        out.activeTextureBytes += gpuBytes(g);
+        if (g.framebuffer) out.activeFramebuffers++;
+        if (c)
+            out.cpuBackingBytes +=
+                (uint64_t)c->pixels.capacity() * sizeof(dom::RGBA);
+        out.compressedBackingBytes +=
+            (uint64_t)g.deflated.capacity() * sizeof(uint8_t);
+    }
+    for (const auto &retired : g_retiredCanvases) {
+        const GpuCanvas &g = retired.gpu;
+        out.retiredTextureBytes += gpuBytes(g);
+        if (g.framebuffer) out.retiredFramebuffers++;
+        out.compressedBackingBytes +=
+            (uint64_t)g.deflated.capacity() * sizeof(uint8_t);
+    }
+    return out;
+}
+
+static void refreshTelemetryCacheOnRenderThread() {
+    g_cachedVramFreeKB.store((unsigned)(vglMemFree(VGL_MEM_VRAM) >> 10),
+                             std::memory_order_relaxed);
+    g_cachedTexturesInGameHeap.store(g_texturesInGameHeap, std::memory_order_relaxed);
+    const MemoryStats st = computeMemoryStatsOnRenderThread();
+    if (g_statsMu >= 0) {
+        sceKernelLockMutex(g_statsMu, 1, nullptr);
+        g_cachedMemStats = st;
+        sceKernelUnlockMutex(g_statsMu, 1);
+    } else {
+        g_cachedMemStats = st;
+    }
+}
+
+class ThreadedVitaBackend final : public canvas2d::Backend {
+public:
+    void canvasCreated(dom::Canvas *c) override {
+        if (!c) return;
+        // Small blank canvases don't need an eager GPU entry on creation.
+        if (c->preferCpu || (int64_t)c->width * c->height < 262144) return;
+        c->hasGpuEntry = 1;
+        vita_render_thread::runSync([&] { g_backend.canvasCreated(c); });
+    }
+    void imageLoading(dom::Canvas *c) override {
+        if (!c) return;
+        c->hasGpuEntry = 1;
+        vita_render_thread::runSync([&] { g_backend.imageLoading(c); });
+    }
+    bool lazyBlankCanvases() override { return g_backend.lazyBlankCanvases(); }
+    void imageDecoded(dom::Canvas *c, const uint8_t *encodedData = nullptr,
+                      size_t encodedSize = 0) override {
+        if (!c) return;
+        c->hasGpuEntry = 1;
+        vita_render_thread::runSync([&] {
+            g_backend.imageDecoded(c, encodedData, encodedSize);
+        });
+    }
+    bool uploadPrepackedImage(dom::Canvas *c, uint8_t texFmt,
+                              const uint8_t *packed16, size_t packedBytes,
+                              const uint8_t *encodedData, size_t encodedSize,
+                              int texW = 0, int texH = 0) override {
+        bool ok = false;
+        vita_render_thread::runSync([&] {
+            ok = g_backend.uploadPrepackedImage(c, texFmt, packed16, packedBytes,
+                                                encodedData, encodedSize, texW, texH);
+        });
+        if (ok && c) c->hasGpuEntry = 1;
+        return ok;
+    }
+    bool uploadPrepackedTiledImage(dom::Canvas *c, int w, int h,
+                                   int tileSize, int cols, int rows,
+                                   std::vector<canvas2d::PrepackedTile> &tiles,
+                                   std::vector<uint8_t> &encoded) override {
+        bool ok = false;
+        vita_render_thread::runSync([&] {
+            ok = g_backend.uploadPrepackedTiledImage(c, w, h, tileSize, cols, rows,
+                                                     tiles, encoded);
+        });
+        if (ok && c) { c->hasGpuEntry = 1; c->isTiledGpu = 1; }
+        return ok;
+    }
+    bool beginTiledImage(dom::Canvas *c, int w, int h,
+                         const uint8_t *encodedData = nullptr,
+                         size_t encodedSize = 0) override {
+        bool ok = false;
+        vita_render_thread::runSync([&] {
+            ok = g_backend.beginTiledImage(c, w, h, encodedData, encodedSize);
+        });
+        if (ok && c) { c->hasGpuEntry = 1; c->isTiledGpu = 1; }
+        return ok;
+    }
+    bool tiledImageRows(dom::Canvas *c, int y, int n,
+                        const dom::RGBA *rows) override {
+        bool ok = false;
+        vita_render_thread::runSync([&] { ok = g_backend.tiledImageRows(c, y, n, rows); });
+        return ok;
+    }
+    bool endTiledImage(dom::Canvas *c, bool okIn) override {
+        bool ok = false;
+        vita_render_thread::runSync([&] { ok = g_backend.endTiledImage(c, okIn); });
+        return ok;
+    }
+    bool adjustTone(dom::Canvas *c, double r, double g, double b) override {
+        if (!c || c->preferCpu || (int64_t)c->width * c->height < 262144) return false;
+        bool ok = false;
+        vita_render_thread::runSync([&] { ok = g_backend.adjustTone(c, r, g, b); });
+        if (ok) c->hasGpuEntry = 1;
+        return ok;
+    }
+    bool tintBlit(dom::Canvas *dst, const dom::Canvas *src,
+                  int sx, int sy, int sw, int sh,
+                  int br, int bg, int bb, int ba,
+                  int tr, int tg, int tb, int tgray) override {
+        bool ok = false;
+        vita_render_thread::runSync([&] {
+            ok = g_backend.tintBlit(dst, src, sx, sy, sw, sh, br, bg, bb, ba, tr, tg, tb, tgray);
+        });
+        if (ok && dst) dst->hasGpuEntry = 1;
+        if (ok && src) const_cast<dom::Canvas *>(src)->hasGpuEntry = 1;
+        return ok;
+    }
+    void fullPutDone(dom::Canvas *c) override {
+        if (!c) return;
+        c->hasGpuEntry = 1;
+        vita_render_thread::runSync([&] { g_backend.fullPutDone(c); });
+    }
+    void canvasFreed(dom::Canvas *c) override {
+        if (!c) return;
+        if (!c->hasGpuEntry && c->queuedFrame <= vita_render_thread::completedFrame())
+            return;
+        vita_render_thread::runSync([&] { g_backend.canvasFreed(c); });
+        c->hasGpuEntry = 0;
+        c->isTiledGpu = 0;
+    }
+    bool syncToCpu(dom::Canvas *c) override {
+        if (!c || !c->hasGpuEntry) return false;
+        bool rb = false;
+        vita_render_thread::runSync([&] { rb = g_backend.syncToCpu(c); });
+        return rb;
+    }
+    bool readPixels(dom::Canvas *c, int x, int y, int w, int h, uint8_t *out) override {
+        if (!c || !c->hasGpuEntry) return false;
+        bool ok = false;
+        vita_render_thread::runSync([&] { ok = g_backend.readPixels(c, x, y, w, h, out); });
+        return ok;
+    }
+    void cpuModified(dom::Canvas *c) override {
+        if (!c || !c->hasGpuEntry) return;
+        vita_render_thread::postAsync(execAsyncCpuModified, c);
+    }
+    const dom::RGBA *sourceRows(const dom::Canvas *c, int y0, int n) override {
+        if (!c || !c->hasGpuEntry) return nullptr;
+        const dom::RGBA *ptr = nullptr;
+        vita_render_thread::runSync([&] { ptr = g_backend.sourceRows(c, y0, n); });
+        return ptr;
+    }
+    bool exactPixel(dom::Canvas *c, int x, int y, uint32_t *rgba) override {
+        if (!c || !c->hasGpuEntry) return false;
+        bool ok = false;
+        vita_render_thread::runSync([&] { ok = g_backend.exactPixel(c, x, y, rgba); });
+        return ok;
+    }
+
+    bool fillRect(dom::Canvas *c, int x, int y, int w, int h) override {
+        if (!c || c->preferCpu || (int64_t)c->width * c->height < 262144) return false;
+        if (w == 0 || h == 0) return true;
+        if (w < 0 || h < 0) return false;
+        const dom::CanvasStyle &s = c->state;
+        bool asyncPat = false;
+        if (s.hasPatternFill) {
+            if (!s.patternCanvas || s.patternCanvas == c ||
+                !s.patternRepeatX || !s.patternRepeatY ||
+                s.patternCanvas->width <= 0 || s.patternCanvas->height <= 0)
+                return false;
+            if (!isAsyncImageGco(s.gco)) return false;
+            const int pw = s.patternCanvas->width;
+            const int ph = s.patternCanvas->height;
+            bool tileOk = isPow2(pw) && isPow2(ph);
+            if (!tileOk) {
+                const int tx0 = (int)std::floor((float)x / pw);
+                const int tx1 = (int)std::ceil((float)(x + w) / pw) - 1;
+                const int ty0 = (int)std::floor((float)y / ph);
+                const int ty1 = (int)std::ceil((float)(y + h) / ph) - 1;
+                const int64_t tc = (int64_t)(tx1 - tx0 + 1) * (int64_t)(ty1 - ty0 + 1);
+                tileOk = (tc > 0 && tc <= 256);
+            }
+            if (!s.patternCanvas->isTiledGpu && tileOk) {
+                asyncPat = true;
+            } else {
+                bool ok = false;
+                vita_render_thread::runSync([&] { ok = g_backend.fillRect(c, x, y, w, h); });
+                if (ok) {
+                    c->hasGpuEntry = 1;
+                    s.patternCanvas->hasGpuEntry = 1;
+                }
+                return ok;
+            }
+        }
+        bool asyncSat = false;
+        if (!asyncPat && s.gco == dom::Gco::SATURATION) {
+            if (!s.hasGradientFill && !s.clipping &&
+                s.fillA == 255 && s.fillR == 255 && s.fillG == 255 && s.fillB == 255 &&
+                std::fabs(s.m01) < 1e-6f && std::fabs(s.m10) < 1e-6f &&
+                g_tintProgram.handle) {
+                float ax, ay, bx, by;
+                transformPoint(s, (float)x, (float)y, ax, ay);
+                transformPoint(s, (float)(x + w), (float)(y + h), bx, by);
+                const float x0 = std::min(ax, bx), x1 = std::max(ax, bx);
+                const float y0 = std::min(ay, by), y1 = std::max(ay, by);
+                if (x0 <= 0.001f && y0 <= 0.001f &&
+                    x1 >= (float)c->width - 0.001f && y1 >= (float)c->height - 0.001f) {
+                    asyncSat = true;
+                }
+            }
+            if (!asyncSat) {
+                bool ok = false;
+                vita_render_thread::runSync([&] { ok = g_backend.fillRect(c, x, y, w, h); });
+                if (ok) c->hasGpuEntry = 1;
+                return ok;
+            }
+        }
+        if (!asyncPat && s.hasGradientFill) {
+            if (s.gradientStops.size() > 4) return false;
+            if (s.hasTransform) {
+                if (std::fabs(s.m01) > 1e-6f || std::fabs(s.m10) > 1e-6f) return false;
+                if (s.isRadial && std::fabs(std::fabs(s.m00) - std::fabs(s.m11)) > 1e-5f)
+                    return false;
+            }
+        }
+        if (!asyncPat && !asyncSat && !isAsyncSolidGco(s)) return false;
+
+        if (!vita_render_thread::active() || vita_render_thread::isRenderThread()) {
+            const bool ok = g_backend.fillRect(c, x, y, w, h);
+            if (ok) {
+                c->hasGpuEntry = 1;
+                if (asyncPat) s.patternCanvas->hasGpuEntry = 1;
+            }
+            return ok;
+        }
+        AsyncSlot *slot = acquireAsyncSlot();
+        slot->dst = c;
+        slot->x = x; slot->y = y; slot->w = w; slot->h = h;
+        snapshotGpuStyle(slot->style, s, !asyncPat);
+        const uint32_t sf = vita_render_thread::currentSubmitFrame();
+        c->queuedFrame = sf;
+        c->hasGpuEntry = 1;
+        if (asyncPat) {
+            s.patternCanvas->queuedFrame = sf;
+            s.patternCanvas->hasGpuEntry = 1;
+        }
+        vita_render_thread::postAsync(execAsyncFillRect, slot);
+        return true;
+    }
+
+    bool clearRect(dom::Canvas *c, int x, int y, int w, int h) override {
+        if (!c || c->preferCpu || (int64_t)c->width * c->height < 262144) return false;
+        if (w == 0 || h == 0) return true;
+        const dom::CanvasStyle &s = c->state;
+        if (std::fabs(s.m01) > 1e-6f || std::fabs(s.m10) > 1e-6f) return false;
+
+        if (!vita_render_thread::active() || vita_render_thread::isRenderThread()) {
+            const bool ok = g_backend.clearRect(c, x, y, w, h);
+            if (ok) c->hasGpuEntry = 1;
+            return ok;
+        }
+        AsyncSlot *slot = acquireAsyncSlot();
+        slot->dst = c;
+        slot->x = x; slot->y = y; slot->w = w; slot->h = h;
+        snapshotGpuStyle(slot->style, s, false);
+        c->queuedFrame = vita_render_thread::currentSubmitFrame();
+        c->hasGpuEntry = 1;
+        vita_render_thread::postAsync(execAsyncClearRect, slot);
+        return true;
+    }
+
+    bool drawImage(dom::Canvas *dst, const dom::Canvas *src,
+                   int sx, int sy, int sw, int sh,
+                   int dx, int dy, int dw, int dh) override {
+        if (!dst || dst->preferCpu || (int64_t)dst->width * dst->height < 262144) return false;
+        if (sw == 0 || sh == 0 || dw == 0 || dh == 0) return true;
+        if (!src || src == dst || sw < 0 || sh < 0 || dw < 0 || dh < 0) return false;
+        const dom::CanvasStyle &s = dst->state;
+        const bool outOfBounds = (sx < 0 || sy < 0 || sx + sw > src->width || sy + sh > src->height);
+        if (!outOfBounds && isAsyncImageGco(s.gco) &&
+            vita_render_thread::active() && !vita_render_thread::isRenderThread()) {
+            AsyncSlot *slot = acquireAsyncSlot();
+            slot->dst = dst;
+            snapshotGpuStyle(slot->style, s, false);
+            slot->items.resize(1);
+            canvas2d::DrawItem &it = slot->items[0];
+            it.src = src;
+            it.sx = sx; it.sy = sy; it.sw = sw; it.sh = sh;
+            it.dx = dx; it.dy = dy; it.dw = dw; it.dh = dh;
+            it.m[0] = s.m00; it.m[1] = s.m01; it.m[2] = s.m10;
+            it.m[3] = s.m11; it.m[4] = s.m02; it.m[5] = s.m12;
+            it.alpha = s.globalAlpha;
+            it.gco = s.gco;
+            const uint32_t sf = vita_render_thread::currentSubmitFrame();
+            dst->queuedFrame = sf; dst->hasGpuEntry = 1;
+            const_cast<dom::Canvas *>(src)->queuedFrame = sf;
+            const_cast<dom::Canvas *>(src)->hasGpuEntry = 1;
+            vita_render_thread::postAsync(execAsyncDrawRun, slot);
+            return true;
+        }
+        bool ok = false;
+        vita_render_thread::runSync([&] {
+            ok = g_backend.drawImage(dst, src, sx, sy, sw, sh, dx, dy, dw, dh);
+        });
+        if (ok) {
+            dst->hasGpuEntry = 1;
+            const_cast<dom::Canvas *>(src)->hasGpuEntry = 1;
+        }
+        return ok;
+    }
+
+    bool putImageData(dom::Canvas *, const uint8_t *, int, int, int, int) override {
+        return false;
+    }
+
+    bool drawText(dom::Canvas *c, const canvas2d::TextRun &run) override {
+        if (!c || run.glyphs.empty()) return true;
+        if (c->preferCpu || (int64_t)c->width * c->height < 262144) return false;
+        if (c->state.gco != dom::Gco::SOURCE_OVER && c->state.gco != dom::Gco::LIGHTER)
+            return false;
+        bool ok = false;
+        vita_render_thread::runSync([&] { ok = g_backend.drawText(c, run); });
+        if (ok) c->hasGpuEntry = 1;
+        return ok;
+    }
+
+    bool fillPath(dom::Canvas *c) override {
+        if (!c || c->preferCpu || (int64_t)c->width * c->height < 262144) return false;
+        bool ok = false;
+        vita_render_thread::runSync([&] { ok = g_backend.fillPath(c); });
+        if (ok) c->hasGpuEntry = 1;
+        return ok;
+    }
+
+    bool strokePath(dom::Canvas *c) override {
+        if (!c || c->preferCpu || (int64_t)c->width * c->height < 262144) return false;
+        bool ok = false;
+        vita_render_thread::runSync([&] { ok = g_backend.strokePath(c); });
+        if (ok) c->hasGpuEntry = 1;
+        return ok;
+    }
+
+    uint32_t nativeTexture(dom::Canvas *c) override {
+        uint32_t tex = 0;
+        vita_render_thread::runSync([&] { tex = g_backend.nativeTexture(c); });
+        if (tex && c) c->hasGpuEntry = 1;
+        return tex;
+    }
+
+    float textRasterScale(dom::Canvas *c) override {
+        if (!c || c->preferCpu || (int64_t)c->width * c->height < 262144) return 1.f;
+        if (c->state.gco != dom::Gco::SOURCE_OVER && c->state.gco != dom::Gco::LIGHTER)
+            return 1.f;
+        float sc = 1.f;
+        vita_render_thread::runSync([&] { sc = g_backend.textRasterScale(c); });
+        return sc;
+    }
+
+    float textureScale(dom::Canvas *c) override {
+        if (!c || !c->hasGpuEntry) return 1.f;
+        float sc = 1.f;
+        vita_render_thread::runSync([&] { sc = g_backend.textureScale(c); });
+        return sc;
+    }
+
+    size_t drawImageRun(dom::Canvas *dst, const canvas2d::DrawItem *items, size_t n) override {
+        if (!dst || !items || n == 0 || dst->preferCpu ||
+            (int64_t)dst->width * dst->height < 262144)
+            return 0;
+        if (!vita_render_thread::active() || vita_render_thread::isRenderThread()) {
+            const size_t k = g_backend.drawImageRun(dst, items, n);
+            if (k > 0) dst->hasGpuEntry = 1;
+            return k;
+        }
+        // Find longest prefix of GPU-eligible items we can submit asynchronously.
+        size_t take = 0;
+        for (; take < n; ++take) {
+            const canvas2d::DrawItem &it = items[take];
+            const dom::Canvas *src = it.src;
+            if (!src || src == dst || it.sw <= 0 || it.sh <= 0 || it.dw <= 0 || it.dh <= 0)
+                break;
+            if (it.sx < 0 || it.sy < 0 || it.sx + it.sw > src->width || it.sy + it.sh > src->height)
+                break;
+            if (!isAsyncImageGco(it.gco))
+                break;
+        }
+        if (take == 0) {
+            size_t k = 0;
+            vita_render_thread::runSync([&] { k = g_backend.drawImageRun(dst, items, n); });
+            if (k > 0) dst->hasGpuEntry = 1;
+            return k;
+        }
+        AsyncSlot *slot = acquireAsyncSlot();
+        slot->dst = dst;
+        snapshotGpuStyle(slot->style, dst->state, false);
+        slot->items.assign(items, items + take);
+        const uint32_t sf = vita_render_thread::currentSubmitFrame();
+        dst->queuedFrame = sf;
+        dst->hasGpuEntry = 1;
+        for (size_t i = 0; i < take; ++i) {
+            dom::Canvas *sc = const_cast<dom::Canvas *>(items[i].src);
+            sc->queuedFrame = sf;
+            sc->hasGpuEntry = 1;
+        }
+        vita_render_thread::postAsync(execAsyncDrawRun, slot);
+        return take;
+    }
+
+    bool clearAndDrawImageRun(dom::Canvas *dst,
+                              const canvas2d::ClearRect *clears, size_t clearCount,
+                              const canvas2d::DrawItem *items, size_t n,
+                              size_t &drawnOut) override {
+        drawnOut = 0;
+        if (!dst || dst->preferCpu || (int64_t)dst->width * dst->height < 262144)
+            return false;
+        const dom::CanvasStyle &s = dst->state;
+        if (std::fabs(s.m01) > 1e-6f || std::fabs(s.m10) > 1e-6f) return false;
+        if (!vita_render_thread::active() || vita_render_thread::isRenderThread()) {
+            const bool ok = g_backend.clearAndDrawImageRun(dst, clears, clearCount, items, n, drawnOut);
+            if (ok) dst->hasGpuEntry = 1;
+            return ok;
+        }
+        size_t take = 0;
+        if (items && n > 0) {
+            for (; take < n; ++take) {
+                const canvas2d::DrawItem &it = items[take];
+                const dom::Canvas *src = it.src;
+                if (!src || src == dst || it.sw <= 0 || it.sh <= 0 || it.dw <= 0 || it.dh <= 0)
+                    break;
+                if (it.sx < 0 || it.sy < 0 || it.sx + it.sw > src->width || it.sy + it.sh > src->height)
+                    break;
+                if (!isAsyncImageGco(it.gco))
+                    break;
+            }
+        }
+        AsyncSlot *slot = acquireAsyncSlot();
+        slot->dst = dst;
+        snapshotGpuStyle(slot->style, s, false);
+        if (clears && clearCount > 0) slot->clears.assign(clears, clears + clearCount);
+        else slot->clears.clear();
+        if (take > 0) slot->items.assign(items, items + take);
+        else slot->items.clear();
+        const uint32_t sf = vita_render_thread::currentSubmitFrame();
+        dst->queuedFrame = sf;
+        dst->hasGpuEntry = 1;
+        for (size_t i = 0; i < take; ++i) {
+            dom::Canvas *sc = const_cast<dom::Canvas *>(items[i].src);
+            sc->queuedFrame = sf;
+            sc->hasGpuEntry = 1;
+        }
+        vita_render_thread::postAsync(execAsyncClearAndDrawRun, slot);
+        drawnOut = take;
+        return true;
+    }
+
+    bool drawRadialLightBatch(dom::Canvas *dst, float bgR, float bgG, float bgB,
+                              const canvas2d::RadialLightItem *items, size_t n) override {
+        if (!dst || dst->preferCpu || (int64_t)dst->width * dst->height < 262144)
+            return false;
+        if (!vita_render_thread::active() || vita_render_thread::isRenderThread()) {
+            const bool ok = g_backend.drawRadialLightBatch(dst, bgR, bgG, bgB, items, n);
+            if (ok) dst->hasGpuEntry = 1;
+            return ok;
+        }
+        AsyncSlot *slot = acquireAsyncSlot();
+        slot->dst = dst;
+        slot->bgR = bgR; slot->bgG = bgG; slot->bgB = bgB;
+        if (items && n > 0) slot->lights.assign(items, items + n);
+        else slot->lights.clear();
+        dst->queuedFrame = vita_render_thread::currentSubmitFrame();
+        dst->hasGpuEntry = 1;
+        vita_render_thread::postAsync(execAsyncRadialLightBatch, slot);
+        return true;
+    }
+};
+
+static ThreadedVitaBackend g_threadedBackend;
+
+} // namespace
+
+unsigned vramFreeKB() {
+    if (vita_render_thread::active() && !vita_render_thread::isRenderThread())
+        return g_cachedVramFreeKB.load(std::memory_order_relaxed);
+    return (unsigned)(vglMemFree(VGL_MEM_VRAM) >> 10);
+}
+
+unsigned texturesInGameHeap() {
+    if (vita_render_thread::active() && !vita_render_thread::isRenderThread())
+        return g_cachedTexturesInGameHeap.load(std::memory_order_relaxed);
+    return g_texturesInGameHeap;
+}
+void moveTexturesToVram() {
+    vita_render_thread::runSync([] {
+        moveTexturesToVramImpl();
+        refreshTelemetryCacheOnRenderThread();
+    });
+}
+void evictIdleImagesAtFrameBoundary() {
+    vita_render_thread::runSync([] { evictIdleImagesAtFrameBoundaryImpl(); });
+}
+void setRenderScale(float scale) {
+    if (scale > 1.f) scale = 1.f;
+    if (scale == g_renderScaleAtomic.load(std::memory_order_relaxed)) return;
+    vita_render_thread::runSync([scale] {
+        if (scale != g_renderScale) {
+            cbLog("[gpu-scale] render scale %.3f -> %.3f (%s)\n", g_renderScale, scale,
+                  renderScaleAllowed() ? "on" : "off by flag");
+            g_renderScale = scale;
+            g_renderScaleAtomic.store(scale, std::memory_order_relaxed);
+        }
+    });
+}
 float renderScale() {
-    return renderScaleAllowed() ? g_renderScale : 1.0f;
+    return renderScaleAllowed() ? g_renderScaleAtomic.load(std::memory_order_relaxed) : 1.0f;
 }
 void logBiggestCpuCopies(const char *why) {
     struct Top { const dom::Canvas *c; const GpuCanvas *g; uint64_t bytes; };
@@ -5789,112 +6515,138 @@ void logBiggestCpuCopies(const char *why) {
     }
 }
 uint64_t releaseImagesForMemory(uint64_t wanted) {
-    dropRowCache(nullptr);
-    uint64_t packedFreed = 0;
-    if (g_packedBackupBytes > 0) {
-        for (auto &entry : g_canvases) {
-            GpuCanvas &g = entry.second;
-            if (!g.packedBackup.empty()) {
-                packedFreed += g.packedBackup.size();
-                clearPackedBackup(g);
+    uint64_t res = 0;
+    vita_render_thread::runSync([&] {
+        dropRowCache(nullptr);
+        uint64_t packedFreed = 0;
+        if (g_packedBackupBytes > 0) {
+            for (auto &entry : g_canvases) {
+                GpuCanvas &g = entry.second;
+                if (!g.packedBackup.empty()) {
+                    packedFreed += g.packedBackup.size();
+                    clearPackedBackup(g);
+                }
+            }
+            if (packedFreed > 0) {
+                cbLog("[gpu-canvas-mem] heap-emergency freed packedBackup=%lluKB\n",
+                      (unsigned long long)(packedFreed / 1024u));
             }
         }
-        if (packedFreed > 0) {
-            cbLog("[gpu-canvas-mem] heap-emergency freed packedBackup=%lluKB\n",
-                  (unsigned long long)(packedFreed / 1024u));
-        }
-    }
-    return packedFreed + dropIdleImageTextures(wanted, 2, nullptr, "heap-emergency");
+        res = packedFreed + dropIdleImageTextures(wanted, 2, nullptr, "heap-emergency");
+        refreshTelemetryCacheOnRenderThread();
+    });
+    return res;
 }
-unsigned takeTargetSwitches() { unsigned n = g_targetSwitches; g_targetSwitches = 0; return n; }
-void noteScreenTarget() { unbindTarget(); g_lastTargetFb = 0; }
-void setGpuSkipMask(unsigned mask) { g_gpuSkipMask = mask; }
+unsigned takeTargetSwitches() {
+    unsigned n = 0;
+    vita_render_thread::runSync([&] { n = g_targetSwitches; g_targetSwitches = 0; });
+    return n;
+}
+void noteScreenTarget() {
+    vita_render_thread::runSync([] { unbindTarget(); g_lastTargetFb = 0; });
+}
+void setGpuSkipMask(unsigned mask) {
+    vita_render_thread::runSync([mask] { g_gpuSkipMask = mask; });
+}
 
 bool beginExternalDraw(dom::Canvas *c, int vx, int vy, int vw, int vh) {
-    (void)vx; (void)vy;
-    if (!c || vw <= 0 || vh <= 0) return false;
-    GpuCanvas *g = ensureTarget(c);
-    if (!g || !beginTarget(c, *g)) return false;
-    const int tw = texWidth(*g), th = texHeight(*g);
-    glViewport(0, 0, tw, th);
-    glEnable(GL_SCISSOR_TEST);
-    glScissor(0, 0, tw, th);
-    return true;
+    bool ok = false;
+    vita_render_thread::runSync([&] {
+        (void)vx; (void)vy;
+        if (!c || vw <= 0 || vh <= 0) return;
+        GpuCanvas *g = ensureTarget(c);
+        if (!g || !beginTarget(c, *g)) return;
+        const int tw = texWidth(*g), th = texHeight(*g);
+        glViewport(0, 0, tw, th);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(0, 0, tw, th);
+        ok = true;
+    });
+    return ok;
 }
 
 void endExternalDraw(dom::Canvas *c) {
-    if (!c) return;
-    auto it = g_canvases.find(c);
-    if (it == g_canvases.end()) return;
-    glBlendEquation(GL_FUNC_ADD);
-    glDisable(GL_DEPTH_TEST);
-    glDisable(GL_CULL_FACE);
-    endTarget(c, it->second);
-    unbindTarget();
+    vita_render_thread::runSync([&] {
+        if (!c) return;
+        auto it = g_canvases.find(c);
+        if (it == g_canvases.end()) return;
+        glBlendEquation(GL_FUNC_ADD);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_CULL_FACE);
+        endTarget(c, it->second);
+        unbindTarget();
+    });
 }
 
 void logGpuPlacement() {
-    if (g_emptySkips) {
-        cbLog("[gpu-empty-skip] draws=%.1f area_mpx=%.2f known_empty=%u (per frame over 120)\n",
-              g_emptySkips / 120.0, g_areaEmptySkip / 120e6, (unsigned)g_empty.size());
-        g_emptySkips = 0; g_areaEmptySkip = 0;
-    }
-    // Canvases drawn into in the last 2 frames, by memory, and VRAM use by kind.
-    const uint32_t now = vglGetFrameNumber();
-    unsigned targets[4] = {0, 0, 0, 0};
-    double targetMb[4] = {0, 0, 0, 0}, vramTargetsMb = 0, vramPicturesMb = 0;
-    const char kinds[4] = {'V', 'R', 'S', 'H'};
-    double allTargetsMb = 0, images16Mb = 0, images32Mb = 0;
-    for (auto &kv : g_canvases) {
-        const GpuCanvas &g = kv.second;
-        if (!g.texture) continue;
-        const double mb = (double)gpuBytes(g) / (1024.0 * 1024.0);
-        if (g.framebuffer) allTargetsMb += mb;
-        else (g.texFmt != tex16::kRgba8 ? images16Mb : images32Mb) += mb;
-        if (g.mem == 'V') (g.framebuffer ? vramTargetsMb : vramPicturesMb) += mb;
-        if (!g.framebuffer || now - g.lastTargetFrame > 2) continue;
-        for (int i = 0; i < 4; ++i)
-            if (g.mem == kinds[i]) { targets[i]++; targetMb[i] += mb; }
-    }
-    cbLog("[gpu-tex] drawn-into canvases: vram=%u (%.1fMB) ram=%u (%.1fMB) slow=%u (%.1fMB) heap=%u (%.1fMB); "
-          "vram holds targets=%.1fMB pictures=%.1fMB\n",
-          targets[0], targetMb[0], targets[1], targetMb[1], targets[2], targetMb[2],
-          targets[3], targetMb[3], vramTargetsMb, vramPicturesMb);
-    cbLog("[gpu-tex16] textures: targets=%.1fMB images16=%.1fMB images32=%.1fMB; "
-          "16-bit uploads=%llu (565=%llu 5551=%llu 4444=%llu) saved=%lluKB promoted=%llu convert_ms=%.1f\n",
-          allTargetsMb, images16Mb, images32Mb, (unsigned long long)g_tex16Images,
-          (unsigned long long)g_tex16ByFmt[1], (unsigned long long)g_tex16ByFmt[2],
-          (unsigned long long)g_tex16ByFmt[3], (unsigned long long)(g_tex16Saved >> 10),
-          (unsigned long long)g_tex16Promoted, (double)g_tex16Us / 1000.0);
+    vita_render_thread::runSync([] {
+        if (g_emptySkips) {
+            cbLog("[gpu-empty-skip] draws=%.1f area_mpx=%.2f known_empty=%u (per frame over 120)\n",
+                  g_emptySkips / 120.0, g_areaEmptySkip / 120e6, (unsigned)g_empty.size());
+            g_emptySkips = 0; g_areaEmptySkip = 0;
+        }
+        // Canvases drawn into in the last 2 frames, by memory, and VRAM use by kind.
+        const uint32_t now = vglGetFrameNumber();
+        unsigned targets[4] = {0, 0, 0, 0};
+        double targetMb[4] = {0, 0, 0, 0}, vramTargetsMb = 0, vramPicturesMb = 0;
+        const char kinds[4] = {'V', 'R', 'S', 'H'};
+        double allTargetsMb = 0, images16Mb = 0, images32Mb = 0;
+        for (auto &kv : g_canvases) {
+            const GpuCanvas &g = kv.second;
+            if (!g.texture) continue;
+            const double mb = (double)gpuBytes(g) / (1024.0 * 1024.0);
+            if (g.framebuffer) allTargetsMb += mb;
+            else (g.texFmt != tex16::kRgba8 ? images16Mb : images32Mb) += mb;
+            if (g.mem == 'V') (g.framebuffer ? vramTargetsMb : vramPicturesMb) += mb;
+            if (!g.framebuffer || now - g.lastTargetFrame > 2) continue;
+            for (int i = 0; i < 4; ++i)
+                if (g.mem == kinds[i]) { targets[i]++; targetMb[i] += mb; }
+        }
+        cbLog("[gpu-tex] drawn-into canvases: vram=%u (%.1fMB) ram=%u (%.1fMB) slow=%u (%.1fMB) heap=%u (%.1fMB); "
+              "vram holds targets=%.1fMB pictures=%.1fMB\n",
+              targets[0], targetMb[0], targets[1], targetMb[1], targets[2], targetMb[2],
+              targets[3], targetMb[3], vramTargetsMb, vramPicturesMb);
+        cbLog("[gpu-tex16] textures: targets=%.1fMB images16=%.1fMB images32=%.1fMB; "
+              "16-bit uploads=%llu (565=%llu 5551=%llu 4444=%llu) saved=%lluKB promoted=%llu convert_ms=%.1f\n",
+              allTargetsMb, images16Mb, images32Mb, (unsigned long long)g_tex16Images,
+              (unsigned long long)g_tex16ByFmt[1], (unsigned long long)g_tex16ByFmt[2],
+              (unsigned long long)g_tex16ByFmt[3], (unsigned long long)(g_tex16Saved >> 10),
+              (unsigned long long)g_tex16Promoted, (double)g_tex16Us / 1000.0);
+    });
 }
 void takeGpuArea(double &draw, double &fill, double &grad, double &clear) {
-    draw = g_areaDraw; fill = g_areaFill; grad = g_areaGrad; clear = g_areaClear;
-    g_areaDraw = g_areaFill = g_areaGrad = g_areaClear = 0;
+    vita_render_thread::runSync([&] {
+        draw = g_areaDraw; fill = g_areaFill; grad = g_areaGrad; clear = g_areaClear;
+        g_areaDraw = g_areaFill = g_areaGrad = g_areaClear = 0;
+    });
 }
 
 uint64_t trimCpuBackingForMovie() {
     uint64_t released = 0;
-    uint32_t canvases = 0;
-    for (auto &entry : g_canvases) {
-        dom::Canvas *c = entry.first;
-        GpuCanvas &g = entry.second;
-        if (!c || c->pixels.empty()) continue;
-        const uint64_t before =
-            (uint64_t)c->pixels.capacity() * sizeof(dom::RGBA);
-        if (evictCpuBacking(c, g, "movie-trim", true)) {
-            const uint64_t after =
+    vita_render_thread::runSync([&] {
+        uint32_t canvases = 0;
+        for (auto &entry : g_canvases) {
+            dom::Canvas *c = entry.first;
+            GpuCanvas &g = entry.second;
+            if (!c || c->pixels.empty()) continue;
+            const uint64_t before =
                 (uint64_t)c->pixels.capacity() * sizeof(dom::RGBA);
-            if (before > after) released += before - after;
-            ++canvases;
+            if (evictCpuBacking(c, g, "movie-trim", true)) {
+                const uint64_t after =
+                    (uint64_t)c->pixels.capacity() * sizeof(dom::RGBA);
+                if (before > after) released += before - after;
+                ++canvases;
+            }
         }
-    }
-    cbLog("[gpu-canvas-mem] movie-trim released=%lluKB canvases=%u\n",
-          (unsigned long long)(released / 1024u), (unsigned)canvases);
-    logMemoryState("movie-trim-done");
+        cbLog("[gpu-canvas-mem] movie-trim released=%lluKB canvases=%u\n",
+              (unsigned long long)(released / 1024u), (unsigned)canvases);
+        logMemoryState("movie-trim-done");
+        refreshTelemetryCacheOnRenderThread();
+    });
     return released;
 }
 
-uint64_t flushRetiredForSceneTransition() {
+static uint64_t flushRetiredForSceneTransitionImpl() {
     g_backend.dropLayer();
     uint64_t released = 0;
     // Proactively retire stale image textures (>= 10 s unused, keeping the
@@ -6036,10 +6788,20 @@ uint64_t flushRetiredForSceneTransition() {
           deletedCount, (unsigned long long)(released / 1024u),
           pooledCount, (unsigned long long)(pooledBytes / 1024u));
     g_retiredCanvases.swap(keptPool);
+    refreshTelemetryCacheOnRenderThread();
     return released;
 }
 
-uint64_t trimRedundantMirrorsForSceneTransition() {
+uint64_t flushRetiredForSceneTransition() {
+    uint64_t res = 0;
+    vita_render_thread::runSync([&] {
+        res = flushRetiredForSceneTransitionImpl();
+        refreshTelemetryCacheOnRenderThread();
+    });
+    return res;
+}
+
+static uint64_t trimRedundantMirrorsForSceneTransitionImpl() {
     uint64_t released = 0;
     uint64_t cpuReleased = 0;
     uint64_t zipReleased = 0;
@@ -6137,91 +6899,102 @@ uint64_t trimRedundantMirrorsForSceneTransition() {
           (unsigned long long)(idleCpuCompressed / 1024u),
           (unsigned)canvases);
     logMemoryState("scene-trim-done");
+    refreshTelemetryCacheOnRenderThread();
     return released;
 }
 
-MemoryStats memoryStats() {
-    MemoryStats out;
-    out.activeCanvases = (uint32_t)g_canvases.size();
-    out.retiredCanvases = (uint32_t)g_retiredCanvases.size();
+uint64_t trimRedundantMirrorsForSceneTransition() {
+    uint64_t res = 0;
+    vita_render_thread::runSync([&] { res = trimRedundantMirrorsForSceneTransitionImpl(); });
+    return res;
+}
 
-    for (const auto &entry : g_canvases) {
-        const dom::Canvas *c = entry.first;
-        const GpuCanvas &g = entry.second;
-        out.activeTextureBytes += gpuBytes(g);
-        if (g.framebuffer) out.activeFramebuffers++;
-        if (c)
-            out.cpuBackingBytes +=
-                (uint64_t)c->pixels.capacity() * sizeof(dom::RGBA);
-        out.compressedBackingBytes +=
-            (uint64_t)g.deflated.capacity() * sizeof(uint8_t);
+MemoryStats memoryStats() {
+    if (vita_render_thread::active() && !vita_render_thread::isRenderThread()) {
+        MemoryStats out{};
+        if (g_statsMu >= 0) {
+            sceKernelLockMutex(g_statsMu, 1, nullptr);
+            out = g_cachedMemStats;
+            sceKernelUnlockMutex(g_statsMu, 1);
+        } else {
+            out = g_cachedMemStats;
+        }
+        return out;
     }
-    for (const auto &retired : g_retiredCanvases) {
-        const GpuCanvas &g = retired.gpu;
-        out.retiredTextureBytes += gpuBytes(g);
-        if (g.framebuffer) out.retiredFramebuffers++;
-        out.compressedBackingBytes +=
-            (uint64_t)g.deflated.capacity() * sizeof(uint8_t);
-    }
-    return out;
+    return computeMemoryStatsOnRenderThread();
 }
 
 void install() {
-    FILE *trace = std::fopen("ux0:/data/gpu_canvas_trace.flag", "rb");
-    g_traceCanvas = trace != nullptr;
-    if (trace) std::fclose(trace);
-    if (!buildProgram(g_solidProgram, "app0:/shaders/solid_f.gxp", false) ||
-        !buildProgram(g_textureProgram, "app0:/shaders/texture_f.gxp", true) ||
-        !buildProgram(g_gradientProgram, "app0:/shaders/gradient_f.gxp", false, true) ||
-        !buildProgram(g_textProgram, "app0:/shaders/text_f.gxp", true)) {
-        cbLog("[gpu-canvas] shader setup failed; keeping CPU rendering\n");
-        destroyProgram(g_solidProgram);
-        destroyProgram(g_textureProgram);
-        destroyProgram(g_gradientProgram);
-        destroyProgram(g_textProgram);
-        return;
-    }
-    if (buildProgram(g_spriteProgram, "app0:/shaders/sprite_f.gxp", true) &&
-        g_spriteProgram.wvp >= 0 && g_spriteProgram.pos >= 0 &&
-        g_spriteProgram.uv >= 0 && g_spriteProgram.alpha >= 0) {
-        cbLog("[gpu-canvas] premultiplied sprite batches ready\n");
-    } else {
-        destroyProgram(g_spriteProgram);
-        cbLog("[gpu-canvas] sprite_f.gxp unavailable; using texture shader\n");
-    }
-    if (buildProgram(g_tintProgram, "app0:/shaders/tint_f.gxp", false, false, true)) {
-        cbLog("[gpu-canvas] single-pass GPU tint shader ready\n");
-    } else {
-        cbLog("[gpu-canvas] tint_f.gxp unavailable; using multi-pass tint fallback\n");
-    }
-    canvas2d::setBackend(&g_backend);
-    cbLog("[gpu-canvas] backend installed\n");
+    if (g_asyncSlotSema < 0)
+        g_asyncSlotSema = sceKernelCreateSema("rth_slot", 0, kAsyncSlotCount, kAsyncSlotCount, nullptr);
+    if (g_statsMu < 0)
+        g_statsMu = sceKernelCreateMutex("rth_stat", 0, 0, nullptr);
+    bool ok = false;
+    vita_render_thread::runSync([&] {
+        FILE *trace = std::fopen("ux0:/data/gpu_canvas_trace.flag", "rb");
+        g_traceCanvas = trace != nullptr;
+        if (trace) std::fclose(trace);
+        if (!buildProgram(g_solidProgram, "app0:/shaders/solid_f.gxp", false) ||
+            !buildProgram(g_textureProgram, "app0:/shaders/texture_f.gxp", true) ||
+            !buildProgram(g_gradientProgram, "app0:/shaders/gradient_f.gxp", false, true) ||
+            !buildProgram(g_textProgram, "app0:/shaders/text_f.gxp", true)) {
+            cbLog("[gpu-canvas] shader setup failed; keeping CPU rendering\n");
+            destroyProgram(g_solidProgram);
+            destroyProgram(g_textureProgram);
+            destroyProgram(g_gradientProgram);
+            destroyProgram(g_textProgram);
+            return;
+        }
+        if (buildProgram(g_spriteProgram, "app0:/shaders/sprite_f.gxp", true) &&
+            g_spriteProgram.wvp >= 0 && g_spriteProgram.pos >= 0 &&
+            g_spriteProgram.uv >= 0 && g_spriteProgram.alpha >= 0) {
+            cbLog("[gpu-canvas] premultiplied sprite batches ready\n");
+        } else {
+            destroyProgram(g_spriteProgram);
+            cbLog("[gpu-canvas] sprite_f.gxp unavailable; using texture shader\n");
+        }
+        if (buildProgram(g_tintProgram, "app0:/shaders/tint_f.gxp", false, false, true)) {
+            cbLog("[gpu-canvas] single-pass GPU tint shader ready\n");
+        } else {
+            cbLog("[gpu-canvas] tint_f.gxp unavailable; using multi-pass tint fallback\n");
+        }
+        refreshTelemetryCacheOnRenderThread();
+        ok = true;
+    });
+    if (!ok) return;
+    canvas2d::setBackend(vita_render_thread::active()
+                             ? static_cast<canvas2d::Backend *>(&g_threadedBackend)
+                             : static_cast<canvas2d::Backend *>(&g_backend));
+    cbLog("[gpu-canvas] backend installed (%s)\n",
+          vita_render_thread::active() ? "core1-pipelined" : "inline");
 }
 
 void shutdown() {
     canvas2d::setBackend(nullptr);
-    g_backend.dropLayer();
-    for (auto &entry : g_canvases)
-        destroyGpuCanvas(entry.second);
-    g_canvases.clear();
-    for (auto &retired : g_retiredCanvases)
-        destroyGpuCanvas(retired.gpu);
-    g_retiredCanvases.clear();
-    destroyProgram(g_solidProgram);
-    destroyProgram(g_textureProgram);
-    destroyProgram(g_gradientProgram);
-    destroyProgram(g_textProgram);
-    destroyProgram(g_tintProgram);
-    destroyProgram(g_spriteProgram);
-    if (g_radialFalloffTex) {
-        glDeleteTextures(1, &g_radialFalloffTex);
-        g_radialFalloffTex = 0;
-    }
-    releaseToneScratch();
-    for (auto &entry : g_textAtlases) {
-        if (entry.second.texture) glDeleteTextures(1, &entry.second.texture);
-    }
-    g_textAtlases.clear();
+    vita_render_thread::runSync([] {
+        g_backend.dropLayer();
+        for (auto &entry : g_canvases)
+            destroyGpuCanvas(entry.second);
+        g_canvases.clear();
+        for (auto &retired : g_retiredCanvases)
+            destroyGpuCanvas(retired.gpu);
+        g_retiredCanvases.clear();
+        destroyProgram(g_solidProgram);
+        destroyProgram(g_textureProgram);
+        destroyProgram(g_gradientProgram);
+        destroyProgram(g_textProgram);
+        destroyProgram(g_tintProgram);
+        destroyProgram(g_spriteProgram);
+        if (g_radialFalloffTex) {
+            glDeleteTextures(1, &g_radialFalloffTex);
+            g_radialFalloffTex = 0;
+        }
+        releaseToneScratch();
+        for (auto &entry : g_textAtlases) {
+            if (entry.second.texture) glDeleteTextures(1, &entry.second.texture);
+        }
+        g_textAtlases.clear();
+    });
 }
 
 } // namespace vita_canvas_backend
