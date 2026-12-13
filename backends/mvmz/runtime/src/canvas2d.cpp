@@ -20,18 +20,20 @@
 #endif
 
 
+extern "C" void vita_log(const char *msg);
+
 namespace {
 // Local append logger. The runtime's logV() is static to vita_main.cpp, so the
 // canvas layer needs its own handle on the same log file.
 void logCA(const char *fmt, ...) {
-    static FILE *f = nullptr;
-    if (!f) f = fopen("ux0:/data/fearhunger_log.txt", "a");
-    if (!f) return;
+    // Through the runtime's log (memory in release builds, the log file in
+    // debug runs); this used to open and append to the log file directly.
+    char buf[512];
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(f, fmt, ap);
+    vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
-    fflush(f);
+    vita_log(buf);
 }
 } // namespace
 

@@ -337,6 +337,14 @@ struct TilemapVXPrivate : public ViewportElement, TileAtlasVX::Reader
 		sharedAtlasRelease(shared);
 		shared = nullptr;
 
+#ifdef __vita__
+		/* The atlas (8 MB) and its build need room at once: with ~20 MB
+		 * free, LonaRPG's map change left 1.3 MB and the GPU then
+		 * crashed the Vita. Park idle images first, as other big
+		 * textures do (texMakeRoom). Only on a map/tileset change. */
+		texMakeRoom(16u << 20);
+#endif
+
 		try
 		{
 			shared = sharedAtlasCreate(bitmaps);

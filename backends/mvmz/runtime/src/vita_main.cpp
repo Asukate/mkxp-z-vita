@@ -95,6 +95,38 @@ static LogLwMutex g_logMutex;
 static size_t g_logBytes = 0;
 static constexpr size_t kRuntimeLogLimit = 4 * 1024 * 1024;
 
+// Release builds write no log file while a game runs. Lines go to memory:
+// the first 64 KB (boot: which game, settings, memory layout) and a ring
+// of the latest ~256 KB. Only when the game stops with an error is that
+// written to ux0:/data/hardrpg/crash-logs (newest 5 kept). The full log
+// file (ux0:/data/fearhunger_log.txt, 4 MB budget, previous ones moved to
+// ux0:/data/hardrpg/debug-logs, newest 10 kept) is written only when
+// ux0:/data/mvmz_debug_log.flag exists or a bench/profile run asks for it.
+static bool g_logToMemory = false;
+static std::string g_logHead;
+static std::string g_logRing;
+static constexpr size_t kLogHeadBytes = 64 * 1024;
+static constexpr size_t kLogRingBytes = 256 * 1024;
+static void appendMemoryLog(const char *msg, size_t bytes) {
+    if (g_logHead.size() < kLogHeadBytes) {
+        const size_t take = std::min(bytes, kLogHeadBytes - g_logHead.size());
+        g_logHead.append(msg, take);
+        msg += take;
+        bytes -= take;
+        if (!bytes) return;
+    }
+    if (g_logRing.size() + bytes > kLogRingBytes) {
+        // Drop the oldest third, cut at a line end.
+        size_t cut = g_logRing.find('\n', kLogRingBytes / 3);
+        cut = cut == std::string::npos ? g_logRing.size() : cut + 1;
+        g_logRing.erase(0, cut);
+    }
+    g_logRing.append(msg, bytes);
+}
+static inline bool logBudgetSpent() {
+    return !g_logToMemory && g_logBytes >= kRuntimeLogLimit;
+}
+
 // Both native and JavaScript diagnostics share one per-launch budget. The
 // caller holds g_logMutex, including while updating the byte count.
 // Once the writer thread runs, lines only go into g_logPending here; the
@@ -106,7 +138,9 @@ static std::string g_logFlushBuf;           // reused by writer thread (no per-f
 static LogLwMutex g_logSinkMutex;
 static std::atomic<bool> g_logThreadOn{false};
 static void writeLogSinks(const char *msg, size_t bytes) {
-    if (g_logFd >= 0) {
+    if (g_logToMemory) {
+        appendMemoryLog(msg, bytes);
+    } else if (g_logFd >= 0) {
         size_t off = 0;
         while (off < bytes) {
             const int n = sceIoWrite(g_logFd, msg + off, (SceSize)(bytes - off));
@@ -118,8 +152,8 @@ static void writeLogSinks(const char *msg, size_t bytes) {
     }
 }
 static void writeRuntimeLog(const char *msg, size_t length) {
-    const size_t remaining = kRuntimeLogLimit - g_logBytes;
-    const size_t bytes = std::min(length, remaining);
+    const size_t bytes = g_logToMemory ? length
+                       : std::min(length, kRuntimeLogLimit - std::min(g_logBytes, kRuntimeLogLimit));
     if (!bytes) return;
     g_logBytes += bytes;
     if (g_logThreadOn.load(std::memory_order_relaxed)) g_logPending.append(msg, bytes);
@@ -170,7 +204,7 @@ static void logV(const char *fmt, ...) {
     const uint64_t lockT0 = sceKernelGetProcessTimeWide();
     std::lock_guard<LogLwMutex> lock(g_logMutex);
     noteLockWait(lockT0);
-    if (g_logBytes == kRuntimeLogLimit) return;
+    if (logBudgetSpent()) return;
     char message[2048];
     va_list ap;
     va_start(ap, fmt);
@@ -194,7 +228,7 @@ static struct mallinfo timedMallinfo(const char *site) {
 // Strong override: bridge/backend diagnostics use the same bounded sink.
 extern "C" void vita_log(const char *msg) {
     std::lock_guard<LogLwMutex> lock(g_logMutex);
-    if (g_logBytes == kRuntimeLogLimit || !msg) return;
+    if (logBudgetSpent() || !msg) return;
     writeRuntimeLog(msg, strlen(msg));
 }
 
@@ -202,6 +236,13 @@ extern "C" void vita_log(const char *msg) {
 // Vita3K does not flush an open stdio file if the guest crashes, so this
 // dedicated trace opens/appends/closes on every line.
 static void persistGxmTrace(const char *msg) {
+    static int on = -1;
+    if (on < 0) {
+        FILE *t = std::fopen("ux0:/data/gxp_trace.flag", "rb");
+        on = t ? 1 : 0;
+        if (t) std::fclose(t);
+    }
+    if (!on) return;
     FILE *f = std::fopen("ux0:/data/gxm_trace.txt", "a");
     if (!f) return;
     std::fputs(msg, f);
@@ -377,59 +418,50 @@ static unsigned largestFreeBlockMb() {
 
 static std::string g_archivedLogPath;
 
-static void archivePreviousPlaytestLog() {
-    static const char *kActiveLog = "ux0:/data/fearhunger_log.txt";
-    if (!vita_mem::ux0DataMayExist(kActiveLog))
-        return;
-    SceIoStat st{};
-    if (sceIoGetstat(kActiveLog, &st) < 0 || st.st_size <= 0)
-        return;
-
+// Short name of the game in a log ("Fear_Hunger_2_Termina"), for file names.
+static std::string logSlugFrom(const std::string &txt) {
     std::string slug = "game";
-    if (FILE *old = fopen(kActiveLog, "rb")) {
-        char head[8192];
-        size_t n = fread(head, 1, sizeof(head) - 1, old);
-        fclose(old);
-        head[n] = '\0';
-        std::string txt(head, n);
-        std::string rawPath;
-        size_t p = txt.find("HardRPG selection project=");
+    std::string rawPath;
+    size_t p = txt.find("HardRPG selection project=");
+    if (p != std::string::npos) {
+        size_t a = p + strlen("HardRPG selection project=");
+        size_t b = txt.find(" root=", a);
+        if (b == std::string::npos) b = txt.find('\n', a);
+        if (b != std::string::npos && b > a) rawPath = txt.substr(a, b - a);
+    } else {
+        p = txt.find("[boot] game root: ");
         if (p != std::string::npos) {
-            size_t a = p + strlen("HardRPG selection project=");
-            size_t b = txt.find(" root=", a);
-            if (b == std::string::npos) b = txt.find('\n', a);
+            size_t a = p + strlen("[boot] game root: ");
+            size_t b = txt.find('\n', a);
             if (b != std::string::npos && b > a) rawPath = txt.substr(a, b - a);
-        } else {
-            p = txt.find("[boot] game root: ");
-            if (p != std::string::npos) {
-                size_t a = p + strlen("[boot] game root: ");
-                size_t b = txt.find('\n', a);
-                if (b != std::string::npos && b > a) rawPath = txt.substr(a, b - a);
-            }
         }
-        while (!rawPath.empty() && (rawPath.back() == '/' || rawPath.back() == '\r'))
-            rawPath.pop_back();
-        if (rawPath.size() > 4 && rawPath.compare(rawPath.size() - 4, 4, "/www") == 0)
-            rawPath.erase(rawPath.size() - 4);
-        size_t slash = rawPath.find_last_of('/');
-        std::string base = (slash != std::string::npos) ? rawPath.substr(slash + 1) : rawPath;
-        std::string clean;
-        clean.reserve(32);
-        bool prevSep = false;
-        for (unsigned char c : base) {
-            if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-                clean.push_back((char)c);
-                prevSep = false;
-            } else if (!clean.empty() && !prevSep) {
-                clean.push_back('_');
-                prevSep = true;
-            }
-            if (clean.size() >= 32) break;
-        }
-        while (!clean.empty() && clean.back() == '_') clean.pop_back();
-        if (!clean.empty()) slug = clean;
     }
+    while (!rawPath.empty() && (rawPath.back() == '/' || rawPath.back() == '\r'))
+        rawPath.pop_back();
+    if (rawPath.size() > 4 && rawPath.compare(rawPath.size() - 4, 4, "/www") == 0)
+        rawPath.erase(rawPath.size() - 4);
+    size_t slash = rawPath.find_last_of('/');
+    std::string base = (slash != std::string::npos) ? rawPath.substr(slash + 1) : rawPath;
+    std::string clean;
+    clean.reserve(32);
+    bool prevSep = false;
+    for (unsigned char c : base) {
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            clean.push_back((char)c);
+            prevSep = false;
+        } else if (!clean.empty() && !prevSep) {
+            clean.push_back('_');
+            prevSep = true;
+        }
+        if (clean.size() >= 32) break;
+    }
+    while (!clean.empty() && clean.back() == '_') clean.pop_back();
+    if (!clean.empty()) slug = clean;
+    return slug;
+}
 
+// A free "<dir>/mvmz-<date>-<time>-<game>.log" name.
+static std::string newLogPath(const char *dir, const std::string &slug) {
     char ts[32] = "00000000-000000";
     std::time_t now = std::time(nullptr);
     if (now > 0) {
@@ -439,20 +471,95 @@ static void archivePreviousPlaytestLog() {
                      tmLocal->tm_hour, tmLocal->tm_min, tmLocal->tm_sec);
         }
     }
-
     sceIoMkdir("ux0:/data/hardrpg", 0777);
-    sceIoMkdir("ux0:/data/hardrpg/playtest-logs", 0777);
-
-    std::string dst = std::string("ux0:/data/hardrpg/playtest-logs/mvmz-") + ts + "-" + slug + ".log";
+    sceIoMkdir(dir, 0777);
+    std::string dst = std::string(dir) + "/mvmz-" + ts + "-" + slug + ".log";
     for (int suffix = 2; suffix <= 99; ++suffix) {
         SceIoStat check{};
         if (sceIoGetstat(dst.c_str(), &check) < 0) break;
         char extra[16];
         snprintf(extra, sizeof(extra), "-%d", suffix);
-        dst = std::string("ux0:/data/hardrpg/playtest-logs/mvmz-") + ts + "-" + slug + extra + ".log";
+        dst = std::string(dir) + "/mvmz-" + ts + "-" + slug + extra + ".log";
     }
+    return dst;
+}
+
+// Keeps the newest `keep` mvmz-*.log files in dir (names sort by time).
+static void pruneLogDir(const char *dir, size_t keep) {
+    SceUID d = sceIoDopen(dir);
+    if (d < 0) return;
+    std::vector<std::string> names;
+    SceIoDirent ent;
+    for (;;) {
+        memset(&ent, 0, sizeof(ent));
+        if (sceIoDread(d, &ent) <= 0) break;
+        const std::string n = ent.d_name;
+        if (n.size() > 9 && n.compare(0, 5, "mvmz-") == 0 &&
+            n.compare(n.size() - 4, 4, ".log") == 0)
+            names.push_back(n);
+    }
+    sceIoDclose(d);
+    if (names.size() <= keep) return;
+    std::sort(names.begin(), names.end());
+    for (size_t i = 0; i + keep < names.size(); ++i)
+        sceIoRemove((std::string(dir) + "/" + names[i]).c_str());
+}
+
+static const char *kCrashLogDir = "ux0:/data/hardrpg/crash-logs";
+static const char *kDebugLogDir = "ux0:/data/hardrpg/debug-logs";
+static std::string g_crashLogPath;
+
+// Release builds: on an error, write the in-memory log (boot part and the
+// latest lines). Called from hrpg_fatal with the log lock free or abandoned.
+static void writeCrashLog() {
+    if (!g_logToMemory) return;
+    const std::string dst = newLogPath(kCrashLogDir, logSlugFrom(g_logHead));
+    SceUID fd = sceIoOpen(dst.c_str(), SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0) return;
+    auto put = [fd](const char *p, size_t n) {
+        while (n) {
+            const int w = sceIoWrite(fd, p, (SceSize)n);
+            if (w <= 0) return;
+            p += w;
+            n -= (size_t)w;
+        }
+    };
+    put(g_logHead.data(), g_logHead.size());
+    static const char gap[] = "\n[log] ... (older lines not kept) ...\n";
+    if (!g_logRing.empty()) put(gap, sizeof(gap) - 1);
+    put(g_logRing.data(), g_logRing.size());
+    sceIoClose(fd);
+    g_crashLogPath = dst;
+    pruneLogDir(kCrashLogDir, 5);
+}
+
+
+static void archivePreviousPlaytestLog() {
+    static const char *kActiveLog = "ux0:/data/fearhunger_log.txt";
+    if (!vita_mem::ux0DataMayExist(kActiveLog))
+        return;
+    SceIoStat st{};
+    if (sceIoGetstat(kActiveLog, &st) < 0 || st.st_size <= 0)
+        return;
+    std::string slug = "game";
+    if (FILE *old = fopen(kActiveLog, "rb")) {
+        char head[8192];
+        size_t n = fread(head, 1, sizeof(head) - 1, old);
+        fclose(old);
+        slug = logSlugFrom(std::string(head, n));
+    }
+    const std::string dst = newLogPath(kDebugLogDir, slug);
     if (sceIoRename(kActiveLog, dst.c_str()) >= 0)
         g_archivedLogPath = dst;
+    pruneLogDir(kDebugLogDir, 10);
+}
+
+static bool fileFlagExists(const char *path) {
+    if (FILE *f = fopen(path, "rb")) {
+        fclose(f);
+        return true;
+    }
+    return false;
 }
 
 static void logInit() {
@@ -542,16 +649,23 @@ static void logInit() {
     g_memReserve = malloc(kMemReserveBytes);
     g_logPending.reserve(65536);
     g_logFlushBuf.reserve(65536);
-    bool disableFileLog = false;
-    if (vita_mem::ux0DataMayExist("ux0:/data/mvmz_no_log.flag")) {
-        if (FILE *nf = fopen("ux0:/data/mvmz_no_log.flag", "rb")) {
-            fclose(nf);
-            disableFileLog = true;
-        }
-    }
+    // The full log file is for development runs only.
+    const bool fileLog =
+        !fileFlagExists("ux0:/data/mvmz_no_log.flag") &&
+        (fileFlagExists("ux0:/data/mvmz_debug_log.flag") ||
+         fileFlagExists("ux0:/data/runtime_bench.flag") ||
+         fileFlagExists("ux0:/data/runtime_profile.flag") ||
+         fileFlagExists("ux0:/data/runtime_playtest.flag") ||
+         fileFlagExists("ux0:/data/runtime_diagnostics.flag"));
     g_logMutex.ensure("log_mu");
     g_logSinkMutex.ensure("log_sink_mu");
-    if (!disableFileLog) {
+    if (!fileLog) {
+        g_logToMemory = true;
+        g_logHead.reserve(kLogHeadBytes);
+        g_logRing.reserve(kLogRingBytes + 4096);
+        // 0.7.0 kept every session's log here; clear that pile once.
+        pruneLogDir("ux0:/data/hardrpg/playtest-logs", 0);
+    } else {
         archivePreviousPlaytestLog();
         SceUID fd = sceIoOpen("ux0:/data/fearhunger_log.txt",
                               SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
@@ -1611,16 +1725,18 @@ extern "C" [[noreturn]] void hrpg_fatal(const char *what) {
              "Where: %s, map %d, %s thread.\n"
              "Memory: %u MB used of the %u MB heap, largest free block %u MB\n"
              "Code address: %p.\n"
-             "The log is in ux0:/data/hardrpg/playtest-logs (newest mvmz log).",
+             "The log is in %s (newest mvmz log).",
              first, g_fatalScene[0] ? g_fatalScene : "unknown scene", (int)g_fatalMap,
              onMain ? "main" : "worker", (unsigned)mi.uordblks >> 20,
              _newlib_heap_size_user >> 20, largest,
-             g_fatalCaller ? g_fatalCaller : __builtin_return_address(0));
+             g_fatalCaller ? g_fatalCaller : __builtin_return_address(0),
+             g_logToMemory ? kCrashLogDir : "ux0:/data/fearhunger_log.txt");
     char line[900];
     snprintf(line, sizeof line, "[fatal] %s\n", msg);
     for (char *c = line; *c && c[1]; ++c)
         if (*c == '\n') *c = ' ';
     fatalLog(line);
+    writeCrashLog();
     if (!vita_rescue::onWriterThread())
         vita_rescue::flushSync("", "", "", false, first);
     vita_rescue::writeLastError(msg);

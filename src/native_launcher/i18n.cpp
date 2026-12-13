@@ -1315,8 +1315,18 @@ bool systemConfirmIsCircle() {
   static int circle = -1;
   if (circle < 0) {
     int enter = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
-    circle = sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &enter) >= 0 &&
-             enter == SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE;
+    int rc = sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &enter);
+    if (rc < 0) {
+      // The read needs AppUtil started. The launcher starts it at boot; the
+      // MV/MZ runtime and other engine programs did not, so their HardRPG
+      // menus fell back to Cross. Start it here (a second start is harmless).
+      SceAppUtilInitParam initParam{};
+      SceAppUtilBootParam bootParam{};
+      sceAppUtilInit(&initParam, &bootParam);
+      enter = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
+      rc = sceAppUtilSystemParamGetInt(SCE_SYSTEM_PARAM_ID_ENTER_BUTTON, &enter);
+    }
+    circle = rc >= 0 && enter == SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE;
   }
   return circle == 1;
 #else

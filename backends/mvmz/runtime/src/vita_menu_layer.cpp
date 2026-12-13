@@ -3,6 +3,7 @@
 #ifdef HARDRPG_IN_GAME_MENU
 
 #include "vita_shader_binary.h"
+#include "vita_render_thread.h"
 #include "display/fast-forward.h"
 #include "display/vita-stats.h"
 #include "vita-clocks.h"
@@ -309,6 +310,14 @@ struct GlOverlayTex {
         shown = true;
         if (id && imageId == img.id && w == img.width && h == img.height)
             return;
+        // Input handling and the stats timer call this on the game thread
+        // while Core 1 draws the previous frame: a texture upload there
+        // changed the bound texture under the game picture (giant counter,
+        // flashes) and could crash vitaGL. Every GL call runs on Core 1.
+        vita_render_thread::runSync([&] { upload(img); });
+    }
+
+    void upload(const hardrpg::Image &img) {
         if (!id) glGenTextures(1, &id);
         glBindTexture(GL_TEXTURE_2D, id);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -326,7 +335,7 @@ struct GlOverlayTex {
 
     void release() {
         if (id) {
-            glDeleteTextures(1, &id);
+            vita_render_thread::runSync([&] { glDeleteTextures(1, &id); });
             id = 0;
         }
         imageId = 0;
@@ -1390,13 +1399,16 @@ bool runModalMenu(
             break;
         const hardrpg::View *view = menu.frame();
         if (repaintGame) repaintGame();
-        if (view) painter.draw(proj, *view);
-        vglSwapBuffers(GL_FALSE);
+        // GL only on Core 1 (the render thread owns the vitaGL context).
+        vita_render_thread::runSync([&] {
+            if (view) painter.draw(proj, *view);
+            vglSwapBuffers(GL_FALSE);
+        });
         sceDisplayWaitVblankStart();
     }
 
     menu.close();
-    painter.release();
+    vita_render_thread::runSync([&] { painter.release(); });
     return exitState == hardrpg::GameMenu::BackToLibrary;
 }
 
