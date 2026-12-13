@@ -245,9 +245,6 @@ public:
 	/* Parks idle file images (kept in RAM, restored on next use) until this
 	 * much graphics memory is free; returns the bytes parked. Under GFX_LOCK. */
 	static size_t parkForRoom(size_t wantFree, unsigned minIdleFrames);
-	/* Graphics bytes recently freed or parked whose storage vitaGL has not
-	 * returned to its free counters yet (reclaimed across the next frame swap). */
-	static size_t pendingGraphicsFreeBytes();
 	/* Lets go of kept images of 8 MB or more while kernel memory is short (Vita). */
 	static void trimReusedForKernel();
 	static void frameTick();
