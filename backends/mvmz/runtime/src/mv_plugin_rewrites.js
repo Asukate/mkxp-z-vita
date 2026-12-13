@@ -1423,8 +1423,38 @@
         return text.slice(0, start) + replacement + text.slice(end);
     }
 
+    // These MZ plugin versions bind a string lookup before its initializer replaces
+    // it with the table reader. Every call through the early binding then allocates
+    // another identical closure. Bind after the table has been initialized, leaving
+    // each plugin callback and the table's initialization order intact.
+    var mzLookupBootstraps = {
+        VisuMZ_0_CoreEngine:     [694532, 'a6a7c56954f4cf0834df8724db85630f70d7b2e42f4e83d11756d603400338bc'],
+        VisuMZ_1_EventsMoveCore: [536958, 'c95d1df7d142f19ac8421bf455c81e09f4eb982183270f1c1bb6f76ec3a00313'],
+        VisuMZ_1_MessageCore:    [347092, '841c14879096e4568fff64f9c3c74263ffd6c8693f960c45c734670821f213bb'],
+        VisuMZ_4_MapCameraZoom:  [ 61829, '0fd023deb175e2f8a36054e8edf7d820285fa092463f573dac8e28f503eb51d2'],
+        VisuMZ_4_ButtonCmnEvts:  [158985, '07b4bfb3a670f3c4a3132fe2593b14d496738ec4591cb2d4feb6725d1362a55d']
+    };
+
+    function mzLookupBootstrap(path) {
+        var match = /(?:^|[\/\\])(VisuMZ_\w+)\.js$/.exec(path);
+        return match && mzLookupBootstraps[match[1]];
+    }
+
+    function bindMzLookupAfterInit(path, text, version) {
+        if (!version || text.length !== version[0] || typeof window.__hrpgSha256Hex !== 'function' ||
+            window.__hrpgSha256Hex(text) !== version[1]) return text;
+
+        // The verified initializers refer to the decoder directly and finish by
+        // rotating its backing table. Only move the adjacent alias declaration.
+        var bootstrap = /(const _0x[\da-f]+=_0x[\da-f]+;)(\(function\(_0x[\da-f]+,_0x[\da-f]+\)\{[^\r\n]+?\}\(_0x[\da-f]+,0x[\da-f]+\)\);)/;
+        var optimized = text.replace(bootstrap, '$2$1');
+        if (optimized !== text) console.log('[rewrite] MZ string lookup initialized once: ' + path);
+        return optimized;
+    }
+
     window.__hrpgHasPluginRewrite = function(path) {
         if (/(^|[\/\\])Hendrix_Localization\.js$/i.test(path)) return true;
+        if (typeof Utils !== 'undefined' && Utils.RPGMAKER_NAME === 'MZ') return !!mzLookupBootstrap(path);
         for (var r = 0; r < rules.length; r++) {
             if (rules[r].file.test(path)) return true;
         }
@@ -1432,6 +1462,17 @@
     };
 
     window.__hrpgRewritePluginSource = function(path, text) {
+        if (typeof Utils !== 'undefined' && Utils.RPGMAKER_NAME === 'MZ') {
+            text = bindMzLookupAfterInit(path, text, mzLookupBootstrap(path));
+            if (/(^|[\/\\])Hendrix_Localization\.js$/i.test(path)) {
+                var nextMzText = streamHendrixCsv(text);
+                if (nextMzText !== text) {
+                    text = nextMzText;
+                    if (typeof console !== 'undefined') console.log('[rewrite] ' + path + ' (streaming CSV)');
+                }
+            }
+            return text;
+        }
         for (var r = 0; r < rules.length; r++) {
             var rule = rules[r];
             if (!rule.file.test(path)) continue;

@@ -2105,6 +2105,7 @@ static bool bootGame(const std::string &root) {
                 }
                 JS_FreeValue(g_ctx, arr);
                 JS_FreeValue(g_ctx, glob);
+                pf.push_back("app0:/mv_plugin_rewrites.js");
                 pf.push_back("app0:/mv_window_release.js");
                 pf.push_back("app0:/mv_image_adopt.js");
                 pf.push_back("app0:/mv_logic_fast.js");
@@ -2114,6 +2115,9 @@ static bool bootGame(const std::string &root) {
                 pf.push_back("app0:/crash_rescue_mvmz.js");
                 jsbridge::appendScriptPrefetch(pf);
             }
+        }
+        if (!fileFlagPresent("ux0:/data/runtime_no_plugin_rewrites.flag")) {
+            if (!loadScript("app0:/mv_plugin_rewrites.js")) return false;
         }
         // Boot directly (probe parity): stock main.js would re-add pixi.js
         // and wait for effekseer.wasm, both unsupported by design.
