@@ -1,9 +1,9 @@
 // host_fs.cpp - host file/asset layer with MV decryption.
 #ifdef VITA
-// Big image decodes (a 2074x1382 side-view sheet needs ~11.5 MB for the
-// unpacked PNG data and ~11.5 MB for the output) can fail on a fragmented
-// game heap with 100+ MB free in total. stb's buffers of 1 MB and up come
-// from their own system memory block instead; if that fails, the heap.
+// Route stb_image's large decode buffers (>= 256 KB) through vita_mem's
+// kernel MMU large allocator (4 KB pages, zero newlib heap fragmentation,
+// automatic non-destructive cache trim on pressure).
+#include "vita_mem.h"
 #include <psp2/kernel/sysmem.h>
 #include <psp2/io/fcntl.h>
 #include <stddef.h>
@@ -11,9 +11,15 @@
 #include <string.h>
 namespace {
 struct StbiBlock { SceUID uid; size_t size; size_t pad[2]; };   // 16 bytes
-constexpr size_t kStbiBigAlloc = 1u << 20;
+constexpr size_t kStbiBigAlloc = vita_mem::kLargeThreshold;
 void *stbiMalloc(size_t n) {
     if (n >= kStbiBigAlloc) {
+        if (void *big = vita_mem::allocLarge(n + sizeof(StbiBlock))) {
+            StbiBlock *h = (StbiBlock *)big;
+            h->uid = 1; // owned by vita_mem
+            h->size = n;
+            return h + 1;
+        }
         const size_t total = (n + sizeof(StbiBlock) + 4095) & ~(size_t)4095;
         SceUID uid = sceKernelAllocMemBlock("hrpg_stbi", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
                                             total, nullptr);
@@ -26,15 +32,24 @@ void *stbiMalloc(size_t n) {
         if (uid >= 0) sceKernelFreeMemBlock(uid);
     }
     StbiBlock *h = (StbiBlock *)malloc(n + sizeof(StbiBlock));
-    if (!h) return nullptr;
+    if (!h) {
+        if (vita_mem::reclaimCaches(n + sizeof(StbiBlock)) > 0)
+            h = (StbiBlock *)malloc(n + sizeof(StbiBlock));
+        if (!h) return nullptr;
+    }
     h->uid = -1; h->size = n;
     return h + 1;
 }
 void stbiFree(void *p) {
     if (!p) return;
     StbiBlock *h = (StbiBlock *)p - 1;
-    if (h->uid >= 0) sceKernelFreeMemBlock(h->uid);
-    else free(h);
+    if (h->uid == 1) {
+        if (!vita_mem::freeIfLarge(h)) free(h);
+    } else if (h->uid >= 0) {
+        sceKernelFreeMemBlock(h->uid);
+    } else {
+        free(h);
+    }
 }
 void *stbiRealloc(void *p, size_t n) {
     if (!p) return stbiMalloc(n);

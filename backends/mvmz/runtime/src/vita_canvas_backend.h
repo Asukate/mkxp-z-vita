@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace dom { struct Canvas; }
@@ -72,6 +73,10 @@ uint64_t flushRetiredForSceneTransition();
 // Always pair a successful call with endExternalDraw(c).
 bool beginExternalDraw(dom::Canvas *c, int vx, int vy, int vw, int vh);
 void endExternalDraw(dom::Canvas *c);
+
+// Non-blocking (try_lock) trim of transient CPU decode/lookup caches
+// (PixelLookup) under memory pressure. Safe from any thread.
+size_t trimTransientCaches(size_t wantBytes);
 
 // Installs the Vita GPU canvas resource backend into canvas2d.
 // Drawing remains CPU-backed until individual Canvas2D operations opt into

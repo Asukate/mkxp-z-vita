@@ -827,9 +827,9 @@ JSRuntime *JS_NewRuntime(void)
     v8::Isolate::CreateParams params;
     params.array_buffer_allocator = rt->allocator;
 #if defined(__vita__) || defined(VITA)
-    // Inside the V8 data region (v8_vita_data_bytes, 120 MB in vita_main.cpp).
+    // Inside the V8 data region (v8_vita_data_bytes, 136 MB in vita_main.cpp).
     params.constraints.set_code_range_size_in_bytes(12u << 20);
-    params.constraints.set_max_old_generation_size_in_bytes(96u << 20);
+    params.constraints.set_max_old_generation_size_in_bytes(112u << 20);
 #endif
     rt->iso = v8::Isolate::New(params);
     // GC time, for the runtime's per-frame split (JS_HrpgGcStats).

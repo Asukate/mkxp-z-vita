@@ -2008,4 +2008,17 @@ void stats(unsigned long *mixCount, unsigned long *peakUs) {
     if (peakUs) *peakUs = g_peakUs.load();
 }
 
+size_t trimIdlePcm(size_t targetBytes) {
+    std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return 0;
+    const uint64_t before = pcmBytesLocked();
+    uint64_t freed = 0;
+    while (evictOldestUnownedLocked()) {
+        const uint64_t now = pcmBytesLocked();
+        freed = (before > now) ? (before - now) : 0;
+        if (targetBytes > 0 && freed >= targetBytes) break;
+    }
+    return static_cast<size_t>(freed);
+}
+
 } // namespace vita_audio

@@ -118,4 +118,8 @@ Diagnostics diagnostics();
 // Backward-compatible lightweight counters.
 void stats(unsigned long *mixCount, unsigned long *peakUs);
 
+// Non-blocking (try_lock) eviction of unreferenced cached SE PCM buffers
+// under memory pressure. Safe to call from allocation-failure reclaim hooks.
+size_t trimIdlePcm(size_t targetBytes);
+
 } // namespace vita_audio

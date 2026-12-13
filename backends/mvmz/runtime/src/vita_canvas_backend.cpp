@@ -1,4 +1,5 @@
 #include "vita_canvas_backend.h"
+#include "vita_mem.h"
 #include "vita_render_thread.h"
 #include <zlib.h>
 #include "vita_shader_binary.h"
@@ -246,9 +247,7 @@ static uint8_t *allocRestorePixels(void *ctx, int w, int h) {
     dom::Canvas *c = static_cast<dom::Canvas *>(ctx);
     const size_t count = (size_t)w * (size_t)h;
     if (w <= 0 || h <= 0 || w != c->width || h != c->height) return nullptr;
-    void *probe = malloc(count * sizeof(dom::RGBA));
-    if (!probe) return nullptr;
-    free(probe);
+    if (!vita_mem::canAlloc(count * sizeof(dom::RGBA))) return nullptr;
     c->pixels.resize(count);
     return reinterpret_cast<uint8_t *>(c->pixels.data());
 }
@@ -281,9 +280,7 @@ static bool restorePixelsFromDeflated(dom::Canvas *c, const GpuCanvas &g) {
         }
         return true;
     }
-    void *probe = malloc(count * sizeof(dom::RGBA));
-    if (!probe) return false;
-    free(probe);
+    if (!vita_mem::canAlloc(count * sizeof(dom::RGBA))) return false;
     c->pixels.resize(count);
     uLongf outLen = (uLongf)(count * sizeof(dom::RGBA));
     if (uncompress((Bytef *)c->pixels.data(), &outLen, g.deflated.data(),
@@ -504,8 +501,9 @@ static size_t cachedNewlibHeapRoom() {
     if (s_lastFrame == 0 || (now - s_lastFrame) >= 60u) {
         s_lastFrame = now ? now : 1u;
         const struct mallinfo mi = mallinfo();
-        s_lastRoom = _newlib_heap_size_user > (unsigned)mi.uordblks
+        const size_t nlRoom = _newlib_heap_size_user > (unsigned)mi.uordblks
             ? (size_t)(_newlib_heap_size_user - (unsigned)mi.uordblks) : 0;
+        s_lastRoom = nlRoom + vita_mem::kernelUserHeadroomBytes();
     }
     return s_lastRoom;
 #else
@@ -751,9 +749,7 @@ static void savePackedBackupBeforeEvict(GpuCanvas &g, bool &finishedGpu) {
         glFinish();
         finishedGpu = true;
     }
-    void *probe = malloc(tightBytes);
-    if (!probe) return;
-    free(probe);
+    if (!vita_mem::canAlloc(tightBytes)) return;
 
     g.packedBackup.resize(tightBytes);
     const size_t alignedW = ((size_t)g.width + 7u) & ~7u;
@@ -2750,9 +2746,7 @@ static const dom::RGBA *sourceRowsImpl(const dom::Canvas *c, int y0, int n) {
             const int by0 = b * kBandRows;
             const int bn = std::min(kBandRows, c->height - by0);
             const size_t bBytes = (size_t)w * (size_t)bn * sizeof(dom::RGBA);
-            void *probe = malloc(bBytes);
-            if (!probe) { allocOk = false; break; }
-            free(probe);
+            if (!vita_mem::canAlloc(bBytes)) { allocOk = false; break; }
             g_rowCache[slot].rows.resize((size_t)w * (size_t)bn);
             bandSlots[allocated++] = slot;
         }
@@ -2869,9 +2863,7 @@ static const dom::RGBA *sourceRowsImpl(const dom::Canvas *c, int y0, int n) {
     }
     RowCache &rc = g_rowCache[slot];
     clearRowCacheSlot(rc);
-    void *probe = malloc(want);   // no exceptions on Vita
-    if (!probe) return nullptr;
-    free(probe);
+    if (!vita_mem::canAlloc(want)) return nullptr;   // no exceptions on Vita
     rc.rows.resize((size_t)w * reqN);
     bool ok = false;
     if (g.deflatedIsEncoded) {
@@ -2988,7 +2980,7 @@ static uint64_t g_pixLookupTick = 0;
 static uint64_t g_pixLookupBuilds = 0;
 
 static void freePixelLookupIndex(PixelLookup &p) {
-    for (uint8_t *chunk : p.index) free(chunk);
+    for (uint8_t *chunk : p.index) delete[] chunk;
     std::vector<uint8_t *>().swap(p.index);
 }
 
@@ -3092,7 +3084,7 @@ static bool buildPixelLookup(PixelLookup &p, const dom::Canvas *c, const GpuCanv
     const size_t chunks = (total + kPixelLookupChunk - 1) >> kPixelLookupChunkShift;
     p.index.reserve(chunks);
     for (size_t i = 0; i < chunks; ++i) {
-        uint8_t *chunk = static_cast<uint8_t *>(malloc(kPixelLookupChunk));
+        uint8_t *chunk = new (std::nothrow) uint8_t[kPixelLookupChunk];
         if (!chunk) { freePixelLookupIndex(p); return false; }
         p.index.push_back(chunk);
     }
@@ -3505,8 +3497,7 @@ public:
             // 3240-wide parallaxes need 6.6 MB; at the old 6 MB cap they fell
             // back to 32-bit tiles, twice the memory).
             if (bandBytes <= (8u << 20)) {
-                void *probe = malloc(bandBytes);
-                if (probe) { free(probe); useBandBuf = true; }
+                if (vita_mem::canAlloc(bandBytes)) useBandBuf = true;
             }
             if (!useBandBuf) t16 = false; // wide band: upload 32-bit directly without zlib
         }
@@ -3738,7 +3729,8 @@ public:
 #ifdef VITA
             if (!forceDefer) {
                 const size_t used = (unsigned)mallinfo().uordblks;
-                const size_t room = _newlib_heap_size_user > used ? _newlib_heap_size_user - used : 0;
+                const size_t nlRoom = _newlib_heap_size_user > used ? _newlib_heap_size_user - used : 0;
+                const size_t room = nlRoom + vita_mem::kernelUserHeadroomBytes();
                 if (pendingTiles.hold(w, h, packed, encoded, vglGetFrameNumber(), room))
                     cbLog("[gpu-canvas-tile] held worker tiles %dx%d room=%uKB\n", w, h, unsigned(room >> 10));
             }
@@ -4060,9 +4052,7 @@ public:
             // Read into the end of the pixel buffer and stretch in place: no
             // second big block (heap fragmentation).
             const int tw = texWidth(*g), th = texHeight(*g);
-            void *probe = malloc(count * sizeof(dom::RGBA));   // no exceptions on Vita
-            if (!probe) return false;
-            free(probe);
+            if (!vita_mem::canAlloc(count * sizeof(dom::RGBA))) return false;
             c->pixels.resize(count);
             uint8_t *buf = reinterpret_cast<uint8_t *>(c->pixels.data());
             unbindTarget();
@@ -4123,9 +4113,7 @@ public:
             const int sy1 = std::min(rowOf(y1 - 1) + 1, th - 1);
             const int sn = sy1 - sy0 + 1;
             const size_t bandBytes = (size_t)tw * sn * 4;
-            void *probe = malloc(bandBytes);
-            if (!probe) return false;
-            free(probe);
+            if (!vita_mem::canAlloc(bandBytes)) return false;
             std::vector<uint8_t> band(bandBytes);
             unbindTarget();
             glBindFramebuffer(GL_FRAMEBUFFER, g->framebuffer);
@@ -7033,6 +7021,23 @@ MemoryStats memoryStats() {
         return out;
     }
     return computeMemoryStatsOnRenderThread();
+}
+
+size_t trimTransientCaches(size_t /*wantBytes*/) {
+    if (g_pixLookupMu < 0 || g_pixLookupActive.load(std::memory_order_relaxed) == 0)
+        return 0;
+    if (sceKernelTryLockMutex(g_pixLookupMu, 1) < 0)
+        return 0;
+    size_t freed = 0;
+    for (size_t i = 0; i < kPixelLookupSlots; ++i) {
+        if (g_pixLookup[i].c) {
+            freed += g_pixLookup[i].index.size() * kPixelLookupChunk;
+            clearPixelLookup(g_pixLookup[i]);
+        }
+    }
+    g_pixLookupActive.store(0, std::memory_order_relaxed);
+    sceKernelUnlockMutex(g_pixLookupMu, 1);
+    return freed;
 }
 
 void install() {

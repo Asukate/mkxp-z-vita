@@ -14,6 +14,7 @@
 #include "video.h"   // native HTML <video> -> SceAvPlayer
 #include "vita_canvas_backend.h"
 #include "vita_effekseer.h"
+#include "vita_mem.h"
 #include "vita_rescue.h"
 #if defined(VITA) && defined(QUICKJS_ON_V8)
 extern "C" bool vita_mem_take_emergency();
@@ -4008,11 +4009,15 @@ static unsigned largestFreeBlockMB() {
 static uint8_t *allocCanvasPixels(void *ctx, int w, int h) {
     dom::Canvas *c = (dom::Canvas *)ctx;
     // The Vita build has no exceptions: a failed operator new runs the abort
-    // handler. Probe with malloc first so a too-big image fails softly.
+    // handler. Probe first so a too-big image fails softly.
     const size_t bytes = (size_t)w * h * sizeof(dom::RGBA);
+#ifdef VITA
+    if (!vita_mem::canAlloc(bytes)) return nullptr;
+#else
     void *probe = malloc(bytes);
     if (!probe) return nullptr;
     free(probe);
+#endif
     c->pixels.resize((size_t)w * h);
     c->width = w;
     c->height = h;
@@ -4215,9 +4220,7 @@ static uint8_t *allocBgPixels(void *opaque, int w, int h) {
     auto *job = (BgImageJob *)opaque;
     if (w <= 0 || h <= 0) return nullptr;
     const size_t n = (size_t)w * (size_t)h;
-    void *probe = malloc(n * sizeof(dom::RGBA));
-    if (!probe) return nullptr;
-    free(probe);
+    if (!vita_mem::canAlloc(n * sizeof(dom::RGBA))) return nullptr;
     job->pixels.resize(n);
     job->w = w;
     job->h = h;
@@ -4232,9 +4235,7 @@ static bool runBgTiledPngJob(BgImageJob *job, int pw, int ph) {
     const size_t bandPx = (size_t)pw * (size_t)bandH;
     const size_t bandBytes = bandPx * sizeof(dom::RGBA);
     if (bandBytes > (8u << 20)) return false;
-    void *probe = malloc(bandBytes);
-    if (!probe) return false;
-    free(probe);
+    if (!vita_mem::canAlloc(bandBytes)) return false;
 
     struct WorkerTiledCtx {
         int w, h, cols, rows;
@@ -4296,9 +4297,7 @@ static bool runBgTiledPngJob(BgImageJob *job, int pw, int ph) {
                 const int tw = std::min(kTile, s->w - x0);
                 const uint8_t f = s->fmt[tx];
                 const size_t tileBytes = (size_t)tw * (size_t)th * 2u;
-                void *tp = malloc(tileBytes);
-                if (!tp) { s->ok = false; return 0; }
-                free(tp);
+                if (!vita_mem::canAlloc(tileBytes)) { s->ok = false; return 0; }
                 canvas2d::PrepackedTile &pt = s->tiles[(size_t)ty * (size_t)s->cols + tx];
                 pt.tw = tw;
                 pt.th = th;
@@ -4384,7 +4383,7 @@ static bool runBgScaledPngJob(BgImageJob *job, int pw, int ph, int tw, int th) {
         // save, with a probe malloc of the same size passing just before).
         // A refused malloc only falls back to the tiled decode.
         uint8_t *dstRgba = nullptr;
-        ~ScaleCtx() { free(dstRgba); }
+        ~ScaleCtx() { delete[] dstRgba; }
         std::vector<int> ix0, ix1;
         std::vector<uint16_t> fx;
         bool ok = true;
@@ -4392,7 +4391,7 @@ static bool runBgScaledPngJob(BgImageJob *job, int pw, int ph, int tw, int th) {
     ScaleCtx sc;
     sc.sw = pw; sc.sh = ph; sc.tw = tw; sc.th = th;
     sc.prevRow.resize((size_t)pw * 4u);
-    sc.dstRgba = static_cast<uint8_t *>(malloc(dstBytes));
+    sc.dstRgba = new (std::nothrow) uint8_t[dstBytes];
     if (!sc.dstRgba) return false;
     sc.ix0.resize((size_t)tw);
     sc.ix1.resize((size_t)tw);
@@ -8933,8 +8932,9 @@ static uint32_t v8MajorGcCount() {
 
 static size_t newlibHeapRoom() {
     const struct mallinfo mi = mallinfo();
-    return _newlib_heap_size_user > (unsigned)mi.uordblks
+    const size_t nlRoom = _newlib_heap_size_user > (unsigned)mi.uordblks
         ? _newlib_heap_size_user - (unsigned)mi.uordblks : 0;
+    return nlRoom + vita_mem::kernelUserHeadroomBytes();
 }
 #endif
 
@@ -8983,8 +8983,10 @@ static void runPendingSceneTransitionGc(JSContext *ctx, bool lowMemory = false) 
     // unfinished across several scenes while dead canvases pile up (fast31
     // ran out of memory that way): if the previous scene's incremental GC
     // has not completed a major GC yet, this one is full.
-    const size_t room = _newlib_heap_size_user > (unsigned)beforeHeap.uordblks
+    const size_t beforeLarge = vita_mem::largeBytesLive();
+    const size_t nlRoom = _newlib_heap_size_user > (unsigned)beforeHeap.uordblks
         ? _newlib_heap_size_user - (unsigned)beforeHeap.uordblks : 0;
+    const size_t room = nlRoom + vita_mem::kernelUserHeadroomBytes();
     const bool previousUnfinished = g_incrementalGcMajorMark != ~0u &&
         v8MajorGcCount() == g_incrementalGcMajorMark;
     // Flush retired scene canvases FIRST (e.g. canvases released by
@@ -9002,9 +9004,9 @@ static void runPendingSceneTransitionGc(JSContext *ctx, bool lowMemory = false) 
     const unsigned heapTex = vita_canvas_backend::texturesInGameHeap();
     const bool lowVram = heapTex > 0 || vramFreeKb < 4u * 1024u;
     const bool needGc = lowMemory || lowVram || alwaysFull == 1 || previousUnfinished ||
-        room < 56u * 1024 * 1024 ||
+        nlRoom < 20u * 1024 * 1024 || room < 44u * 1024 * 1024 ||
         (beforeCanvas.activeCanvases >= 500 && vramFreeKb < 10u * 1024u) ||
-        (beforeCanvas.activeCanvases >= 650 && room < 64u * 1024 * 1024) ||
+        (beforeCanvas.activeCanvases >= 650 && room < 56u * 1024 * 1024) ||
         beforeCanvas.activeCanvases >= 900;
     fullGc = needGc;
     if (fullGc) {
@@ -9051,9 +9053,10 @@ static void runPendingSceneTransitionGc(JSContext *ctx, bool lowMemory = false) 
         (long long)beforeHeap.uordblks - (long long)afterHeap.uordblks;
 #if defined(VITA) && defined(QUICKJS_ON_V8)
     if (fullGc) {
-        g_lastFullGcPostRoom = _newlib_heap_size_user > (unsigned)afterHeap.uordblks
-            ? _newlib_heap_size_user - (unsigned)afterHeap.uordblks : 0;
-        g_lastFullGcFreedBytes = heapDelta;
+        g_lastFullGcPostRoom = newlibHeapRoom();
+        const long long largeDelta =
+            (long long)beforeLarge - (long long)vita_mem::largeBytesLive();
+        g_lastFullGcFreedBytes = heapDelta + largeDelta;
     }
 #endif
     const long long jsDelta =
@@ -9496,9 +9499,7 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
                        vita_canvas_backend::vramFreeKB() < 6u * 1024u) {
                 // First flush retired FBOs without wiping V8 JIT caches.
                 vita_canvas_backend::flushRetiredForSceneTransition();
-                const struct mallinfo pmi = mallinfo();
-                const size_t pRoom = _newlib_heap_size_user > (unsigned)pmi.uordblks
-                    ? _newlib_heap_size_user - (unsigned)pmi.uordblks : 0;
+                const size_t pRoom = newlibHeapRoom();
                 if (vita_canvas_backend::vramFreeKB() < 6u * 1024u &&
                     (pRoom < 32u * 1024u * 1024u ||
                      (pRoom < 48u * 1024u * 1024u && st.activeCanvases >= 250))) {
@@ -9765,33 +9766,39 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
     // >17 ms frame hitches every 0.5 s even on light 4.7 ms frames.
     if (g_frameCount - g_lastFullGcFrame >= 300 &&
         (g_frameCount % 300) == 0) {
-        const size_t room = newlibHeapRoom();
-        if (room < 40u * 1024 * 1024) {
-            // Avoid thrashing an 800 ms flags=0x4 full V8 GC (which wipes V8
-            // inline caches and JIT code) every 300 frames when heap headroom
-            // is flat (>= 20 MB) and the previous full GC freed < 2 MB.
-            // Re-arm immediately if room drops below 20 MB or falls >= 4 MB
-            // below the post-GC baseline, or after 3600 frames (~60 s).
+        size_t room = newlibHeapRoom();
+        const struct mallinfo nlMi = mallinfo();
+        size_t nlRoom = _newlib_heap_size_user > (unsigned)nlMi.uordblks
+            ? _newlib_heap_size_user - (unsigned)nlMi.uordblks : 0;
+        if (room < 32u * 1024 * 1024 || nlRoom < 16u * 1024 * 1024) {
+            // Try non-destructive cache trim (<1 ms, preserves V8 Maglev JIT)
+            // before resorting to a 2 s flags=0x4 full V8 GC.
+            if (vita_mem::reclaimCaches(16u * 1024 * 1024) > 0) {
+                room = newlibHeapRoom();
+                const struct mallinfo nlMi2 = mallinfo();
+                nlRoom = _newlib_heap_size_user > (unsigned)nlMi2.uordblks
+                    ? _newlib_heap_size_user - (unsigned)nlMi2.uordblks : 0;
+            }
+        }
+        if (room < 24u * 1024 * 1024 || nlRoom < 14u * 1024 * 1024) {
             const bool ineffectiveLast =
                 g_lastFullGcPostRoom > 0 &&
                 g_lastFullGcFreedBytes < 2LL * 1024 * 1024 &&
-                room >= 20u * 1024 * 1024 &&
+                room >= 16u * 1024 * 1024 &&
+                nlRoom >= 12u * 1024 * 1024 &&
                 room + 4u * 1024 * 1024 >= g_lastFullGcPostRoom &&
                 (g_frameCount - g_lastFullGcFrame) < 3600;
             if (!ineffectiveLast)
                 runPendingSceneTransitionGc(ctx, true);
         }
     }
-    // Reap completed encrypted-image XHR ArrayBuffers before they fragment
-    // the 256 MB newlib heap during large asset bursts (e.g. multi-MB atlases).
-    // Only when the heap is actually short: this full GC takes 1.3-1.9 s, and
-    // an ordinary map transfer holds 24 character images at once (Fear &
-    // Hunger stalled 3.5 s on every zone change with 85-99 MB free).
+    // Reap completed encrypted-image XHR ArrayBuffers before they build up
+    // during large asset bursts (e.g. multi-MB atlases).
     if ((g_deferredImageResponseLiveCount >= 24u ||
          g_deferredImageResponseLiveBytes >= (6u << 20)) &&
         g_frameCount - g_lastFullGcFrame >= 20 &&
         (g_frameCount % 30) == 0 &&   // mallinfo() walks the heap: 1.5-4 ms
-        newlibHeapRoom() < 40u * 1024 * 1024) {
+        newlibHeapRoom() < 28u * 1024 * 1024) {
         runPendingSceneTransitionGc(ctx, true);
     }
     // A C++ allocation failed this frame and used the emergency reserve:

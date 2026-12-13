@@ -10,6 +10,7 @@
 #endif
 #include "host_fs.h"
 #include "canvas2d.h"
+#include "vita_mem.h"
 #include "vita_render_thread.h"
 #include "vita_canvas_backend.h"
 #include "vita_effekseer.h"
@@ -274,8 +275,17 @@ static void logInit();
 static void *vitaOperatorNew(size_t n, void *caller) {
     if (n == 0) n = 1;
     for (;;) {
+        if (n >= vita_mem::kLargeThreshold) {
+            if (void *big = vita_mem::allocLarge(n)) return big;
+        }
         void *p = malloc(n);
         if (p) return p;
+        if (vita_mem::reclaimCaches(n) > 0) {
+            if (n >= vita_mem::kLargeThreshold) {
+                if (void *big = vita_mem::allocLarge(n)) return big;
+            }
+            if (void *q = malloc(n)) return q;
+        }
         g_failedNewSize = n;
         g_failedNewCaller = caller;
         std::new_handler h = std::get_new_handler();
@@ -283,12 +293,67 @@ static void *vitaOperatorNew(size_t n, void *caller) {
         h();
     }
 }
+static void *vitaOperatorNewNothrow(size_t n) noexcept {
+    if (n == 0) n = 1;
+    if (n >= vita_mem::kLargeThreshold) {
+        if (void *big = vita_mem::allocLarge(n)) return big;
+    }
+    if (void *p = malloc(n)) return p;
+    if (vita_mem::reclaimCaches(n) > 0) {
+        if (n >= vita_mem::kLargeThreshold) {
+            if (void *big = vita_mem::allocLarge(n)) return big;
+        }
+        if (void *q = malloc(n)) return q;
+    }
+    return nullptr;
+}
+static void *vitaOperatorNewAligned(size_t n, size_t al, bool noThrow, void *caller) {
+    if (n == 0) n = 1;
+    if (al < sizeof(void *)) al = sizeof(void *);
+    for (;;) {
+        if (n >= vita_mem::kLargeThreshold && al <= 4096u) {
+            if (void *big = vita_mem::allocLarge(n)) return big;
+        }
+        if (void *p = memalign(al, n)) return p;
+        if (vita_mem::reclaimCaches(n) > 0) {
+            if (n >= vita_mem::kLargeThreshold && al <= 4096u) {
+                if (void *big = vita_mem::allocLarge(n)) return big;
+            }
+            if (void *q = memalign(al, n)) return q;
+        }
+        if (noThrow) return nullptr;
+        g_failedNewSize = n;
+        g_failedNewCaller = caller;
+        std::new_handler h = std::get_new_handler();
+        if (!h) hrpg_fatal("out of memory");
+        h();
+    }
+}
+static inline void vitaOperatorDelete(void *p) noexcept {
+    if (!p) return;
+    if (vita_mem::freeIfLarge(p)) return;
+    free(p);
+}
 void *operator new(size_t n) { return vitaOperatorNew(n, __builtin_return_address(0)); }
 void *operator new[](size_t n) { return vitaOperatorNew(n, __builtin_return_address(0)); }
-void operator delete(void *p) noexcept { free(p); }
-void operator delete[](void *p) noexcept { free(p); }
-void operator delete(void *p, size_t) noexcept { free(p); }
-void operator delete[](void *p, size_t) noexcept { free(p); }
+void *operator new(size_t n, const std::nothrow_t &) noexcept { return vitaOperatorNewNothrow(n); }
+void *operator new[](size_t n, const std::nothrow_t &) noexcept { return vitaOperatorNewNothrow(n); }
+void *operator new(size_t n, std::align_val_t al) { return vitaOperatorNewAligned(n, (size_t)al, false, __builtin_return_address(0)); }
+void *operator new[](size_t n, std::align_val_t al) { return vitaOperatorNewAligned(n, (size_t)al, false, __builtin_return_address(0)); }
+void *operator new(size_t n, std::align_val_t al, const std::nothrow_t &) noexcept { return vitaOperatorNewAligned(n, (size_t)al, true, nullptr); }
+void *operator new[](size_t n, std::align_val_t al, const std::nothrow_t &) noexcept { return vitaOperatorNewAligned(n, (size_t)al, true, nullptr); }
+void operator delete(void *p) noexcept { vitaOperatorDelete(p); }
+void operator delete[](void *p) noexcept { vitaOperatorDelete(p); }
+void operator delete(void *p, size_t) noexcept { vitaOperatorDelete(p); }
+void operator delete[](void *p, size_t) noexcept { vitaOperatorDelete(p); }
+void operator delete(void *p, const std::nothrow_t &) noexcept { vitaOperatorDelete(p); }
+void operator delete[](void *p, const std::nothrow_t &) noexcept { vitaOperatorDelete(p); }
+void operator delete(void *p, std::align_val_t) noexcept { vitaOperatorDelete(p); }
+void operator delete[](void *p, std::align_val_t) noexcept { vitaOperatorDelete(p); }
+void operator delete(void *p, size_t, std::align_val_t) noexcept { vitaOperatorDelete(p); }
+void operator delete[](void *p, size_t, std::align_val_t) noexcept { vitaOperatorDelete(p); }
+void operator delete(void *p, std::align_val_t, const std::nothrow_t &) noexcept { vitaOperatorDelete(p); }
+void operator delete[](void *p, std::align_val_t, const std::nothrow_t &) noexcept { vitaOperatorDelete(p); }
 
 // Largest single block malloc can still hand out (halving probe, MB steps).
 static unsigned largestFreeBlockMb() {
@@ -3173,9 +3238,13 @@ static void pollTestInput() {
 #include <malloc.h>
 static void logNativeHeap(const char *tag) {
     struct mallinfo mi = timedMallinfo("heap-log");
-    logV("[mem] %s: arena=%dMB used=%dMB free=%dMB\n", tag,
+    logV("[mem] %s: arena=%dMB used=%dMB free=%dMB large_mmu=%uMB(blk=%u peak=%uMB) kfree=%uMB\n", tag,
          mi.arena / (1024 * 1024), mi.uordblks / (1024 * 1024),
-         mi.fordblks / (1024 * 1024));
+         mi.fordblks / (1024 * 1024),
+         (unsigned)(vita_mem::largeBytesLive() >> 20),
+         vita_mem::largeBlocksLive(),
+         (unsigned)(vita_mem::largeBytesPeak() >> 20),
+         (unsigned)(vita_mem::kernelUserFreeBytes() >> 20));
 #ifdef QUICKJS_ON_V8
     // The V8 heap lives in a fixed region inside "used"; show how much of it
     // V8 really occupies (heap pages, its own mallocs, external buffers).
@@ -3248,17 +3317,18 @@ static void logRuntimeTelemetry(uint32_t frameNo, const char *tag) {
 // historical Vita3K-oriented value.
 extern "C" {
 #ifdef QUICKJS_ON_V8
-unsigned int _newlib_heap_size_user = 256u * 1024 * 1024;
+// Rebalanced with vita_mem kernel MMU large-block routing:
+// - 200 MB newlib heap holds 136 MB V8 slab (112 MB old-gen) + 64 MB small C++ objects (<256 KB).
+// - 104 MB kernel_user RAM (kVglRamReserve) serves V8's 16 MB code VM + thread stacks +
+//   ~75 MB usable zero-fragmentation kernel MMU RAM for >=256 KB Canvas/Audio/JSON/PNG buffers.
+unsigned int _newlib_heap_size_user = 200u * 1024 * 1024;
 // V8 assumes about 1 MB of stack (--stack-size); give the main thread room.
 int sceUserMainThreadStackSize = 4 * 1024 * 1024;
-// V8's JS heap region, taken from the newlib heap at startup. Heavy MV titles
-// (Karryn's Prison, OMORI, Look Outside) peak at 75-95 MB live JS objects
-// during boot/new-game; 120 MB gives V8 a 96 MB old-generation budget while
-// leaving 136 MB for canvases, decoders, and audio.
-size_t v8_vita_data_bytes = 120u << 20;
+size_t v8_vita_data_bytes = 136u << 20;
 #else
 unsigned int _newlib_heap_size_user = 224u * 1024 * 1024;
 #endif
+extern char *__malloc_sbrk_base;
 }
 
 // ---- hardware boot breadcrumbs ---------------------------------------------
@@ -3636,7 +3706,7 @@ int main(int argc, char **argv) {
     // becomes its RAM pool. With no pool, textures that do not fit in VRAM
     // spill into the game heap and fragment it (V8 build: 48 MB, heap 256 MB).
 #ifdef QUICKJS_ON_V8
-    static constexpr int kVglRamReserve = 48 * 1024 * 1024;
+    static constexpr int kVglRamReserve = 104 * 1024 * 1024;
 #else
     static constexpr int kVglRamReserve = 64 * 1024 * 1024;
 #endif
@@ -3703,6 +3773,17 @@ int main(int argc, char **argv) {
              (unsigned)(freeInfo.size_phycont / 1024u),
              (unsigned)(freeInfo.size_cdram / 1024u),
              (unsigned)freeRc);
+        // Enable kernel MMU large-block routing now that newlib heap bounds
+        // are established and vitaGL has sized its pools.
+        const uintptr_t nlLo = reinterpret_cast<uintptr_t>(__malloc_sbrk_base);
+        const uintptr_t nlHi = nlLo + static_cast<uintptr_t>(_newlib_heap_size_user);
+        vita_mem::enableLargeAlloc(nlLo, nlHi);
+        vita_mem::registerReclaimHook(&vita_canvas_backend::trimTransientCaches);
+        vita_mem::registerReclaimHook(&vita_audio::trimIdlePcm);
+        logV("[vita-mem] large-alloc on: newlib=[0x%08x..0x%08x) thresh=%uKB kernel_headroom=%uMB\n",
+             (unsigned)nlLo, (unsigned)nlHi,
+             (unsigned)(vita_mem::kLargeThreshold >> 10),
+             (unsigned)(vita_mem::kernelUserHeadroomBytes() >> 20));
     }
     fhBootMark("main-vgl-done");
 
