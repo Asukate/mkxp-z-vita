@@ -49,6 +49,10 @@ struct MissingRtp : std::runtime_error {
   std::string pack;
   explicit MissingRtp(const std::string &name);
 };
+struct MissingLaunchKey : std::runtime_error {
+  std::string game, folder;
+  MissingLaunchKey(const std::string &game, const std::string &folder);
+};
 struct Paths {
   std::string root = "ux0:/data/hardrpg";
   std::vector<std::string> storage = {"ux0:/", "uma0:/", "imc0:/"};

@@ -628,6 +628,19 @@ void View::buildSheet(const UI &u) {
     focusRow = 0;
     notes = {trf("Looked in: {}", {u.model.paths.at("rtp/" + u.missingRtp)})};
     left = {hint("btn-cross-26", "Choose RTP", Button::Cross), back};
+  } else if (!u.missingKeyFolder.empty()) {
+    section = tr("Can't start the game");
+    title = tr("Decryption key needed");
+    subtitle = trf("{} encrypts its files with a Steam launch key.", {u.missingKeyGame});
+    row(Row::Primary, "Type decryption key");
+    row(Row::Plain, "Back to games");
+    focusRow = u.missingKeyRow;
+    notes = {
+        tr("1. On your PC, find the 32-character hex key in Steam's appcache/appinfo.vdf (or Launch_OMORI.bat)."),
+        tr("2. Copy appinfo.vdf into the game folder, save --KEY in args.txt there, or press Cross above to type it."),
+        trf("Game folder: {}", {tail(u.missingKeyFolder, 62)}),
+    };
+    left = {hint("btn-cross-26", u.missingKeyRow == 0 ? "Type key" : "Back", Button::Cross), back};
   } else if (u.browser) {
     bool rtp = u.browseMode == BrowseMode::Rtp, folder = u.browseMode == BrowseMode::Folder;
     section = tr(rtp ? "RTP locations" : folder ? "Game folders" : "Library");

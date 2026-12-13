@@ -7729,9 +7729,18 @@ void install(JSContext *ctx, dom::Window *win) {
         projectRoot = projectRoot.substr(0, projectRoot.size() - 4);
     }
     // Load optional per-game launch args (OMORI --<32-char-key> etc.) from
-    // sidecar args.txt / steam_argv.txt or Steam appinfo.vdf if present.
+    // sidecar args.txt / steam_argv.txt, Launch_OMORI.bat, or streamed Steam appinfo.vdf.
     std::vector<std::string> launchArgs;
     {
+        auto isHexChar = [](unsigned char ch) {
+            return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+        };
+        auto isHex32 = [&](const char *p, size_t n) {
+            if (n != 32) return false;
+            for (size_t k = 0; k < 32; ++k)
+                if (!isHexChar((unsigned char)p[k])) return false;
+            return true;
+        };
         auto parseArgsText = [&](const std::string &txt) {
             size_t i = 0, n = txt.size();
             while (i < n) {
@@ -7739,7 +7748,13 @@ void install(JSContext *ctx, dom::Window *win) {
                 if (i >= n) break;
                 size_t j = i;
                 while (j < n && txt[j] != ' ' && txt[j] != '\t' && txt[j] != '\r' && txt[j] != '\n') ++j;
-                if (j > i) launchArgs.push_back(txt.substr(i, j - i));
+                if (j > i) {
+                    std::string tok = txt.substr(i, j - i);
+                    // Allow bare 32-char hex key in args.txt as well as --<32-char hex>.
+                    if (isHex32(tok.c_str(), tok.size()))
+                        tok = "--" + tok;
+                    launchArgs.push_back(std::move(tok));
+                }
                 i = j;
             }
         };
@@ -7747,6 +7762,7 @@ void install(JSContext *ctx, dom::Window *win) {
             projectRoot + "/args.txt",
             win->gameRoot + "/args.txt",
             projectRoot + "/steam_argv.txt",
+            win->gameRoot + "/steam_argv.txt",
         };
         for (const auto &cand : candidates) {
             if (host::FileData *af = host::readFile(cand)) {
@@ -7757,34 +7773,70 @@ void install(JSContext *ctx, dom::Window *win) {
             }
         }
         if (launchArgs.empty()) {
-            // Optional fallback: extract --<32-hex-char> token from appinfo.vdf or Launch_OMORI.bat.
-            const std::string hexFiles[] = {
-                projectRoot + "/appinfo.vdf",
-                projectRoot + "/Launch_OMORI.bat",
-            };
-            for (const auto &hfPath : hexFiles) {
-                if (!launchArgs.empty()) break;
-                if (host::FileData *vf = host::readFile(hfPath)) {
-                    const char *d = reinterpret_cast<const char *>(vf->data);
-                    const size_t n = vf->size;
-                    for (size_t i = 0; i + 34 <= n; ++i) {
-                        if (d[i] == '-' && d[i + 1] == '-') {
-                            bool hexOk = true;
-                            for (size_t k = 0; k < 32; ++k) {
-                                unsigned char ch = (unsigned char)d[i + 2 + k];
-                                if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F'))) {
-                                    hexOk = false;
-                                    break;
-                                }
+            // Stream-scan Launch_OMORI.bat or Steam appinfo.vdf in 64 KB chunks
+            // so a large multi-game appinfo.vdf never blows RAM, and prefer a
+            // key found right after "OMORI.exe" when present.
+            auto scanFileForHexArg = [&](const std::string &path, bool preferAnchor) -> std::string {
+                FILE *fp = fopen(path.c_str(), "rb");
+                if (!fp) return "";
+                static constexpr size_t kChunk = 65536;
+                static constexpr size_t kOverlap = 64;
+                std::vector<char> buf(kChunk + kOverlap);
+                size_t carry = 0;
+                std::string firstKey;
+                int anchorWindow = 0;
+                auto isDelim = [](unsigned char c) {
+                    return c == '\0' || c == ' ' || c == '"' || c == '\'' ||
+                           c == '\r' || c == '\n' || c == '\t';
+                };
+                while (true) {
+                    const size_t got = fread(buf.data() + carry, 1, kChunk, fp);
+                    const size_t total = carry + got;
+                    if (total < 34) break;
+                    const size_t limit = (got == kChunk) ? (total - kOverlap) : total;
+                    for (size_t i = 0; i < limit; ++i) {
+                        if (anchorWindow > 0) --anchorWindow;
+                        if (preferAnchor && i + 9 <= total &&
+                            (buf[i] == 'O' || buf[i] == 'o') &&
+                            (buf[i + 1] == 'M' || buf[i + 1] == 'm') &&
+                            (buf[i + 2] == 'O' || buf[i + 2] == 'o') &&
+                            (buf[i + 3] == 'R' || buf[i + 3] == 'r') &&
+                            (buf[i + 4] == 'I' || buf[i + 4] == 'i') &&
+                            buf[i + 5] == '.' &&
+                            (buf[i + 6] == 'e' || buf[i + 6] == 'E') &&
+                            (buf[i + 7] == 'x' || buf[i + 7] == 'X') &&
+                            (buf[i + 8] == 'e' || buf[i + 8] == 'E')) {
+                            anchorWindow = 4096;
+                        }
+                        if (i + 34 <= total && buf[i] == '-' && buf[i + 1] == '-' &&
+                            isHex32(buf.data() + i + 2, 32) &&
+                            (i + 34 == total || isDelim((unsigned char)buf[i + 34]))) {
+                            std::string found(buf.data() + i, 34);
+                            if (anchorWindow > 0 || !preferAnchor) {
+                                fclose(fp);
+                                return found;
                             }
-                            if (hexOk && (i + 34 == n || d[i + 34] == '\0' || d[i + 34] == ' ' ||
-                                          d[i + 34] == '"' || d[i + 34] == '\r' || d[i + 34] == '\n')) {
-                                launchArgs.push_back(std::string(d + i, 34));
-                                break;
-                            }
+                            if (firstKey.empty()) firstKey = std::move(found);
                         }
                     }
-                    host::freeFile(vf);
+                    if (got < kChunk) break;
+                    memmove(buf.data(), buf.data() + total - kOverlap, kOverlap);
+                    carry = kOverlap;
+                }
+                fclose(fp);
+                return firstKey;
+            };
+            const struct { std::string path; bool anchor; } hexFiles[] = {
+                { projectRoot + "/Launch_OMORI.bat", false },
+                { win->gameRoot + "/Launch_OMORI.bat", false },
+                { projectRoot + "/appinfo.vdf", true },
+                { win->gameRoot + "/appinfo.vdf", true },
+            };
+            for (const auto &hf : hexFiles) {
+                std::string tok = scanFileForHexArg(hf.path, hf.anchor);
+                if (!tok.empty()) {
+                    launchArgs.push_back(std::move(tok));
+                    break;
                 }
             }
         }

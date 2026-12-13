@@ -1020,6 +1020,61 @@ class NativeLauncher(unittest.TestCase):
             self.ui('', shot)
             self.assertGreater(shot.stat().st_size, 10000)
 
+    def test_encrypted_mv_game_shows_key_guide_and_accepts_key(self):
+        omori = self.games/'OMORI'
+        (omori/'www/js/plugins').mkdir(parents=True)
+        (omori/'www/data').mkdir(parents=True)
+        (omori/'www/js/rpg_core.js').write_text('//')
+        (omori/'www/js/plugins/Test.OMORI').write_bytes(b'\x00' * 32)
+        (omori/'www/data/System.KEL').write_bytes(b'\x00' * 32)
+        (omori/'www/index.html').write_text('<html>')
+        (omori/'package.json').write_text('{"window": {"title": "OMORI"}}')
+        (self.root/'launcher-preferences.json').write_text('{"homeView": "list", "welcomeSeen": true}')
+
+        # Launching without any key file opens the on-screen guide instead of handing off.
+        shot = self.storage/'omori-missing-key.png'
+        state = self.ui('cross', shot)
+        self.assertFalse(state['launchRequested'])
+        self.assertEqual(state['missingKeyGame'], 'OMORI')
+        self.assertEqual(state['missingKeyFolder'], str(omori))
+        self.assertGreater(shot.stat().st_size, 10000)
+        self.assertFalse((self.root/'selection.json').exists())
+
+        # Invalid key stays on the guide sheet and does not write args.txt.
+        state = self.run_binary('--actions', 'cross,cross', '--text', 'not-a-hex-key')
+        self.assertFalse(state['launchRequested'])
+        self.assertEqual(state['missingKeyGame'], 'OMORI')
+        self.assertIn('32-character hex', state['message'])
+        self.assertFalse((omori/'args.txt').exists())
+
+        # Valid 32-hex key typed in the keyboard writes args.txt and launches immediately.
+        key_hex = '0123456789abcdef0123456789abcdef'
+        state = self.run_binary('--actions', 'cross,cross', '--text', key_hex.upper())
+        self.assertTrue(state['launchRequested'])
+        self.assertEqual(state['missingKeyFolder'], '')
+        self.assertEqual((omori/'args.txt').read_text().strip(), '--' + key_hex)
+        sel = json.loads((self.root/'selection.json').read_text())
+        self.assertEqual(sel['backend'], 'mvmz')
+        self.assertEqual(sel['engine'], 'mv')
+
+        # Streamed appinfo.vdf with a decoy key and an OMORI.exe key launches directly.
+        (omori/'args.txt').unlink()
+        (self.root/'selection.json').unlink()
+        decoy = b'other.exe\x00--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\x00' + (b'\x00' * 70000)
+        real = b'OMORI.exe\x00--' + key_hex.encode() + b'\x00'
+        (omori/'appinfo.vdf').write_bytes(decoy + real)
+        state = self.ui('cross')
+        self.assertTrue(state['launchRequested'])
+        self.assertEqual(state['missingKeyFolder'], '')
+
+        # Launch_OMORI.bat also launches directly.
+        (omori/'appinfo.vdf').unlink()
+        (self.root/'selection.json').unlink()
+        (omori/'Launch_OMORI.bat').write_text(f'@echo off\nstart /b OMORI.exe --{key_hex}\n')
+        state = self.ui('cross')
+        self.assertTrue(state['launchRequested'])
+        self.assertEqual(state['missingKeyFolder'], '')
+
     def test_list_view(self):
         for i in range(14): self.game(self.games/f'{i:02}',title=f'Game {i:02}')
         (self.root/'launcher-preferences.json').write_text('{"homeView": "list", "welcomeSeen": true}')

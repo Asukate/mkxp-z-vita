@@ -511,6 +511,121 @@ std::string packLabel(const std::string &n) {
 MissingRtp::MissingRtp(const std::string &p)
     : std::runtime_error(trf("Missing {} RTP. Choose its folder or ZIP in Settings.", {packLabel(p)})),
       pack(p) {}
+MissingLaunchKey::MissingLaunchKey(const std::string &g, const std::string &f)
+    : std::runtime_error(trf("{} encrypts its files with a Steam launch key.", {g})),
+      game(g), folder(f) {}
+namespace {
+bool isHexChar(unsigned char ch) {
+  return (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
+}
+bool isHex32(const char *p, size_t n) {
+  if (n != 32) return false;
+  for (size_t i = 0; i < 32; ++i)
+    if (!isHexChar(static_cast<unsigned char>(p[i]))) return false;
+  return true;
+}
+bool argsFileHasHexKey(const std::string &path) {
+  std::string txt = readFile(path, 65536);
+  size_t i = 0, n = txt.size();
+  while (i < n) {
+    while (i < n && (txt[i] == ' ' || txt[i] == '\t' || txt[i] == '\r' || txt[i] == '\n')) ++i;
+    size_t j = i;
+    while (j < n && txt[j] != ' ' && txt[j] != '\t' && txt[j] != '\r' && txt[j] != '\n') ++j;
+    if (j > i) {
+      size_t len = j - i;
+      if (len == 34 && txt[i] == '-' && txt[i + 1] == '-' && isHex32(txt.data() + i + 2, 32))
+        return true;
+      if (len == 32 && isHex32(txt.data() + i, 32))
+        return true;
+    }
+    i = j;
+  }
+  return false;
+}
+bool streamFileHasHexArg(const std::string &path, bool preferAnchor) {
+  FILE *fp = std::fopen(path.c_str(), "rb");
+  if (!fp) return false;
+  static constexpr size_t kChunk = 65536;
+  static constexpr size_t kOverlap = 64;
+  std::vector<char> buf(kChunk + kOverlap);
+  size_t carry = 0;
+  bool foundAny = false;
+  int anchorWindow = 0;
+  auto isDelim = [](unsigned char c) {
+    return c == '\0' || c == ' ' || c == '"' || c == '\'' ||
+           c == '\r' || c == '\n' || c == '\t';
+  };
+  while (true) {
+    const size_t got = std::fread(buf.data() + carry, 1, kChunk, fp);
+    const size_t total = carry + got;
+    if (total < 34) break;
+    const size_t limit = (got == kChunk) ? (total - kOverlap) : total;
+    for (size_t i = 0; i < limit; ++i) {
+      if (anchorWindow > 0) --anchorWindow;
+      if (preferAnchor && i + 9 <= total &&
+          (buf[i] == 'O' || buf[i] == 'o') &&
+          (buf[i + 1] == 'M' || buf[i + 1] == 'm') &&
+          (buf[i + 2] == 'O' || buf[i + 2] == 'o') &&
+          (buf[i + 3] == 'R' || buf[i + 3] == 'r') &&
+          (buf[i + 4] == 'I' || buf[i + 4] == 'i') &&
+          buf[i + 5] == '.' &&
+          (buf[i + 6] == 'e' || buf[i + 6] == 'E') &&
+          (buf[i + 7] == 'x' || buf[i + 7] == 'X') &&
+          (buf[i + 8] == 'e' || buf[i + 8] == 'E')) {
+        anchorWindow = 4096;
+      }
+      if (i + 34 <= total && buf[i] == '-' && buf[i + 1] == '-' &&
+          isHex32(buf.data() + i + 2, 32) &&
+          (i + 34 == total || isDelim(static_cast<unsigned char>(buf[i + 34])))) {
+        if (anchorWindow > 0 || !preferAnchor) {
+          std::fclose(fp);
+          return true;
+        }
+        foundAny = true;
+      }
+    }
+    if (got < kChunk) break;
+    std::memmove(buf.data(), buf.data() + total - kOverlap, kOverlap);
+    carry = kOverlap;
+  }
+  std::fclose(fp);
+  return foundAny;
+}
+bool mvNeedsSteamLaunchKey(const std::string &webRoot) {
+  bool hasSystemJson = false, hasSystemKel = false;
+  try {
+    for (const auto &f : directoryFiles(join(webRoot, "data"))) {
+      if (f.directory) continue;
+      auto n = lower(f.name);
+      if (n == "system.json") hasSystemJson = true;
+      else if (n == "system.kel") hasSystemKel = true;
+    }
+  } catch (const std::exception &) {
+  }
+  if (hasSystemKel && !hasSystemJson) return true;
+  try {
+    for (const auto &f : directoryFiles(join(webRoot, "js/plugins"))) {
+      if (!f.directory && suffix(lower(f.name), ".omori"))
+        return true;
+    }
+  } catch (const std::exception &) {
+  }
+  return false;
+}
+bool mvHasSteamLaunchKey(const std::string &projectRoot, const std::string &webRoot) {
+  for (const auto &p : {join(projectRoot, "args.txt"), join(webRoot, "args.txt"),
+                        join(projectRoot, "steam_argv.txt"), join(webRoot, "steam_argv.txt")}) {
+    if (regular(p) && argsFileHasHexKey(p)) return true;
+  }
+  for (const auto &p : {join(projectRoot, "Launch_OMORI.bat"), join(webRoot, "Launch_OMORI.bat")}) {
+    if (regular(p) && streamFileHasHexArg(p, false)) return true;
+  }
+  for (const auto &p : {join(projectRoot, "appinfo.vdf"), join(webRoot, "appinfo.vdf")}) {
+    if (regular(p) && streamFileHasHexArg(p, true)) return true;
+  }
+  return false;
+}
+} // namespace
 Node Node::fromPath(const Paths &p, const std::string &path, bool zip,
                     const std::string &inner) {
   if (!p.external(path) || !hardrpg::relative(inner, true))
@@ -2061,12 +2176,16 @@ Json Model::launch(const Entry &e, Progress progress, PreparationStatus status) 
     auto folder = e.node.archive ? prepareZip(e.node, progress)
                   : unpacked || e.node.root == paths.at("games") ? e.node.relative
                                                                  : e.node.path();
+    auto project = e.node.archive || unpacked ? paths.at("cache/" + folder) : e.node.path();
+    auto webRoot = directory(join(project, "www")) ? join(project, "www") : project;
+    if (mvNeedsSteamLaunchKey(webRoot) && !mvHasSteamLaunchKey(project, webRoot))
+      throw MissingLaunchKey(e.name, project);
     auto selection = object();
     auto &v = selection.as_object();
     v["backend"] = "mvmz";
     v["schema"] = Json::integer_type(1);
     v["config"] = key(e.node.identity(paths));
-    v["project"] = e.node.archive || unpacked ? paths.at("cache/" + folder) : e.node.path();
+    v["project"] = project;
     v["engine"] = e.version == formatMZ ? "mz" : "mv";
     return writeSelection(e, selection);
   }

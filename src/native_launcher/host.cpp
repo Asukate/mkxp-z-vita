@@ -161,6 +161,10 @@ Json commands(Model &m, const Json &script) {
     } catch (const MissingRtp &e) {
       result.as_object()["error"] = e.what();
       result.as_object()["pack"] = e.pack;
+    } catch (const MissingLaunchKey &e) {
+      result.as_object()["error"] = e.what();
+      result.as_object()["missingKeyGame"] = e.game;
+      result.as_object()["missingKeyFolder"] = e.folder;
     } catch (const std::exception &e) {
       result = object();
       result.as_object()["error"] = e.what();
@@ -900,6 +904,8 @@ int main(int argc, char **argv) {
     state.as_object()["preparationLabel"] = ui.preparationLabel;
     state.as_object()["rtpSelected"] = ui.rtpSelected;
     state.as_object()["missingRtp"] = ui.missingRtp;
+    state.as_object()["missingKeyGame"] = ui.missingKeyGame;
+    state.as_object()["missingKeyFolder"] = ui.missingKeyFolder;
     state.as_object()["page"] = int(ui.page);
     if (ui.page == Page::Achievements) {
       auto rows = array();

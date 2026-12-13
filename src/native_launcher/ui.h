@@ -315,10 +315,9 @@ public:
   BrowseMode browseMode = BrowseMode::Games;
   std::unique_ptr<Browser> browser;
   std::string message, missingRtp;
-  // Asked before Power saving turns on: it slows every game down.
-  bool powerConfirm = false;
-  int powerConfirmRow = 0; // 0 keep full speed, 1 use power saving
-  void answerPowerSaving(bool yes);
+  std::string missingKeyGame, missingKeyFolder;
+  Entry missingKeyEntry;
+  int missingKeyRow = 0;
   std::vector<std::string> errorReport;
   Json displayValues, rtpChoices;
   Entry controlsEntry;

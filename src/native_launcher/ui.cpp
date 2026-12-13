@@ -39,7 +39,7 @@ struct InputFeedback {
   struct State {
     int depth = 0;
     std::vector<long> place, values;
-    std::string message, missingRtp, display;
+    std::string message, missingRtp, missingKey, display;
     bool launch = false;
   };
   UI &ui;
@@ -57,13 +57,14 @@ struct InputFeedback {
     s.place = {u.home.target, long(u.home.zone), u.home.toolbarFocus, u.home.topFocus, u.home.panelFocus,
                u.setting, u.gameSetting, u.rtpSelected, u.browserSelected, u.engineFilter, u.aboutScroll,
                u.errorScroll, u.releaseScroll, u.artRow, u.controlPickKey, u.removeStep ? long(u.removeStep) : 0,
-               u.welcome.slide, u.welcome.languageFocus, u.cheatEditDigit, u.powerConfirmRow};
+               u.welcome.slide, u.welcome.languageFocus, u.cheatEditDigit, u.missingKeyRow};
     s.values = {u.home.view, u.startView, u.home.sort, u.home.direction, u.home.favouritesOnly, u.home.unplayedOnly,
                 long(u.home.hiddenEngines), u.blurAdult, u.automaticUpdates, long(u.favourites.size()),
                 u.artPick[0], u.artPick[1], u.artPick[2], u.menuSounds, u.themeMusic, u.effectsVolume,
                 u.musicVolume, long(u.query.size()), language(), long(u.cheatEditValue)};
     s.message = u.message;
     s.missingRtp = u.missingRtp;
+    s.missingKey = u.missingKeyFolder;
     s.launch = u.launchRequested;
     if (u.displayValues.is_object())
       s.display = u.displayValues.stringify();
@@ -79,7 +80,8 @@ struct InputFeedback {
     auto after = read(ui);
     if (after.launch && !before.launch)
       ui.emit(Sound::Launch);
-    else if (!after.missingRtp.empty() && before.missingRtp.empty())
+    else if ((!after.missingRtp.empty() && before.missingRtp.empty()) ||
+             (!after.missingKey.empty() && before.missingKey.empty()))
       ui.emit(Sound::Error);
     else if (after.depth > before.depth)
       ui.emit(Sound::Open);
@@ -271,11 +273,11 @@ void UI::offerRelease(const ReleaseNotice &notice) {
   if(notice.tag.empty())return;
   if(releaseIsNews) { waitingRelease=notice; return; }
   releaseNotice=notice;
-  if(errorReport.empty() && missingRtp.empty() && !browser && !gameOptions && !welcome.active)showRelease();
+  if(errorReport.empty() && missingRtp.empty() && missingKeyFolder.empty() && !browser && !gameOptions && !welcome.active)showRelease();
 }
 bool UI::offerNews() {
   if(!welcomeSeen || welcome.active || newsSeen==HARDRPG_VERSION_TAG || !releaseNews[0])return false;
-  if(!errorReport.empty() || !missingRtp.empty() || browser || gameOptions || !releaseReport.empty())return false;
+  if(!errorReport.empty() || !missingRtp.empty() || !missingKeyFolder.empty() || browser || gameOptions || !releaseReport.empty())return false;
   heldRelease=releaseNotice;
   releaseNotice=ReleaseNotice{};
   releaseNotice.tag=HARDRPG_VERSION_TAG;
@@ -380,7 +382,7 @@ void UI::scroll(int rows) {
     return;
   }
   if (gameOptions && page != Page::Controls) {
-    if (browser || !errorReport.empty() || !releaseReport.empty() || !missingRtp.empty()) return;
+    if (browser || !errorReport.empty() || !releaseReport.empty() || !missingRtp.empty() || !missingKeyFolder.empty()) return;
     int count = optionRows();
     setting = std::max(0, std::min(setting + rows, std::max(0, count - 1)));
     settingFirst = std::max(0, setting - 6);
@@ -476,7 +478,7 @@ void UI::sheetTouch(int x, int y) {
       }
     return;
   }
-  bool busy = browser || !errorReport.empty() || !releaseReport.empty() || !missingRtp.empty() || gameOptions ||
+  bool busy = browser || !errorReport.empty() || !releaseReport.empty() || !missingRtp.empty() || !missingKeyFolder.empty() || gameOptions ||
               page == Page::Controls;
   if (y < topHeight) {
     // Settings and About from their icons; the brand goes home.
@@ -554,6 +556,14 @@ void UI::sheetTouch(int x, int y) {
     int r = rowAt(sheetRowH, 2);
     if (r >= 0)
       action(r == 0 ? Button::Cross : Button::Circle);
+    return;
+  }
+  if (!missingKeyFolder.empty()) {
+    int r = rowAt(sheetRowH, 2);
+    if (r >= 0) {
+      missingKeyRow = r;
+      action(r == 0 ? Button::Cross : Button::Circle);
+    }
     return;
   }
   if (browser) {
@@ -2057,6 +2067,7 @@ void UI::setLaunchExecutable(const Json &request) {
   launchExecutable = program ? program : "";
 }
 void UI::startGame(const Entry &chosen) {
+  missingKeyEntry = chosen;
   launchingName = chosen.name;
   if (beginLaunch)
     beginLaunch();
@@ -2083,6 +2094,7 @@ void UI::play(size_t index) {
     beginLaunch();
   if (e.kind != Kind::Folder) preparation(tr(e.kind == Kind::Zip ? "Reading game archive" : "Reading game folder"));
   if (model.enter(e, chosen)) {
+    missingKeyEntry = chosen;
     auto request = model.launch(chosen, [this](uint64_t done, uint64_t total) {
       progress(done, total);
     }, [this](const std::string &label) { preparation(label); });
@@ -2161,6 +2173,50 @@ void UI::action(Button b) {
         missingRtp.clear();
       } else if (b == Button::Circle)
         missingRtp.clear();
+      return;
+    }
+    if (!missingKeyFolder.empty()) {
+      if (b == Button::Up || b == Button::Down) {
+        missingKeyRow = 1 - missingKeyRow;
+        message.clear();
+      } else if (b == Button::Circle || (b == Button::Cross && missingKeyRow == 1)) {
+        missingKeyGame.clear();
+        missingKeyFolder.clear();
+        missingKeyRow = 0;
+        message.clear();
+      } else if (b == Button::Cross && missingKeyRow == 0) {
+        if (!enterText)
+          return;
+        std::string out;
+        if (!enterText(tr("Steam decryption key"), "", out))
+          return;
+        std::string cleaned;
+        for (char c : out) {
+          if (!std::isspace(static_cast<unsigned char>(c)))
+            cleaned.push_back(c);
+        }
+        if (cleaned.size() >= 2 && cleaned[0] == '-' && cleaned[1] == '-')
+          cleaned.erase(0, 2);
+        bool hexOk = cleaned.size() == 32;
+        for (char &c : cleaned) {
+          unsigned char ch = static_cast<unsigned char>(c);
+          if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')))
+            hexOk = false;
+          else if (ch >= 'A' && ch <= 'F')
+            c = static_cast<char>(ch - 'A' + 'a');
+        }
+        if (!hexOk) {
+          message = tr("Enter the 32-character hex key.");
+          return;
+        }
+        atomicWrite(missingKeyFolder + "/args.txt", "--" + cleaned + "\n");
+        Entry retry = missingKeyEntry;
+        missingKeyGame.clear();
+        missingKeyFolder.clear();
+        missingKeyRow = 0;
+        message = tr("Key saved.");
+        startGame(retry);
+      }
       return;
     }
     if (browser) {
@@ -2270,6 +2326,12 @@ void UI::action(Button b) {
   } catch (const MissingRtp &e) {
     launchingName.clear();
     missingRtp = e.pack;
+  } catch (const MissingLaunchKey &e) {
+    launchingName.clear();
+    missingKeyGame = e.game;
+    missingKeyFolder = e.folder;
+    missingKeyRow = 0;
+    message.clear();
   } catch (const std::exception &e) {
     launchingName.clear();
     message = e.what();
