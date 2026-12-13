@@ -286,6 +286,8 @@ void fillText(dom::Canvas *c, const std::string &text, float x, float y,
               float maxWidth);
 void strokeText(dom::Canvas *c, const std::string &text, float x, float y,
                 float maxWidth);
+void drawTextFused(dom::Canvas *c, const std::string &text, float x, float y,
+                   float maxWidth, dom::RGBA strokeCol, dom::RGBA fillCol);
 float measureText(dom::Canvas *c, const std::string &text);
 // rasterScale < 1 rasterizes glyphs for a target stored smaller than the
 // canvas (render scale) while keeping glyph positions in canvas pixels.

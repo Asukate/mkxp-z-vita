@@ -2144,10 +2144,69 @@ ResolvedFont resolveFont(const std::string &fontStr) {
     return out;
 }
 
-void drawTextCommon(dom::Canvas *c, const std::string &text, float x, float y,
-                    float maxWidth, bool stroke) {
-    if (effects::active(c->state) && effects::text(c, text, x, y, maxWidth, stroke)) return;
-    g_stats.textCalls++;
+#ifdef __ARM_NEON
+static inline uint8x8_t neonMul255_8(uint8x8_t a, uint8x8_t b) {
+    const uint16x8_t t = vaddq_u16(vmull_u8(a, b), vdupq_n_u16(128));
+    return vmovn_u16(vshrq_n_u16(vaddq_u16(t, vshrq_n_u16(t, 8)), 8));
+}
+
+static inline void neonBlendOver8(uint8x8x4_t &dst, uint8x8_t cov,
+                                  uint8x8_t vr, uint8x8_t vg, uint8x8_t vb,
+                                  uint8x8_t vaBase, bool baseOpaque) {
+    const uint8x8_t sa = baseOpaque ? cov : neonMul255_8(vaBase, cov);
+    const uint8x8_t inv = vsub_u8(vdup_n_u8(255), sa);
+    dst.val[0] = vqadd_u8(neonMul255_8(vr, sa), neonMul255_8(dst.val[0], inv));
+    dst.val[1] = vqadd_u8(neonMul255_8(vg, sa), neonMul255_8(dst.val[1], inv));
+    dst.val[2] = vqadd_u8(neonMul255_8(vb, sa), neonMul255_8(dst.val[2], inv));
+    dst.val[3] = vqadd_u8(sa, neonMul255_8(dst.val[3], inv));
+}
+#endif
+
+static inline uint32_t textMul255u(uint32_t a, uint32_t b) {
+    const uint32_t t = a * b + 128u;
+    return (t + (t >> 8)) >> 8;
+}
+
+static inline void scalarBlendOver1(RGBA &dst, uint32_t cov,
+                                    uint32_t sr, uint32_t sg, uint32_t sb,
+                                    uint32_t saBase) {
+    const uint32_t sa = saBase == 255u ? cov : textMul255u(saBase, cov);
+    if (!sa) return;
+    if (sa == 255u) {
+        dst.r = (uint8_t)sr;
+        dst.g = (uint8_t)sg;
+        dst.b = (uint8_t)sb;
+        dst.a = 255u;
+    } else {
+        const uint32_t inv = 255u - sa;
+        const uint32_t r = textMul255u(sr, sa) + textMul255u(dst.r, inv);
+        const uint32_t g = textMul255u(sg, sa) + textMul255u(dst.g, inv);
+        const uint32_t b = textMul255u(sb, sa) + textMul255u(dst.b, inv);
+        const uint32_t a = sa + textMul255u(dst.a, inv);
+        dst.r = (uint8_t)(r > 255u ? 255u : r);
+        dst.g = (uint8_t)(g > 255u ? 255u : g);
+        dst.b = (uint8_t)(b > 255u ? 255u : b);
+        dst.a = (uint8_t)(a > 255u ? 255u : a);
+    }
+}
+
+void drawTextImpl(dom::Canvas *c, const std::string &text, float x, float y,
+                  float maxWidth, bool stroke, bool overrideColors,
+                  RGBA firstCol, bool hasSecond, RGBA secondCol) {
+    if (effects::active(c->state)) {
+        if (hasSecond) {
+            const float prevAlpha = c->state.globalAlpha;
+            c->state.globalAlpha = 1.f;
+            if (!effects::text(c, text, x, y, maxWidth, true))
+                drawTextImpl(c, text, x, y, maxWidth, true, true, firstCol, false, {});
+            c->state.globalAlpha = prevAlpha;
+            if (!effects::text(c, text, x, y, maxWidth, false))
+                drawTextImpl(c, text, x, y, maxWidth, false, true, secondCol, false, {});
+            return;
+        }
+        if (effects::text(c, text, x, y, maxWidth, stroke)) return;
+    }
+    g_stats.textCalls += hasSecond ? 2 : 1;
     c->version++;
 
     // A canvas stored at render scale (e.g. 0.756 to fit a 960x720 game on
@@ -2160,15 +2219,31 @@ void drawTextCommon(dom::Canvas *c, const std::string &text, float x, float y,
     TextRun run;
     if (!buildTextRun(c, text, x, y, maxWidth, stroke, run, rasterScale))
         return;
+    if (overrideColors) run.color = firstCol;
 
     if (g_backend && g_backend->drawText(c, run)) {
         g_stats.gpuText++;
-        c->dirty = true;
-        return;
+        if (hasSecond) {
+            run.color = secondCol;
+            if (g_backend->drawText(c, run)) {
+                g_stats.gpuText++;
+                c->dirty = true;
+                return;
+            }
+            // Fall through for second pass only if GPU rejected the second draw.
+            overrideColors = true;
+            firstCol = secondCol;
+            hasSecond = false;
+        } else {
+            c->dirty = true;
+            return;
+        }
     }
-    if (rasterScale != 1.f &&
-        !buildTextRun(c, text, x, y, maxWidth, stroke, run, 1.f))
-        return;
+    if (rasterScale != 1.f) {
+        if (!buildTextRun(c, text, x, y, maxWidth, stroke, run, 1.f))
+            return;
+        if (overrideColors) run.color = firstCol;
+    }
 
     syncToCpu(c);
     const CanvasStyle &s = c->state;
@@ -2182,10 +2257,21 @@ void drawTextCommon(dom::Canvas *c, const std::string &text, float x, float y,
     const int clipX1 = s.clipping ? std::min(cw, (int)std::ceil(s.clipX + s.clipW)) : cw;
     const int clipY1 = s.clipping ? std::min(ch, (int)std::ceil(s.clipY + s.clipH)) : ch;
     const bool fastSpan = fastOver;
-    auto mul255u = [](uint32_t a, uint32_t b) -> uint32_t {
-        const uint32_t t = a * b + 128u;
-        return (t + (t >> 8)) >> 8;
-    };
+
+    const uint32_t sr1 = baseCol.r, sg1 = baseCol.g, sb1 = baseCol.b, saBase1 = baseCol.a;
+    const uint32_t sr2 = secondCol.r, sg2 = secondCol.g, sb2 = secondCol.b, saBase2 = secondCol.a;
+#ifdef __ARM_NEON
+    const uint8x8_t vr1 = vdup_n_u8(baseCol.r);
+    const uint8x8_t vg1 = vdup_n_u8(baseCol.g);
+    const uint8x8_t vb1 = vdup_n_u8(baseCol.b);
+    const uint8x8_t va1 = vdup_n_u8(baseCol.a);
+    const bool opaque1 = (baseCol.a == 255u);
+    const uint8x8_t vr2 = vdup_n_u8(secondCol.r);
+    const uint8x8_t vg2 = vdup_n_u8(secondCol.g);
+    const uint8x8_t vb2 = vdup_n_u8(secondCol.b);
+    const uint8x8_t va2 = vdup_n_u8(secondCol.a);
+    const bool opaque2 = (secondCol.a == 255u);
+#endif
 
     for (const TextGlyph &glyph : run.glyphs) {
         const int x0 = (int)glyph.x0, y0 = (int)glyph.y0;
@@ -2209,9 +2295,47 @@ void drawTextCommon(dom::Canvas *c, const std::string &text, float x, float y,
             const int32_t uBase = (int32_t)((glyph.u0 * aw + (rx0 - x0 + 0.5f) * uStepF) * 65536.0f);
             int32_t vCur = (int32_t)((glyph.v0 * ah + (ry0 - y0 + 0.5f) * vStepF) * 65536.0f);
 
-            const uint32_t sr = baseCol.r, sg = baseCol.g, sb = baseCol.b, saBase = baseCol.a;
-            const int awMax = aw - 1, ahMax = ah - 1;
+            const int spanW = rx1 - rx0;
+            const int spanH = ry1 - ry0;
+            const int au0 = uBase >> 16;
+            const int av0 = vCur >> 16;
+            const bool is1to1 = std::fabs(uStepF - 1.0f) < 1e-3f &&
+                                std::fabs(vStepF - 1.0f) < 1e-3f &&
+                                au0 >= 0 && au0 + spanW <= aw &&
+                                av0 >= 0 && av0 + spanH <= ah;
+
             RGBA *rowPtr = c->pixels.data() + (size_t)ry0 * cw;
+            if (is1to1) {
+                const uint8_t *aRow = atlas + (size_t)av0 * aw + au0;
+                for (int r = 0; r < spanH; ++r, rowPtr += cw, aRow += aw) {
+                    RGBA *dstRow = rowPtr + rx0;
+                    int i = 0;
+#ifdef __ARM_NEON
+                    for (; i + 8 <= spanW; i += 8) {
+                        uint64_t cov8;
+                        std::memcpy(&cov8, aRow + i, 8);
+                        if (!cov8) continue;
+                        const uint8x8_t vcov = vld1_u8(aRow + i);
+                        uint8x8x4_t dst = vld4_u8(reinterpret_cast<const uint8_t *>(dstRow + i));
+                        neonBlendOver8(dst, vcov, vr1, vg1, vb1, va1, opaque1);
+                        if (hasSecond)
+                            neonBlendOver8(dst, vcov, vr2, vg2, vb2, va2, opaque2);
+                        vst4_u8(reinterpret_cast<uint8_t *>(dstRow + i), dst);
+                    }
+#endif
+                    for (; i < spanW; ++i) {
+                        const uint32_t cov = aRow[i];
+                        if (!cov) continue;
+                        RGBA &dst = dstRow[i];
+                        scalarBlendOver1(dst, cov, sr1, sg1, sb1, saBase1);
+                        if (hasSecond)
+                            scalarBlendOver1(dst, cov, sr2, sg2, sb2, saBase2);
+                    }
+                }
+                continue;
+            }
+
+            const int awMax = aw - 1, ahMax = ah - 1;
             for (int dyy = ry0; dyy < ry1; ++dyy, rowPtr += cw, vCur += vStep) {
                 int av = vCur >> 16;
                 if (av < 0) av = 0; else if (av > ahMax) av = ahMax;
@@ -2222,25 +2346,10 @@ void drawTextCommon(dom::Canvas *c, const std::string &text, float x, float y,
                     if (au < 0) au = 0; else if (au > awMax) au = awMax;
                     const uint32_t cov = aRow[au];
                     if (!cov) continue;
-                    const uint32_t sa = mul255u(saBase, cov);
-                    if (!sa) continue;
                     RGBA &dst = rowPtr[dxx];
-                    if (sa == 255u) {
-                        dst.r = (uint8_t)sr;
-                        dst.g = (uint8_t)sg;
-                        dst.b = (uint8_t)sb;
-                        dst.a = 255u;
-                    } else {
-                        const uint32_t inv = 255u - sa;
-                        const uint32_t r = mul255u(sr, sa) + mul255u(dst.r, inv);
-                        const uint32_t g = mul255u(sg, sa) + mul255u(dst.g, inv);
-                        const uint32_t b = mul255u(sb, sa) + mul255u(dst.b, inv);
-                        const uint32_t a = sa + mul255u(dst.a, inv);
-                        dst.r = (uint8_t)(r > 255u ? 255u : r);
-                        dst.g = (uint8_t)(g > 255u ? 255u : g);
-                        dst.b = (uint8_t)(b > 255u ? 255u : b);
-                        dst.a = (uint8_t)(a > 255u ? 255u : a);
-                    }
+                    scalarBlendOver1(dst, cov, sr1, sg1, sb1, saBase1);
+                    if (hasSecond)
+                        scalarBlendOver1(dst, cov, sr2, sg2, sb2, saBase2);
                 }
             }
             continue;
@@ -2264,12 +2373,22 @@ void drawTextCommon(dom::Canvas *c, const std::string &text, float x, float y,
                 if (!coverage) continue;
 
                 RGBA col = baseCol;
-                col.a = (uint8_t)mul255u(col.a, coverage);
+                col.a = (uint8_t)textMul255u(col.a, coverage);
                 blendPixel(px(c, dxx, dyy), col, s.gco);
+                if (hasSecond) {
+                    RGBA col2 = secondCol;
+                    col2.a = (uint8_t)textMul255u(col2.a, coverage);
+                    blendPixel(px(c, dxx, dyy), col2, s.gco);
+                }
             }
         }
     }
     cpuModified(c);
+}
+
+void drawTextCommon(dom::Canvas *c, const std::string &text, float x, float y,
+                    float maxWidth, bool stroke) {
+    drawTextImpl(c, text, x, y, maxWidth, stroke, false, {}, false, {});
 }
 } // namespace
 
@@ -2278,6 +2397,10 @@ void fillText(dom::Canvas *c, const std::string &text, float x, float y, float m
 }
 void strokeText(dom::Canvas *c, const std::string &text, float x, float y, float maxWidth) {
     drawTextCommon(c, text, x, y, maxWidth, true);
+}
+void drawTextFused(dom::Canvas *c, const std::string &text, float x, float y,
+                   float maxWidth, dom::RGBA strokeCol, dom::RGBA fillCol) {
+    drawTextImpl(c, text, x, y, maxWidth, true, true, strokeCol, true, fillCol);
 }
 
 float measureText(dom::Canvas *c, const std::string &text) {

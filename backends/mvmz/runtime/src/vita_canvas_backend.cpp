@@ -5939,6 +5939,46 @@ uint64_t flushRetiredForSceneTransition() {
                 if (from == 'H' && g_texturesInGameHeap) --g_texturesInGameHeap;
                 evBytes += bytes;
             }
+            // If VRAM is still below 6 MB (e.g. rapid map -> menu -> item/skill
+            // transitions where map sheets are < 10 s old), non-destructively
+            // demote recently idle VRAM images (>= 30 frames) into VGL_MEM_RAM
+            // until VRAM reaches 8 MB. Keeps every texture GPU-valid with zero
+            // PNG re-decode cost while avoiding spurious low-vram full GCs that
+            // freeze for 2 s and wipe V8's Maglev JIT cache.
+            static constexpr size_t kLowVramRescueTrigger = 6u << 20;
+            static constexpr size_t kLowVramRescueTarget = 8u << 20;
+            const size_t vramAfterStale = vglMemFree(VGL_MEM_VRAM);
+            if (vramAfterStale < kLowVramRescueTrigger) {
+                std::vector<std::pair<uint32_t, dom::Canvas *>> recent;
+                for (auto &entry : g_canvases) {
+                    const GpuCanvas &g = entry.second;
+                    if (g.mem == 'V' && g.texture && g.imageCopy && !g.framebuffer &&
+                        g.tiles.empty() && g.gpuValid && (texWidth(g) & 7) == 0 &&
+                        now - g.lastSampleFrame >= 30u) {
+                        recent.emplace_back(g.lastSampleFrame, entry.first);
+                    }
+                }
+                std::sort(recent.begin(), recent.end(),
+                          [](const std::pair<uint32_t, dom::Canvas *> &a,
+                             const std::pair<uint32_t, dom::Canvas *> &b) {
+                              return a.first < b.first;
+                          });
+                uint64_t demotedBytes = 0;
+                const uint64_t need = (uint64_t)(kLowVramRescueTarget - vramAfterStale);
+                for (auto &item : recent) {
+                    if (demotedBytes >= need) break;
+                    GpuCanvas &g = g_canvases[item.second];
+                    const uint64_t bytes = gpuBytes(g);
+                    if (demoteVramImageToRam(g, finishedGpu)) {
+                        demotedBytes += bytes;
+                    }
+                }
+                if (demotedBytes > 0) {
+                    cbLog("[gpu-canvas] scene vram-rescue demoted=%lluKB vram=%uKB\n",
+                          (unsigned long long)(demotedBytes >> 10),
+                          (unsigned)(vglMemFree(VGL_MEM_VRAM) >> 10));
+                }
+            }
         }
     }
     if (g_retiredCanvases.empty()) return 0;
