@@ -1,3 +1,4 @@
+#include "input/vita-floating-dock.h"
 #include "input/vita-keyboard.h"
 #include <cassert>
 #include <cstdio>
@@ -208,5 +209,56 @@ int main() {
     keyboard.step(idle());
     keyboard.step(at(60, 120));
     assert(!keyboard.visible());
-    std::puts("PASS: pages, Shift and Caps, symbols, gaps, split, pad, border buttons");
+
+    // 16:9 auto-hiding floating dock (active when gameX < 64).
+    assert(hardrpg::FloatingDock::activeFor(0) && hardrpg::FloatingDock::activeFor(63));
+    assert(!hardrpg::FloatingDock::activeFor(64) && !hardrpg::FloatingDock::activeFor(120));
+    hardrpg::FloatingDock dock;
+    assert(dock.expanded() && dock.y() == 16);
+    dock.tickAutoHide(1000, false);
+    assert(dock.expanded());
+    dock.tickAutoHide(6000, false);
+    assert(!dock.expanded());
+    // Tap collapsed left-edge handle -> expands without firing Menu/Keyboard.
+    assert(dock.step(true, 10, 30, 6100) == hardrpg::FloatingDock::Action::None);
+    assert(dock.capturing());
+    assert(dock.step(false, 10, 30, 6150) == hardrpg::FloatingDock::Action::None);
+    assert(dock.expanded() && !dock.capturing());
+    // Tap top half -> OpenMenu; tap bottom half -> ToggleKeyboard.
+    assert(dock.step(true, 28, 30, 6200) == hardrpg::FloatingDock::Action::None);
+    assert(dock.litHalf() == 1);
+    assert(dock.step(false, 28, 30, 6250) == hardrpg::FloatingDock::Action::OpenMenu);
+    assert(!dock.expanded());
+    // Expand again, then drag down without triggering an action.
+    dock.step(true, 10, 30, 6300);
+    dock.step(false, 10, 30, 6350);
+    assert(dock.expanded());
+    dock.step(true, 28, 40, 6400);
+    dock.step(true, 28, 340, 6450);
+    assert(dock.y() > 200);
+    assert(dock.step(false, 28, 340, 6500) == hardrpg::FloatingDock::Action::None);
+    // Opening keyboard pulls a low dock above the keyboard area.
+    dock.ensureAboveKeyboard(GameKeyboard::top);
+    assert(dock.y() == 16);
+    // Tap bottom half while keyboard open -> ToggleKeyboard, then suppress lift.
+    assert(dock.stepWhileKeyboardOpen(true, true, 28, 90, 6600) == hardrpg::FloatingDock::Action::ToggleKeyboard);
+    assert(dock.capturing());
+    assert(dock.step(true, 28, 90, 6620) == hardrpg::FloatingDock::Action::None);
+    assert(dock.step(false, 28, 90, 6640) == hardrpg::FloatingDock::Action::None);
+    assert(!dock.capturing());
+    // Tap top half while keyboard open -> OpenMenu.
+    assert(dock.stepWhileKeyboardOpen(true, true, 28, 30, 6700) == hardrpg::FloatingDock::Action::OpenMenu);
+    struct TestImg {
+        int width = 0, height = 0;
+        std::vector<uint8_t> rgba;
+        uint64_t id = 0;
+        bool empty() const { return rgba.empty(); }
+        void touch() { ++id; }
+    };
+    TestImg tabImg, sliceImg;
+    hardrpg::FloatingDock::renderTab(tabImg);
+    hardrpg::FloatingDock::renderSlice(sliceImg, 1);
+    assert(tabImg.width == hardrpg::FloatingDock::kTabW && tabImg.height == hardrpg::FloatingDock::kTabH && !tabImg.empty() && tabImg.id == 1);
+    assert(sliceImg.width == hardrpg::FloatingDock::kSliceW && sliceImg.height == hardrpg::FloatingDock::kSliceH && !sliceImg.empty() && sliceImg.id == 1);
+    std::puts("PASS: pages, Shift and Caps, symbols, gaps, split, pad, border buttons, floating dock");
 }

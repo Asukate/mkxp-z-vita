@@ -226,11 +226,11 @@ public:
     if (tapped) {
       padFocus = false;
       const int x = int(sample.front[0].x * 960), y = int(sample.front[0].y * 544);
-      if (iconTouched(gameX, x, y)) {
+      if (!externalDock && iconTouched(gameX, x, y)) {
         close();
         return 0;
       }
-      if (menuTouched(gameX, x, y)) {
+      if (!externalDock && menuTouched(gameX, x, y)) {
         menuRequest = true;
         return 0;
       }
@@ -257,6 +257,7 @@ public:
   }
 
   void setGameOffset(int offset) { gameX = offset; }
+  void setExternalDock(bool external) { externalDock = external; }
 
   std::array<bool, 256> heldKeys() const {
     std::array<bool, 256> keys{};
@@ -274,6 +275,7 @@ private:
   bool shown = false, draining = false, armed = false, split = false;
   bool shift = false, caps = false, ctrl = false, alt = false, shiftedKey = false, heldByTouch = false;
   bool heldShifted = false, prevTouch = false, padFocus = false, autoOpened = false, menuRequest = false;
+  bool externalDock = false;
   Page page = LetterPage, beforeFunctions = LetterPage;
   uint16_t prevButtons = 0;
   uint64_t now = 0, releasedAt = 0, lastShiftTap = 0;

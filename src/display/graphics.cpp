@@ -1528,6 +1528,8 @@ struct GraphicsPrivate {
     GameMenuLayer gameMenuLayer;
     const hardrpg::View *gameMenuView = nullptr;
     hardrpg::GameKeyboard gameKeyboard;
+    hardrpg::FloatingDock floatingDock;
+    bool dockHoldsTouch = false;
     unsigned keyboardEpoch = vitaResumeEpoch();
     /* Achievement popups over the game (achievement_toast.h); a swipe on
      * one holds the touch from the game until the finger lifts. */
@@ -1589,6 +1591,11 @@ struct GraphicsPrivate {
         keyboardEpoch = epoch;
         if (menuIconPressed || threadData->ethread->takeGameMenuRequest()) {
             menuIconPressed = false;
+            floatingDock.collapse();
+            if (dockHoldsTouch) {
+                dockHoldsTouch = false;
+                vitaSetKeyboardOverlay(gameKeyboard.heldKeys(), toastHoldsTouch || gameKeyboard.capturing());
+            }
             if (gameKeyboard.visible()) {
                 gameKeyboard.close();
                 vitaSetKeyboardOverlay({}, true);
@@ -1604,6 +1611,8 @@ struct GraphicsPrivate {
             textWanted = text;
             if (text && !gameKeyboard.visible() && ensureOverlayView()) {
                 gameKeyboard.open(true);
+                if (hardrpg::FloatingDock::activeFor(scOffset.x))
+                    floatingDock.ensureAboveKeyboard(hardrpg::GameKeyboard::top);
                 vitaSetKeyboardOverlay({}, true);
             } else if (!text && gameKeyboard.openedForText()) {
                 gameKeyboard.close();
@@ -1614,24 +1623,43 @@ struct GraphicsPrivate {
         const bool down = !sample.front.empty();
         const bool began = down && !overlayTouching;
         overlayTouching = down;
+        const int tx = down ? int(sample.front[0].x * 960) : 0;
+        const int ty = down ? int(sample.front[0].y * 544) : 0;
+        const uint64_t nowMs = overlayClockMs();
         if (achievementToasts.active()) {
             if (down) {
-                toastTouchX = int(sample.front[0].x * 960);
-                toastTouchY = int(sample.front[0].y * 544);
+                toastTouchX = tx;
+                toastTouchY = ty;
             }
-            const bool held = achievementToasts.touch(down, began, toastTouchX, toastTouchY, overlayClockMs());
+            const bool held = achievementToasts.touch(down, began, toastTouchX, toastTouchY, nowMs);
             if (held != toastHoldsTouch) {
                 toastHoldsTouch = held;
-                vitaSetKeyboardOverlay(gameKeyboard.heldKeys(), held || gameKeyboard.capturing());
+                vitaSetKeyboardOverlay(gameKeyboard.heldKeys(), held || dockHoldsTouch || gameKeyboard.capturing());
             }
             if (held)
                 return;
         }
+        const bool useDock = hardrpg::FloatingDock::activeFor(scOffset.x);
         gameKeyboard.setGameOffset(scOffset.x);
+        gameKeyboard.setExternalDock(useDock);
         if (gameKeyboard.capturing()) {
-            gameKeyboard.circleConfirms = hardrpg::confirmIsCircle();
+            if (useDock && gameKeyboard.visible()) {
+                const auto act = floatingDock.stepWhileKeyboardOpen(down, began, tx, ty, nowMs);
+                if (act == hardrpg::FloatingDock::Action::OpenMenu) {
+                    gameKeyboard.close();
+                    menuIconPressed = true;
+                    vitaSetKeyboardOverlay({}, true);
+                    return;
+                }
+                if (act == hardrpg::FloatingDock::Action::ToggleKeyboard) {
+                    gameKeyboard.close();
+                    dockHoldsTouch = floatingDock.capturing();
+                    vitaSetKeyboardOverlay({}, toastHoldsTouch || dockHoldsTouch);
+                    return;
+                }
+            }
             const char ch = gameKeyboard.step(sample);
-            vitaSetKeyboardOverlay(gameKeyboard.heldKeys(), gameKeyboard.capturing());
+            vitaSetKeyboardOverlay(gameKeyboard.heldKeys(), toastHoldsTouch || dockHoldsTouch || gameKeyboard.capturing());
             if (ch && text) {
                 auto &events = *threadData->ethread;
                 events.lockText(true);
@@ -1643,9 +1671,28 @@ struct GraphicsPrivate {
                 menuIconPressed = true;
             return;
         }
+        if (useDock) {
+            const auto act = floatingDock.step(down, tx, ty, nowMs);
+            const bool held = floatingDock.capturing();
+            if (held != dockHoldsTouch) {
+                dockHoldsTouch = held;
+                vitaSetKeyboardOverlay(gameKeyboard.heldKeys(), toastHoldsTouch || held || gameKeyboard.capturing());
+            }
+            if (act == hardrpg::FloatingDock::Action::OpenMenu) {
+                menuIconPressed = true;
+            } else if (act == hardrpg::FloatingDock::Action::ToggleKeyboard && ensureOverlayView()) {
+                floatingDock.ensureAboveKeyboard(hardrpg::GameKeyboard::top);
+                gameKeyboard.open();
+                vitaSetKeyboardOverlay({}, true);
+            }
+            return;
+        }
+        if (dockHoldsTouch) {
+            dockHoldsTouch = false;
+            vitaSetKeyboardOverlay(gameKeyboard.heldKeys(), toastHoldsTouch || gameKeyboard.capturing());
+        }
         if (!began)
             return;
-        const int tx = int(sample.front[0].x * 960), ty = int(sample.front[0].y * 544);
         if (hardrpg::GameKeyboard::iconTouched(scOffset.x, tx, ty) && ensureOverlayView()) {
             gameKeyboard.open();
             vitaSetKeyboardOverlay({}, true);
@@ -2001,8 +2048,12 @@ struct GraphicsPrivate {
                 gameMenuLayer.drawKeyboard(overlayView->keyboardPanel(gameKeyboard), preview, gameKeyboard,
                                            sceKernelGetProcessTimeWide() / 1000, winSize.x, winSize.y);
             }
-            gameMenuLayer.drawButtons(winSize.x, winSize.y, scOffset.x, menuIconPressed, gameKeyboard.visible());
             const uint64_t now = overlayClockMs();
+            if (hardrpg::FloatingDock::activeFor(scOffset.x))
+                gameMenuLayer.drawFloatingDock(winSize.x, winSize.y, floatingDock, now,
+                                               gameKeyboard.visible(), menuIconPressed);
+            else
+                gameMenuLayer.drawButtons(winSize.x, winSize.y, scOffset.x, menuIconPressed, gameKeyboard.visible());
             achievementToasts.update(now);
             if (achievementToasts.active() && ensureOverlayView()) {
                 const auto at = achievementToasts.placement(now);

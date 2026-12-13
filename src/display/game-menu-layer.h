@@ -11,6 +11,7 @@
 #include "sharedstate.h"
 #include "etc/etc.h"
 #include "native_launcher/view.h"
+#include "input/vita-floating-dock.h"
 #include "input/vita-keyboard.h"
 #include <algorithm>
 #include <cstdint>
@@ -64,6 +65,9 @@ class GameMenuLayer {
     hardrpg::Image buttons;
     int buttonsFor = -1;
     bool buttonsKeyboard = false, buttonsMenu = false;
+    hardrpg::Image dockTab;
+    hardrpg::Image dockSlice;
+    int dockSliceLit = -1;
     hardrpg::Image ffBadge;
     int ffFor = -1;
 
@@ -577,6 +581,24 @@ public:
             buttonsMenu = menuLit;
         }
         drawImage(buttons, 0, 0, winW, winH);
+    }
+
+    // The auto-hiding left-edge [Menu | Keyboard] dock for 16:9 / fullscreen games.
+    void drawFloatingDock(int winW, int winH, hardrpg::FloatingDock &dock,
+                          uint64_t nowMs, bool keyboardOpen, bool menuLit) {
+        dock.tickAutoHide(nowMs, keyboardOpen);
+        if (dock.expanded()) {
+            const int lit = menuLit ? 1 : (dock.litHalf() > 0 ? dock.litHalf() : (keyboardOpen ? 2 : 0));
+            if (dockSlice.empty() || dockSliceLit != lit) {
+                hardrpg::FloatingDock::renderSlice(dockSlice, lit);
+                dockSliceLit = lit;
+            }
+            drawImage(dockSlice, hardrpg::FloatingDock::kSliceX, dock.y(), winW, winH);
+        } else {
+            if (dockTab.empty())
+                hardrpg::FloatingDock::renderTab(dockTab);
+            drawImage(dockTab, 0, dock.y(), winW, winH);
+        }
     }
 
     // The fast-forward icon in the right border (or top-right corner).
