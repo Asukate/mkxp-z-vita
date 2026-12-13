@@ -2637,10 +2637,49 @@ static size_t rowCacheBytes() {
     return total;
 }
 
-static void dropRowCache(const dom::Canvas *c) {
+static SceUID g_rowCacheMu = -1;
+static SceUID g_pixLookupMu = -1;
+static std::atomic<int> g_rowCacheActive{0};
+static std::atomic<int> g_pixLookupActive{0};
+
+struct SceMutexGuard {
+    SceUID mu;
+    explicit SceMutexGuard(SceUID m) : mu(m) {
+        if (mu >= 0) sceKernelLockMutex(mu, 1, nullptr);
+    }
+    ~SceMutexGuard() {
+        if (mu >= 0) sceKernelUnlockMutex(mu, 1);
+    }
+};
+
+static void dropRowCacheLocked(const dom::Canvas *c) {
+    int active = 0;
     for (size_t i = 0; i < kRowCacheSlots; ++i) {
         if (!c || g_rowCache[i].c == c) clearRowCacheSlot(g_rowCache[i]);
+        if (g_rowCache[i].c) ++active;
     }
+    g_rowCacheActive.store(active, std::memory_order_relaxed);
+}
+
+static void dropRowCache(const dom::Canvas *c) {
+    if (c && g_rowCacheActive.load(std::memory_order_relaxed) == 0) return;
+    SceMutexGuard lk(g_rowCacheMu);
+    dropRowCacheLocked(c);
+}
+
+static const dom::RGBA *sourceRowsCacheHit(const dom::Canvas *c, int y0, int n) {
+    if (!c || g_rowCacheActive.load(std::memory_order_relaxed) == 0) return nullptr;
+    const int w = c->width;
+    if (w <= 0 || y0 < 0 || n <= 0 || y0 + n > c->height) return nullptr;
+    SceMutexGuard lk(g_rowCacheMu);
+    for (size_t i = 0; i < kRowCacheSlots; ++i) {
+        RowCache &rc = g_rowCache[i];
+        if (rc.c == c && y0 >= rc.y0 && y0 + n <= rc.y0 + rc.n) {
+            rc.lastUse = ++g_rowCacheTick;
+            return rc.rows.data() + (size_t)(y0 - rc.y0) * w;
+        }
+    }
+    return nullptr;
 }
 
 static const dom::RGBA *sourceRowsImpl(const dom::Canvas *c, int y0, int n) {
@@ -2650,6 +2689,7 @@ static const dom::RGBA *sourceRowsImpl(const dom::Canvas *c, int y0, int n) {
     if (g.deflated.empty() || (!g.gpuValid && !g.cpuValid)) return nullptr;
     const int w = c->width;
     if (w <= 0 || y0 < 0 || n <= 0 || y0 + n > c->height) return nullptr;
+    SceMutexGuard lk(g_rowCacheMu);
     for (size_t i = 0; i < kRowCacheSlots; ++i) {
         RowCache &rc = g_rowCache[i];
         if (rc.c == c && rc.zip == g.deflated.data() && rc.zipSize == g.deflated.size() &&
@@ -2658,6 +2698,16 @@ static const dom::RGBA *sourceRowsImpl(const dom::Canvas *c, int y0, int n) {
             return rc.rows.data() + (size_t)(y0 - rc.y0) * w;
         }
     }
+    auto recountActive = [&]() {
+        int active = 0;
+        for (size_t i = 0; i < kRowCacheSlots; ++i)
+            if (g_rowCache[i].c) ++active;
+        g_rowCacheActive.store(active, std::memory_order_relaxed);
+    };
+    struct ActiveSync {
+        decltype(recountActive) &fn;
+        ~ActiveSync() { fn(); }
+    } activeSync{recountActive};
     const size_t fullBytes = (size_t)w * (size_t)c->height * sizeof(dom::RGBA);
     static constexpr int kBandRows = 512;
     const int numBands = (c->height + kBandRows - 1) / kBandRows;
@@ -2667,7 +2717,7 @@ static const dom::RGBA *sourceRowsImpl(const dom::Canvas *c, int y0, int n) {
     // instead of re-decoding the entire PNG for every 32px icon row.
     if (g.deflatedIsEncoded && fullBytes <= kRowCacheMaxBytes &&
         numBands > 0 && (size_t)numBands <= kRowCacheSlots) {
-        dropRowCache(c);
+        dropRowCacheLocked(c);
         while (rowCacheBytes() + fullBytes > kRowCacheMaxBytes) {
             size_t victim = kRowCacheSlots;
             uint64_t oldest = UINT64_MAX;
@@ -2953,8 +3003,32 @@ static void clearPixelLookup(PixelLookup &p) {
 }
 
 static void dropPixelLookup(const dom::Canvas *c) {
-    for (size_t i = 0; i < kPixelLookupSlots; ++i)
+    if (c && g_pixLookupActive.load(std::memory_order_relaxed) == 0) return;
+    SceMutexGuard lk(g_pixLookupMu);
+    int active = 0;
+    for (size_t i = 0; i < kPixelLookupSlots; ++i) {
         if (!c || g_pixLookup[i].c == c) clearPixelLookup(g_pixLookup[i]);
+        if (g_pixLookup[i].c) ++active;
+    }
+    g_pixLookupActive.store(active, std::memory_order_relaxed);
+}
+
+static int exactPixelCacheHit(dom::Canvas *c, int x, int y, uint32_t *rgba) {
+    // Returns: 1 = hit & valid, 0 = hit & failed (refused), -1 = miss.
+    if (!c || g_pixLookupActive.load(std::memory_order_relaxed) == 0) return -1;
+    if ((size_t)c->width * (size_t)c->height < kPixelLookupMinPixels) return 0;
+    SceMutexGuard lk(g_pixLookupMu);
+    for (size_t i = 0; i < kPixelLookupSlots; ++i) {
+        PixelLookup &p = g_pixLookup[i];
+        if (p.c == c && p.w == c->width && p.h == c->height) {
+            p.lastUse = ++g_pixLookupTick;
+            if (p.failed) return 0;
+            if (x < 0 || y < 0 || x >= p.w || y >= p.h) { *rgba = 0; return 1; }
+            *rgba = p.palette[pixelLookupAt(p, (size_t)y * p.w + x)];
+            return 1;
+        }
+    }
+    return -1;
 }
 
 struct PixelLookupFill {
@@ -3083,6 +3157,17 @@ static bool exactPixelImpl(dom::Canvas *c, int x, int y, uint32_t *rgba) {
     if (it == g_canvases.end()) return false;
     const GpuCanvas &g = it->second;
     if (g.deflated.empty() || (!g.gpuValid && !g.cpuValid)) return false;
+    SceMutexGuard lk(g_pixLookupMu);
+    auto recountPix = [&]() {
+        int active = 0;
+        for (size_t i = 0; i < kPixelLookupSlots; ++i)
+            if (g_pixLookup[i].c) ++active;
+        g_pixLookupActive.store(active, std::memory_order_relaxed);
+    };
+    struct PixSync {
+        decltype(recountPix) &fn;
+        ~PixSync() { fn(); }
+    } pixSync{recountPix};
     PixelLookup *hit = nullptr;
     for (size_t i = 0; i < kPixelLookupSlots; ++i) {
         PixelLookup &p = g_pixLookup[i];
@@ -5838,7 +5923,7 @@ struct AsyncSlot {
     std::vector<canvas2d::RadialLightItem> lights;
 };
 
-static constexpr int kAsyncSlotCount = 16;
+static constexpr int kAsyncSlotCount = 64;
 static AsyncSlot g_asyncSlots[kAsyncSlotCount];
 static SceUID g_asyncSlotSema = -1;
 static uint32_t g_asyncSlotCursor = 0;
@@ -6069,7 +6154,7 @@ public:
         if (!c || c->preferCpu || (int64_t)c->width * c->height < 262144) return false;
         bool ok = false;
         vita_render_thread::runSync([&] { ok = g_backend.adjustTone(c, r, g, b); });
-        if (ok) c->hasGpuEntry = 1;
+        if (ok) { c->hasGpuEntry = 1; c->gpuTargetDirty = 1; }
         return ok;
     }
     bool tintBlit(dom::Canvas *dst, const dom::Canvas *src,
@@ -6080,27 +6165,38 @@ public:
         vita_render_thread::runSync([&] {
             ok = g_backend.tintBlit(dst, src, sx, sy, sw, sh, br, bg, bb, ba, tr, tg, tb, tgray);
         });
-        if (ok && dst) dst->hasGpuEntry = 1;
+        if (ok && dst) { dst->hasGpuEntry = 1; dst->gpuTargetDirty = 1; }
         if (ok && src) const_cast<dom::Canvas *>(src)->hasGpuEntry = 1;
         return ok;
     }
     void fullPutDone(dom::Canvas *c) override {
         if (!c) return;
+        dropRowCache(c);
+        dropPixelLookup(c);
         c->hasGpuEntry = 1;
+        c->gpuTargetDirty = 0;
         vita_render_thread::runSync([&] { g_backend.fullPutDone(c); });
     }
     void canvasFreed(dom::Canvas *c) override {
         if (!c) return;
+        dropRowCache(c);
+        dropPixelLookup(c);
         if (!c->hasGpuEntry && c->queuedFrame <= vita_render_thread::completedFrame())
             return;
         vita_render_thread::runSync([&] { g_backend.canvasFreed(c); });
         c->hasGpuEntry = 0;
         c->isTiledGpu = 0;
+        c->gpuTargetDirty = 0;
     }
     bool syncToCpu(dom::Canvas *c) override {
         if (!c || !c->hasGpuEntry) return false;
+        const size_t count = (size_t)std::max(0, c->width) * (size_t)std::max(0, c->height);
+        if (!c->isTiledGpu && !c->gpuTargetDirty && c->pixels.size() >= count)
+            return false;
         bool rb = false;
         vita_render_thread::runSync([&] { rb = g_backend.syncToCpu(c); });
+        c->gpuTargetDirty = 0;
+        c->isTiledGpu = 0;
         return rb;
     }
     bool readPixels(dom::Canvas *c, int x, int y, int w, int h, uint8_t *out) override {
@@ -6110,17 +6206,24 @@ public:
         return ok;
     }
     void cpuModified(dom::Canvas *c) override {
-        if (!c || !c->hasGpuEntry) return;
+        if (!c) return;
+        dropRowCache(c);
+        dropPixelLookup(c);
+        c->gpuTargetDirty = 0;
+        if (!c->hasGpuEntry) return;
         vita_render_thread::postAsync(execAsyncCpuModified, c);
     }
     const dom::RGBA *sourceRows(const dom::Canvas *c, int y0, int n) override {
         if (!c || !c->hasGpuEntry) return nullptr;
+        if (const dom::RGBA *hit = sourceRowsCacheHit(c, y0, n)) return hit;
         const dom::RGBA *ptr = nullptr;
         vita_render_thread::runSync([&] { ptr = g_backend.sourceRows(c, y0, n); });
         return ptr;
     }
     bool exactPixel(dom::Canvas *c, int x, int y, uint32_t *rgba) override {
         if (!c || !c->hasGpuEntry) return false;
+        const int hit = exactPixelCacheHit(c, x, y, rgba);
+        if (hit >= 0) return hit != 0;
         bool ok = false;
         vita_render_thread::runSync([&] { ok = g_backend.exactPixel(c, x, y, rgba); });
         return ok;
@@ -6154,12 +6257,13 @@ public:
             } else {
                 bool ok = false;
                 vita_render_thread::runSync([&] { ok = g_backend.fillRect(c, x, y, w, h); });
-                if (ok) {
-                    c->hasGpuEntry = 1;
-                    s.patternCanvas->hasGpuEntry = 1;
-                }
-                return ok;
+            if (ok) {
+                c->hasGpuEntry = 1;
+                c->gpuTargetDirty = 1;
+                s.patternCanvas->hasGpuEntry = 1;
             }
+            return ok;
+        }
         }
         bool asyncSat = false;
         if (!asyncPat && s.gco == dom::Gco::SATURATION) {
@@ -6180,7 +6284,7 @@ public:
             if (!asyncSat) {
                 bool ok = false;
                 vita_render_thread::runSync([&] { ok = g_backend.fillRect(c, x, y, w, h); });
-                if (ok) c->hasGpuEntry = 1;
+                if (ok) { c->hasGpuEntry = 1; c->gpuTargetDirty = 1; }
                 return ok;
             }
         }
@@ -6198,6 +6302,7 @@ public:
             const bool ok = g_backend.fillRect(c, x, y, w, h);
             if (ok) {
                 c->hasGpuEntry = 1;
+                c->gpuTargetDirty = 1;
                 if (asyncPat) s.patternCanvas->hasGpuEntry = 1;
             }
             return ok;
@@ -6209,6 +6314,7 @@ public:
         const uint32_t sf = vita_render_thread::currentSubmitFrame();
         c->queuedFrame = sf;
         c->hasGpuEntry = 1;
+        c->gpuTargetDirty = 1;
         if (asyncPat) {
             s.patternCanvas->queuedFrame = sf;
             s.patternCanvas->hasGpuEntry = 1;
@@ -6225,7 +6331,7 @@ public:
 
         if (!vita_render_thread::active() || vita_render_thread::isRenderThread()) {
             const bool ok = g_backend.clearRect(c, x, y, w, h);
-            if (ok) c->hasGpuEntry = 1;
+            if (ok) { c->hasGpuEntry = 1; c->gpuTargetDirty = 1; }
             return ok;
         }
         AsyncSlot *slot = acquireAsyncSlot();
@@ -6234,6 +6340,7 @@ public:
         snapshotGpuStyle(slot->style, s, false);
         c->queuedFrame = vita_render_thread::currentSubmitFrame();
         c->hasGpuEntry = 1;
+        c->gpuTargetDirty = 1;
         vita_render_thread::postAsync(execAsyncClearRect, slot);
         return true;
     }
@@ -6261,7 +6368,7 @@ public:
             it.alpha = s.globalAlpha;
             it.gco = s.gco;
             const uint32_t sf = vita_render_thread::currentSubmitFrame();
-            dst->queuedFrame = sf; dst->hasGpuEntry = 1;
+            dst->queuedFrame = sf; dst->hasGpuEntry = 1; dst->gpuTargetDirty = 1;
             const_cast<dom::Canvas *>(src)->queuedFrame = sf;
             const_cast<dom::Canvas *>(src)->hasGpuEntry = 1;
             vita_render_thread::postAsync(execAsyncDrawRun, slot);
@@ -6273,6 +6380,7 @@ public:
         });
         if (ok) {
             dst->hasGpuEntry = 1;
+            dst->gpuTargetDirty = 1;
             const_cast<dom::Canvas *>(src)->hasGpuEntry = 1;
         }
         return ok;
@@ -6289,7 +6397,7 @@ public:
             return false;
         bool ok = false;
         vita_render_thread::runSync([&] { ok = g_backend.drawText(c, run); });
-        if (ok) c->hasGpuEntry = 1;
+        if (ok) { c->hasGpuEntry = 1; c->gpuTargetDirty = 1; }
         return ok;
     }
 
@@ -6297,7 +6405,7 @@ public:
         if (!c || c->preferCpu || (int64_t)c->width * c->height < 262144) return false;
         bool ok = false;
         vita_render_thread::runSync([&] { ok = g_backend.fillPath(c); });
-        if (ok) c->hasGpuEntry = 1;
+        if (ok) { c->hasGpuEntry = 1; c->gpuTargetDirty = 1; }
         return ok;
     }
 
@@ -6305,7 +6413,7 @@ public:
         if (!c || c->preferCpu || (int64_t)c->width * c->height < 262144) return false;
         bool ok = false;
         vita_render_thread::runSync([&] { ok = g_backend.strokePath(c); });
-        if (ok) c->hasGpuEntry = 1;
+        if (ok) { c->hasGpuEntry = 1; c->gpuTargetDirty = 1; }
         return ok;
     }
 
@@ -6338,7 +6446,7 @@ public:
             return 0;
         if (!vita_render_thread::active() || vita_render_thread::isRenderThread()) {
             const size_t k = g_backend.drawImageRun(dst, items, n);
-            if (k > 0) dst->hasGpuEntry = 1;
+            if (k > 0) { dst->hasGpuEntry = 1; dst->gpuTargetDirty = 1; }
             return k;
         }
         // Find longest prefix of GPU-eligible items we can submit asynchronously.
@@ -6356,7 +6464,7 @@ public:
         if (take == 0) {
             size_t k = 0;
             vita_render_thread::runSync([&] { k = g_backend.drawImageRun(dst, items, n); });
-            if (k > 0) dst->hasGpuEntry = 1;
+            if (k > 0) { dst->hasGpuEntry = 1; dst->gpuTargetDirty = 1; }
             return k;
         }
         AsyncSlot *slot = acquireAsyncSlot();
@@ -6366,6 +6474,7 @@ public:
         const uint32_t sf = vita_render_thread::currentSubmitFrame();
         dst->queuedFrame = sf;
         dst->hasGpuEntry = 1;
+        dst->gpuTargetDirty = 1;
         for (size_t i = 0; i < take; ++i) {
             dom::Canvas *sc = const_cast<dom::Canvas *>(items[i].src);
             sc->queuedFrame = sf;
@@ -6386,7 +6495,7 @@ public:
         if (std::fabs(s.m01) > 1e-6f || std::fabs(s.m10) > 1e-6f) return false;
         if (!vita_render_thread::active() || vita_render_thread::isRenderThread()) {
             const bool ok = g_backend.clearAndDrawImageRun(dst, clears, clearCount, items, n, drawnOut);
-            if (ok) dst->hasGpuEntry = 1;
+            if (ok) { dst->hasGpuEntry = 1; dst->gpuTargetDirty = 1; }
             return ok;
         }
         size_t take = 0;
@@ -6412,6 +6521,7 @@ public:
         const uint32_t sf = vita_render_thread::currentSubmitFrame();
         dst->queuedFrame = sf;
         dst->hasGpuEntry = 1;
+        dst->gpuTargetDirty = 1;
         for (size_t i = 0; i < take; ++i) {
             dom::Canvas *sc = const_cast<dom::Canvas *>(items[i].src);
             sc->queuedFrame = sf;
@@ -6428,7 +6538,7 @@ public:
             return false;
         if (!vita_render_thread::active() || vita_render_thread::isRenderThread()) {
             const bool ok = g_backend.drawRadialLightBatch(dst, bgR, bgG, bgB, items, n);
-            if (ok) dst->hasGpuEntry = 1;
+            if (ok) { dst->hasGpuEntry = 1; dst->gpuTargetDirty = 1; }
             return ok;
         }
         AsyncSlot *slot = acquireAsyncSlot();
@@ -6438,6 +6548,7 @@ public:
         else slot->lights.clear();
         dst->queuedFrame = vita_render_thread::currentSubmitFrame();
         dst->hasGpuEntry = 1;
+        dst->gpuTargetDirty = 1;
         vita_render_thread::postAsync(execAsyncRadialLightBatch, slot);
         return true;
     }
@@ -6929,6 +7040,10 @@ void install() {
         g_asyncSlotSema = sceKernelCreateSema("rth_slot", 0, kAsyncSlotCount, kAsyncSlotCount, nullptr);
     if (g_statsMu < 0)
         g_statsMu = sceKernelCreateMutex("rth_stat", 0, 0, nullptr);
+    if (g_rowCacheMu < 0)
+        g_rowCacheMu = sceKernelCreateMutex("rth_rowc", 0, 0, nullptr);
+    if (g_pixLookupMu < 0)
+        g_pixLookupMu = sceKernelCreateMutex("rth_pixl", 0, 0, nullptr);
     bool ok = false;
     vita_render_thread::runSync([&] {
         FILE *trace = std::fopen("ux0:/data/gpu_canvas_trace.flag", "rb");

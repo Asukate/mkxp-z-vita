@@ -6583,16 +6583,18 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
         // Spriteset_Battle.updateZCoordinates: avoid 4x removeChild/addChildAt
         // PIXI scene-graph mutations on _back1Sprite/_back2Sprite every frame
         // when battleback order and battler Z order are already valid.
-        if (typeof sbp.updateZCoordinates === 'function' && typeof BattleManager !== 'undefined' &&
-            typeof BattleManager.getSpritePriority === 'function') {
+        if (typeof sbp.updateZCoordinates === 'function') {
             var uzSrc = srcLet(sbp.updateZCoordinates);
-            var isOliviaUz = uzSrc === 'function(){if(Imported.YEP_ImprovedBattlebacks){this.updateBattlebackGroupRemove();}else{this._battleField.removeChild(this._back1Sprite);this._battleField.removeChild(this._back2Sprite);}if(BattleManager.getSpritePriority()!==0){this._battleField.children.sort(this.battleFieldDepthCompare);}if(Imported.YEP_ImprovedBattlebacks){this.updateBattlebackGroupAdd();}else{this._battleField.addChildAt(this._back2Sprite,0);this._battleField.addChildAt(this._back1Sprite,0);}}';
+            var isOliviaUz = typeof BattleManager !== 'undefined' &&
+                typeof BattleManager.getSpritePriority === 'function' &&
+                uzSrc === 'function(){if(Imported.YEP_ImprovedBattlebacks){this.updateBattlebackGroupRemove();}else{this._battleField.removeChild(this._back1Sprite);this._battleField.removeChild(this._back2Sprite);}if(BattleManager.getSpritePriority()!==0){this._battleField.children.sort(this.battleFieldDepthCompare);}if(Imported.YEP_ImprovedBattlebacks){this.updateBattlebackGroupAdd();}else{this._battleField.addChildAt(this._back2Sprite,0);this._battleField.addChildAt(this._back1Sprite,0);}}';
+            var isBecImprovedUz = uzSrc === 'function(){if(Imported.YEP_ImprovedBattlebacks){this.updateBattlebackGroupRemove();}else{this._battleField.removeChild(this._back1Sprite);this._battleField.removeChild(this._back2Sprite);}this._battleField.children.sort(this.battleFieldDepthCompare);if(Imported.YEP_ImprovedBattlebacks){this.updateBattlebackGroupAdd();}else{this._battleField.addChildAt(this._back2Sprite,0);this._battleField.addChildAt(this._back1Sprite,0);}}';
             var isBecUz = uzSrc === 'function(){this._battleField.children.sort(this.battleFieldDepthCompare);this._battleField.removeChild(this._back1Sprite);this._battleField.removeChild(this._back2Sprite);this._battleField.addChildAt(this._back2Sprite,0);this._battleField.addChildAt(this._back1Sprite,0);}';
-            if (isOliviaUz || isBecUz) {
+            if (isOliviaUz || isBecImprovedUz || isBecUz) {
                 var origUz = sbp.updateZCoordinates;
                 sbp.updateZCoordinates = function() {
                     var imp = window.Imported;
-                    if (isOliviaUz && imp && imp.YEP_ImprovedBattlebacks) {
+                    if ((isOliviaUz || isBecImprovedUz) && imp && imp.YEP_ImprovedBattlebacks) {
                         return origUz.call(this);
                     }
                     var bf = this._battleField;
@@ -6600,8 +6602,7 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
                     if (!ch || ch.length < 2 || ch[0] !== this._back1Sprite || ch[1] !== this._back2Sprite) {
                         return origUz.call(this);
                     }
-                    var prio = BattleManager.getSpritePriority();
-                    if (isOliviaUz && prio === 0) return;
+                    if (isOliviaUz && BattleManager.getSpritePriority() === 0) return;
                     var cmp = this.battleFieldDepthCompare;
                     if (typeof cmp !== 'function') return origUz.call(this);
                     var sorted = true;
@@ -7117,6 +7118,120 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
             return nArr.slice();
         };
         console.log('[logic-fast] zero-alloc Game_BattlerBase.states cache on');
+    }
+
+    // YEP_BuffsStatesCore Sprite_StateAnimation.update: when no state animation
+    // is assigned and no flash/hiding timer is active, skip the full
+    // Sprite_Animation.update chain (10x/frame in multi-part boss battles).
+    if (typeof Sprite_StateAnimation === 'function' && Sprite_StateAnimation.prototype &&
+        typeof Sprite_Animation === 'function' && Sprite_Animation.prototype &&
+        typeof Sprite_StateAnimation.prototype.update === 'function' &&
+        srcLet(Sprite_StateAnimation.prototype.update) === 'function(){Sprite_Animation.prototype.update.call(this);if(this._animation){this.updateLoop();}else{this.opacity=0;}}') {
+        var origStateAnimUpd = Sprite_StateAnimation.prototype.update;
+        var stockAnimUpdForState = Sprite_Animation.prototype.update;
+        var stockSpUpdForState = Sprite.prototype.update;
+        Sprite_StateAnimation.prototype.update = function() {
+            if (!this._animation && !(this._duration > 0) &&
+                !(this._flashDuration > 0) && !(this._screenFlashDuration > 0) &&
+                !(this._hidingDuration > 0) &&
+                Sprite_Animation.prototype.update === stockAnimUpdForState &&
+                (!this._screenFlashSprite || this._screenFlashSprite.update === stockSpUpdForState) &&
+                this.children.length <= (this._cellSprites ? this._cellSprites.length + (this._screenFlashSprite ? 1 : 0) : 0)) {
+                this.opacity = 0;
+                return;
+            }
+            return origStateAnimUpd.call(this);
+        };
+        console.log('[logic-fast] idle Sprite_StateAnimation.update skip on');
+    }
+
+    // Stock Sprite_Enemy.updateFrame: skip redundant setFrame(0, 0, w, h) calls
+    // when frame dimensions are unchanged (8-12x/frame in multi-part battles).
+    if (typeof Sprite_Enemy === 'function' && Sprite_Enemy.prototype &&
+        typeof Sprite_Battler === 'function' && Sprite_Battler.prototype &&
+        typeof Sprite === 'function' && Sprite.prototype &&
+        typeof Sprite_Enemy.prototype.updateFrame === 'function' &&
+        srcLet(Sprite_Enemy.prototype.updateFrame) === 'function(){Sprite_Battler.prototype.updateFrame.call(this);varframeHeight=this.bitmap.height;if(this._effectType===\'bossCollapse\'){frameHeight=this._effectDuration;}this.setFrame(0,0,this.bitmap.width,frameHeight);}' &&
+        srcLet(Sprite_Battler.prototype.updateFrame) === 'function(){}') {
+        var stockEnemySetFrame = Sprite.prototype.setFrame;
+        Sprite_Enemy.prototype.updateFrame = function() {
+            var bm = this.bitmap;
+            var bw = bm.width;
+            var fh = this._effectType === 'bossCollapse' ? this._effectDuration : bm.height;
+            if (this.setFrame === stockEnemySetFrame) {
+                var fr = this._frame;
+                if (fr && fr.x === 0 && fr.y === 0 && fr.width === bw && fr.height === fh && !this._refreshFrame) {
+                    return;
+                }
+            }
+            this.setFrame(0, 0, bw, fh);
+        };
+        console.log('[logic-fast] Sprite_Enemy.updateFrame unchanged-rect skip on');
+    }
+
+    // YEP Base Param Control and Buffs & States Core use eval even for
+    // their default arithmetic. Check the plugin bodies once, then compare
+    // the live formula string at each calculation. Leave custom formulas,
+    // modifiers, stat limits, refresh hooks and the plugin caches alone.
+    if (typeof Game_BattlerBase === 'function' && window.Yanfly && Yanfly.Param &&
+        Yanfly.Param.BPCFormula && Yanfly.Param.BPCMinimum && Yanfly.Param.BPCMaximum) {
+        var bpc = Game_BattlerBase.prototype;
+        var rawParam = bpc.param, rawMin = bpc.paramMin, rawMax = bpc.paramMax, rawBuff = bpc.paramBuffRate;
+        var matchesBpc = function(fn, length, signature) {
+            var text = srcLet(fn), h = 5381;
+            if (text.length !== length) return false;
+            for (var i = 0; i < length; i++) h = ((h * 33) ^ text.charCodeAt(i)) | 0;
+            return (h >>> 0) === signature;
+        };
+        if (matchesBpc(rawParam, 778, 4184815732) && matchesBpc(rawMin, 360, 1175401785) &&
+            matchesBpc(rawMax, 360, 140519993)) {
+            bpc.param = function(id) {
+                var cache = this._baseParamCache;
+                if (cache && cache[id]) return cache[id];
+                var code = Yanfly.Param.BPCFormula[id];
+                if (code !== '(base + plus) * paramRate * buffRate + flat') return rawParam.call(this, id);
+                if (!cache) this._baseParamCache = [];
+                var base = this.paramBase(id), plus = this.paramPlus(id);
+                var rate = this.paramRate(id), buff = this.paramBuffRate(id), flat = this.paramFlat(id);
+                var lo = this.paramMin(id), hi = Math.max(lo, this.paramMax(id)), value;
+                try { value = (base + plus) * rate * buff + flat; }
+                catch (e) { value = 0; Yanfly.Util.displayError(e, code, 'CUSTOM PARAM FORMULA ERROR'); }
+                this._baseParamCache[id] = Math.round(value.clamp(lo, hi));
+                return this._baseParamCache[id];
+            };
+            bpc.paramMin = function(id) {
+                var code = Yanfly.Param.BPCMinimum[id];
+                if (code !== 'customMin || 1' && code !== 'customMin || 0') return rawMin.call(this, id);
+                return Math.ceil(this.customParamMin(id) || (code === 'customMin || 1' ? 1 : 0));
+            };
+            bpc.paramMax = function(id) {
+                var code = Yanfly.Param.BPCMaximum[id], a, e;
+                if (code === 'customMax || (user.isActor() ? 9999 : 999999)') { a = 9999; e = 999999; }
+                else if (code === 'customMax || (user.isActor() ? 9999 : 9999)') { a = e = 9999; }
+                else if (code === 'customMax || (user.isActor() ? 999 : 999)') { a = e = 999; }
+                else return rawMax.call(this, id);
+                var value = this.customParamMax(id);
+                try { value = value || (this.isActor() ? a : e); }
+                catch (err) { value = 0; Yanfly.Util.displayError(err, code, 'CUSTOM PARAM MAX FORMULA ERROR'); }
+                return Math.ceil(value);
+            };
+            var bpcBuffOn = false;
+            if (matchesBpc(rawBuff, 398, 4051532555)) {
+                bpc.paramBuffRate = function(id) {
+                    var code = Yanfly.Param.BSCBuffFormula;
+                    if (code !== 'this._buffs[paramId] * 0.25 + 1.0') return rawBuff.call(this, id);
+                    if (this._cacheParamBuffRate === undefined) this._cacheParamBuffRate = {};
+                    if (this._cacheParamBuffRate[id] !== undefined) return this._cacheParamBuffRate[id];
+                    var rate;
+                    try { rate = this._buffs[id] * 0.25 + 1.0; }
+                    catch (err) { rate = 1; Yanfly.Util.displayError(err, code, 'PARAM BUFF RATE FORMULA ERROR'); }
+                    this._cacheParamBuffRate[id] = rate;
+                    return rate;
+                };
+                bpcBuffOn = true;
+            }
+            console.log('[logic-fast] YEP BaseParamControl eval-free default formulas on (buff=' + bpcBuffOn + ')');
+        }
     }
 }
 

@@ -59,7 +59,7 @@ constexpr size_t kStreamRingFrames = 32768;  // power of 2 (~743 ms @ 44.1 kHz p
 constexpr size_t kStreamRingMask = kStreamRingFrames - 1;
 constexpr size_t kStreamPrefillFrames = 8192; // ~186 ms prefill on play/seek
 constexpr size_t kStreamMemoryMaxBytes = 1536u * 1024u; // 1.5 MB: decode short tracks straight from RAM
-constexpr size_t kSeStreamThresholdBytes = 64u * 1024u; // > 64 KB SEs stream from compressed RAM instead of full PCM
+constexpr size_t kSeStreamThresholdBytes = 128u * 1024u; // > 128 KB SEs stream from compressed RAM instead of full PCM
 
 struct PcmStore {
     std::vector<int16_t> samples;            // interleaved stereo @ kSampleRate (small SEs)

@@ -129,6 +129,7 @@ struct Canvas {
     uint32_t queuedFrame = 0;
     uint8_t hasGpuEntry = 0;
     uint8_t isTiledGpu = 0;
+    uint8_t gpuTargetDirty = 0;
 };
 
 struct AudioElement {
