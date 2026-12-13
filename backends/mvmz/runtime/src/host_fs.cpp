@@ -145,7 +145,18 @@ static std::string resolveUrl(const std::string &url) {
     if (!out.empty() && out[0] == '/') return out;
     if (out.size() >= 3 && std::isalpha((unsigned char)out[0]) &&
         out[1] == ':' && (out[2] == '/' || out[2] == '\\')) return out;
-    if (out.size() >= 5 && out[3] == ':' && out[4] == '/') return out;
+    // Vita device paths use an alphanumeric device prefix such as ux0:/, app0:/,
+    // uma0:/, or savedata0:/.
+    {
+        const size_t colon = out.find(':');
+        if (colon >= 2 && colon <= 12 && colon + 1 < out.size() && out[colon + 1] == '/') {
+            bool devOk = true;
+            for (size_t i = 0; i < colon; ++i) {
+                if (!isalnum((unsigned char)out[i])) { devOk = false; break; }
+            }
+            if (devOk) return out;
+        }
+    }
 
     return g_root + "/" + out;
 }

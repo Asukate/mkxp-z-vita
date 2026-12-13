@@ -16,6 +16,7 @@
 #include <time.h>
 #include <deque>
 #include <memory>
+#include <new>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -702,7 +703,25 @@ const char *typedArrayCtor(JSTypedArrayEnum t)
     return "Uint8Array";
 }
 
-void freeMallocBacking(void *data, size_t, void *) { free(data); }
+// Route large JS ArrayBuffers (>= 256 KB) through global operator new(nothrow)
+// so Vita routes them to the zero-fragmentation kernel MMU allocator (vita_mem)
+// with automatic cache reclaim instead of exhausting the 200 MB newlib heap.
+class HrpgArrayBufferAllocator final : public v8::ArrayBuffer::Allocator {
+public:
+    void *Allocate(size_t length) override {
+        void *p = ::operator new(length ? length : 1, std::nothrow);
+        if (p && length) memset(p, 0, length);
+        return p;
+    }
+    void *AllocateUninitialized(size_t length) override {
+        return ::operator new(length ? length : 1, std::nothrow);
+    }
+    void Free(void *data, size_t) override {
+        ::operator delete(data);
+    }
+};
+
+void freeMallocBacking(void *data, size_t, void *) { ::operator delete(data); }
 
 struct ArrayBufferOwner {
     JSFreeArrayBufferDataFunc *fn;
@@ -823,7 +842,7 @@ JSRuntime *JS_NewRuntime(void)
         logf("[v8] V8 %s, flags:%s", v8::V8::GetVersion(), flags.c_str());
     }
     JSRuntime *rt = new JSRuntime;
-    rt->allocator = v8::ArrayBuffer::Allocator::NewDefaultAllocator();
+    rt->allocator = new HrpgArrayBufferAllocator();
     v8::Isolate::CreateParams params;
     params.array_buffer_allocator = rt->allocator;
 #if defined(__vita__) || defined(VITA)
@@ -2088,9 +2107,10 @@ JSValue JS_NewArrayBuffer(JSContext *ctx, uint8_t *buf, size_t len, JSFreeArrayB
 
 JSValue JS_NewArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_t len)
 {
-    // malloc ourselves: V8's own allocation aborts the process when it fails,
-    // and the runtime recovers from a JS out-of-memory exception instead.
-    void *p = malloc(len ? len : 1);
+    // Allocate via global operator new(nothrow): on Vita, allocations >= 256 KB
+    // go straight to the zero-fragmentation kernel MMU pool (vita_mem) with
+    // cache reclaim, and failure throws a recoverable JS OOM exception.
+    void *p = ::operator new(len ? len : 1, std::nothrow);
     if (!p) return JS_ThrowOutOfMemory(ctx);
     if (len) memcpy(p, buf, len);
     ENTER(ctx);
