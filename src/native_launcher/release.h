@@ -1,43 +1,39 @@
 #pragma once
 // Update this metadata with each tagged release. UTC avoids locale ambiguity.
-#define HARDRPG_VERSION "0.7.0 Alpha"
-#define HARDRPG_VERSION_TAG "v0.7.0-alpha"
-#define HARDRPG_APP_VER "00.70"
-#define HARDRPG_RELEASE_UTC "2026-12-06"
+#define HARDRPG_VERSION "0.7.5 Alpha"
+#define HARDRPG_VERSION_TAG "v0.7.5-alpha"
+#define HARDRPG_APP_VER "00.75"
+#define HARDRPG_RELEASE_UTC "2026-12-14"
 namespace hardrpg {
 // "What's new", shown once on the first start after updating to this
 // version (UI::offerNews). Markdown as in the release notes; empty = none.
-static const char *const releaseNewsHeadline = "Fear & Hunger, Look Outside and more MV / MZ games";
-static const char *const releaseNews = R"(HardRPG now plays RPG Maker MV and MZ games, in early alpha: games like Fear & Hunger, Termina, The Coffin of Andy and Leyley and Look Outside. This is the first version with them, and your reports decide which games get fixed first.
+static const char *const releaseNewsHeadline = "Faster MV / MZ games and 14 game fixes";
+static const char *const releaseNews = R"(MV and MZ games now draw on their own CPU core, start faster and use less memory. Fear & Hunger 1 and 2 battles and menus are faster.
 
-## Try one
+## Now working
 
-- **Copy the whole game folder** into ux0:/data/hardrpg/games/ like any other game, with no MV or MZ subfolder. For example: ux0:/data/hardrpg/games/Fear & Hunger/www/ (MV) or ux0:/data/hardrpg/games/Look Outside/index.html (MZ). No RTP is needed.
-- **Find it in the library** in the new MV and MZ tabs (L / R).
+- Idol of Fear, Your Turn To Die (tap to click), Noelle Does Her Best!, older MV games and Harem in Another World
+- Vitamin Quest 2ND Attract, Princess of Zeven, Kodachi, Bible Violet, Demoness Litty and Didnapper
+- Pokémon Iberia, Reborn and Nova start
 
-## Tested so far
+## Also new
 
-- Fear & Hunger, Fear & Hunger 2: Termina
-- The Coffin of Andy and Leyley
-- Felvidek, Trench Face
-- Look Outside, Saihate Station
-
-They start and play, but none has been played to the end yet.
-
-## Expect problems
-
-- Busy maps and battles can run below 60 fps.
-- Big maps and pictures can pause the game while they load.
-- Some plugins may not work yet.
-
-## Help get your game working
-
-- **Tried an MV or MZ game?** Report it, even if it runs well: github.com/Asukate/mkxp-z-vita/issues, then "MV / MZ game report". Say the game's name and version and what happened. A save helps a lot.
-- **When a game stops,** HardRPG shows the error back in the library. Settings, Game error history, then Square exports it as a file to attach.
+- HardRPG's menus confirm with the button your Vita uses (Circle or Cross)
+- A CPU speed setting in Settings
+- VX Ace games start faster
 
 This shows once. The full notes for this version are in About.)";
 static const char *const releaseNotes[] = {
-    "0.7.0 Alpha - " HARDRPG_RELEASE_UTC,
+    "0.7.5 Alpha - " HARDRPG_RELEASE_UTC,
+    "- Faster MV and MZ games (#46 #59)",
+    "- MV/MZ fixes (#44 #47 #49 #50 #63)",
+    "- VX Ace fixes (#51 #52 #53 #54 #55)",
+    "- Didnapper videos, big pictures (#57)",
+    "- Pokemon Iberia, Reborn, Nova start",
+    "- Menus follow Circle/Cross (#56)",
+    "- Faster VX Ace start, CPU setting",
+    "",
+    "0.7.0 Alpha - 2026-12-06",
     "- MV and MZ games (early alpha)",
     "- Japanese font text fixed (#41)",
     "- King Exit 3.0.0j starts (#42)",

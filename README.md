@@ -224,18 +224,16 @@ A font included in the game's own `Fonts` folder always comes first.
 > HardRPG is in alpha. Many games play well, some have problems, and a few do
 > not start. Check the [compatibility list](docs/COMPATIBILITY.md) for your game.
 
-**0.7.0 Alpha** is the current release. New in 0.7.0:
+**0.7.5 Alpha** is the current release. New in 0.7.5:
 
-- **RPG Maker MV and MZ games (early alpha):** they start from the same library, with the in-game menu, cheats, controls, keyboard, crash rescue and fast forward. Expect slowdowns and loading pauses. Tried one? [Report it](https://github.com/Asukate/mkxp-z-vita/issues/new?template=00-mv-mz-game.yml), even when it runs well: every report helps get more games working.
-- **Japanese text:** fonts with bitmap strikes no longer draw striped text, a game's own `.ttc` fonts load, and Japanese text in a font without Japanese still shows ([#41](https://github.com/Asukate/mkxp-z-vita/issues/41)).
-- **King Exit 3.0.0j** and other games with an older Langscore translation start ([#42](https://github.com/Asukate/mkxp-z-vita/issues/42)).
-- **Smoother battles** in BLACK SOULS II, N.P.C. Dreams and other VX Ace games with ATB or many phases.
-- **Resume from crash** shows a picture of the moment it returns to.
-- **Exit Fate** has been played start to finish on the Vita ([#40](https://github.com/Asukate/mkxp-z-vita/issues/40)).
+- **Faster MV and MZ games:** drawing runs on its own CPU core, games start faster and use less memory. Fear & Hunger 1 and 2 battles and menus are faster.
+- **More games work:** Idol of Fear, Your Turn To Die (the touchscreen works as a mouse), Noelle Does Her Best!, older MV games, Harem in Another World, Vitamin Quest 2ND Attract, Princess of Zeven, Kodachi, Bible Violet, Demoness Litty, Didnapper and Pokémon Iberia, Reborn and Nova.
+- **Circle or Cross:** the launcher and HardRPG's menus in every engine confirm with the button your Vita uses ([#56](https://github.com/Asukate/mkxp-z-vita/issues/56)).
+- **Faster VX Ace starts** and a CPU speed setting.
 
-Full list: [0.7.0 release notes](docs/RELEASE-NOTES-0.7.0.md).
+Full list: [0.7.5 release notes](docs/RELEASE-NOTES-0.7.5.md).
 
-Older versions: [0.6.2](docs/RELEASE-NOTES-0.6.2.md) · [0.6.1](docs/RELEASE-NOTES-0.6.1.md) · [0.6.0](docs/RELEASE-NOTES-0.6.0.md) · [0.5.3](docs/RELEASE-NOTES-0.5.3.md) · [0.5.2](docs/RELEASE-NOTES-0.5.2.md) ·
+Older versions: [0.7.0](docs/RELEASE-NOTES-0.7.0.md) · [0.6.2](docs/RELEASE-NOTES-0.6.2.md) · [0.6.1](docs/RELEASE-NOTES-0.6.1.md) · [0.6.0](docs/RELEASE-NOTES-0.6.0.md) · [0.5.3](docs/RELEASE-NOTES-0.5.3.md) · [0.5.2](docs/RELEASE-NOTES-0.5.2.md) ·
 [0.5.1](docs/RELEASE-NOTES-0.5.1.md) · [0.5.0](docs/RELEASE-NOTES-0.5.0.md) ·
 [0.4.9](docs/RELEASE-NOTES-0.4.9.md) · [0.4.8](docs/RELEASE-NOTES-0.4.8.md) ·
 [0.4.7](docs/RELEASE-NOTES-0.4.7.md) · [0.4.6](docs/RELEASE-NOTES-0.4.6.md) ·
