@@ -3525,6 +3525,157 @@ module HardRPGLonaMenuPages
   end
 end
 
+# LonaRPG's Menu_Traits builds 81 individual 26x26 bitmaps (59 of them blank) plus 5 basic-trait
+# bitmaps by blitting from Iconset/32px_iconset on every menu open (~570 ms on Vita). Borrow the
+# cached sheets with src_rect instead, and draw acquired-trait check badges on lightweight overlay
+# sprites so zero per-icon bitmaps are allocated or blitted.
+module HardRPGLonaMenuTraits
+  FILE = '182_menu_04traits_2_UI.rb'
+  CHECKS = {
+    create_basic_trait_list: [14, 2808498315],
+    create_gift_trait_list:  [23, 4250287849],
+    refresh_trait_icon:      [27, 1878781118],
+    dispose:                 [29, 1152389051]
+  }.freeze
+
+  module Fast
+    def create_basic_trait_list
+      @mouse_basic_trait_rect = []
+      sheet = Cache.system('32px_iconset')
+      @basic_trait_icons = Array.new(@basic_trait_list.size) do |index|
+        trait_id = @basic_trait_list[index][0]
+        spr = Sprite.new(@viewport)
+        spr.bitmap = sheet
+        spr.src_rect.set(trait_id % 8 * 32, trait_id / 8 * 32, 32, 32)
+        bx = 156 + 8 + 33 * index
+        by = 38
+        spr.x = bx + 2
+        spr.y = by + 2
+        spr.visible = true
+        @mouse_basic_trait_rect << [bx, by, 36, 36]
+        spr
+      end
+    end
+
+    def create_gift_trait_list
+      @mouse_gift_trait_rect = []
+      @__hrpg_gift_badges = {}
+      iconset = Cache.system('Iconset')
+      @gift_trait_icons = Array.new(@gift_traits.size) do |index|
+        trait_id = @gift_traits[index]
+        next if trait_id.nil?
+        spr = Sprite.new(@viewport)
+        gx = 365 + index % 9 * 26
+        gy = 67 + (index / 9 * 26)
+        @mouse_gift_trait_rect << [gx, gy, 26, 26]
+        if trait_id == @blank_trait_state_id
+          spr.x = gx
+          spr.y = gy
+          spr.visible = false
+        else
+          icon_index = trait_id.is_a?(String) ? $data_StateName[trait_id].icon_index : 0
+          if icon_index.is_a?(String)
+            spr.bitmap = Cache.normal_bitmap(icon_index)
+            spr.src_rect.set(0, 0, 24, 24)
+          else
+            spr.bitmap = iconset
+            spr.src_rect.set(icon_index % 16 * 24, icon_index / 16 * 24, 24, 24)
+          end
+          spr.x = gx + 1
+          spr.y = gy + 1
+        end
+        spr
+      end
+      @gift_trait_icons
+    end
+
+    def refresh_trait_icon
+      trait_addable_list = @actor.gift_trait_addable_list(@gift_trait_selected)
+      @__hrpg_gift_badges ||= {}
+      iconset = nil
+      @gift_trait_icons.each_with_index do |spr, index|
+        gift_trait_id = @gift_traits[index]
+        next if spr.nil? || gift_trait_id == @blank_trait_state_id
+        trait_id = gift_trait_id
+        case trait_addable_list[trait_id]
+        when 0
+          spr.blend_type = 0
+          spr.opacity = 255
+        when 1
+          spr.blend_type = 0
+          spr.opacity = 128
+        when 2
+          spr.blend_type = 2
+          spr.opacity = 50
+        when 3
+          spr.blend_type = 1
+          spr.opacity = 255
+        when 4
+          spr.blend_type = 1
+          spr.opacity = 128
+        end
+        if @actor.state_stack(trait_id) >= 1
+          badge = @__hrpg_gift_badges[index]
+          unless badge
+            iconset ||= Cache.system('Iconset')
+            badge = Sprite.new(@viewport)
+            badge.bitmap = iconset
+            badge.src_rect.set(657 % 16 * 24, 657 / 16 * 24, 24, 24)
+            badge.x = spr.x
+            badge.y = spr.y
+            badge.z = spr.z + 1
+            @__hrpg_gift_badges[index] = badge
+          end
+          badge.blend_type = spr.blend_type
+          badge.opacity = spr.opacity
+          badge.visible = true
+        elsif (badge = @__hrpg_gift_badges[index])
+          badge.visible = false
+        end
+      end
+    end
+
+    def dispose
+      @basic_trait_screen.bitmap.dispose if @basic_trait_screen && @basic_trait_screen.bitmap && !@basic_trait_screen.bitmap.disposed?
+      @basic_trait_screen.dispose if @basic_trait_screen && !@basic_trait_screen.disposed?
+      @accept_sprite_red.bitmap.dispose
+      @accept_sprite_red.dispose
+      @accept_sprite_green.bitmap.dispose
+      @accept_sprite_green.dispose
+      @back.bitmap.dispose
+      @back.dispose
+      @total_point_sprite.bitmap.dispose
+      @total_point_sprite.dispose
+      @info_panel.bitmap.dispose
+      @info_panel.dispose
+      @local_cursor.dispose
+      @gift_flashing.each { |f| f.dispose if f.respond_to?(:dispose) }
+      (@__hrpg_gift_badges || {}).each_value { |b| b.dispose unless b.disposed? }
+      @gift_trait_icons.each { |gt_icon| gt_icon.dispose if gt_icon }
+      @basic_trait_icons.each { |bt_icon| bt_icon.dispose if bt_icon }
+      Menu_ContentBase.instance_method(:dispose).bind(self).call
+    end
+  end
+
+  @status = nil
+  class << self
+    attr_reader :status
+
+    def install
+      return if @status
+      return unless defined?(SceneManager) && (SceneManager.scene rescue nil)
+      @status = 'off'
+      return unless defined?(Menu_Traits) && defined?(HardRPGLonaHotkeys)
+      bad = CHECKS.find { |n, (c, crc)| !HardRPGLonaHotkeys.lines_ok?(Menu_Traits, n, FILE, c, crc) }
+      return @status = "off (#{bad[0]})" if bad
+      Menu_Traits.send(:prepend, Fast)
+      @status = 'on'
+    rescue StandardError => e
+      @status = "off (#{e.class})"
+    end
+  end
+end
+
 # LonaRPG's periodic 60-frame Game_Actor#refresh and per-step HUD skill_sealed? checks re-parse
 # every equipment item's note text via ItemConfigs#lona_effect, rebuild feature_objects.uniq
 # dozens of times per frame while equips and states have not changed, and allocate sorted item
@@ -3701,6 +3852,7 @@ class << Graphics
     HardRPGLonaInput.install unless HardRPGLonaInput.status
     HardRPGLonaSaveList.install unless HardRPGLonaSaveList.status
     HardRPGLonaMenuPages.install unless HardRPGLonaMenuPages.status
+    HardRPGLonaMenuTraits.install unless HardRPGLonaMenuTraits.status
     if !HardRPGRefreshFilter.status && defined?(SceneManager) && defined?(Scene_Map) &&
        (SceneManager.scene.is_a?(Scene_Map) rescue false)
       HardRPGRefreshFilter.install

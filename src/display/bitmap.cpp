@@ -2190,11 +2190,16 @@ static bool parkable(const BitmapPrivate *p)
 
 /* At most this much RAM for compressed copies; a copy may be at most
  * 1/copyRatio of the image (part sheets are mostly transparent). */
-constexpr size_t copyBudget = 24u << 20;
+constexpr size_t copyBudget = 28u << 20;
 constexpr size_t copyRatio = 3;
 /* Images that do not compress (tilesets, opaque sheets) are kept as they
  * are, within the same budget, while the C heap keeps this much free. */
 constexpr size_t rawHeapFloor = 24u << 20;
+/* vitaGL defers reclaiming freed texture memory until the next frame swap.
+ * Track bytes parked or trimmed in the current and previous frame so
+ * repeated checks before a swap do not over-park active textures. */
+static size_t pendingFreeCur = 0;
+static size_t pendingFreePrev = 0;
 
 static size_t heapFree()
 {
@@ -2445,6 +2450,7 @@ static size_t park(BitmapPrivate *p)
     stats.parkedBytes += bytes;
     ++parkedCount;
     parkedBytes += bytes;
+    pendingFreeCur += bytes;
     return bytes;
 }
 
@@ -2745,9 +2751,19 @@ void Bitmap::releaseReusedImages()
 size_t Bitmap::parkForRoom(size_t wantFree, unsigned minIdleFrames)
 {
 #ifdef __vita__
-    return Park::parkIdle(vitaGraphicsFreeBytes(), wantFree, minIdleFrames, minIdleFrames);
+    return Park::parkIdle(vitaGraphicsFreeBytes() + Park::pendingFreeCur + Park::pendingFreePrev,
+                          wantFree, minIdleFrames, minIdleFrames);
 #else
     (void)wantFree; (void)minIdleFrames;
+    return 0;
+#endif
+}
+
+size_t Bitmap::pendingGraphicsFreeBytes()
+{
+#ifdef __vita__
+    return Park::pendingFreeCur + Park::pendingFreePrev;
+#else
     return 0;
 #endif
 }
@@ -2759,11 +2775,12 @@ bool Bitmap::trimReusedImages(size_t wantFree)
     /* Freed outright: TexPool would only cache the textures again. vitaGL
      * may hand the storage back only after the frame, so count what was
      * let go instead of reading the free figure again. */
-    size_t freeNow = vitaGraphicsFreeBytes();
+    size_t freeNow = vitaGraphicsFreeBytes() + Park::pendingFreeCur + Park::pendingFreePrev;
     while (!reusedImages.empty() && freeNow < wantFree)
     {
         auto last = std::prev(reusedImages.end());
         freeNow += last->bytes;
+        Park::pendingFreeCur += last->bytes;
         reusedBytes -= last->bytes;
         shState->texPool().releaseUncached(last->tex);
         reusedImages.erase(last);
@@ -2806,7 +2823,7 @@ void texMakeRoom(size_t bytes)
         Bitmap::trimReusedImages(bytes + reuseMemFloor);
     /* Then images not used this frame or the last (see "Parked file
      * images"); the pool figure lags frees, so count what was parked. */
-    const size_t freeNow = vitaGraphicsFreeBytes();
+    const size_t freeNow = vitaGraphicsFreeBytes() + Park::pendingFreeCur + Park::pendingFreePrev;
     if (freeNow < bytes + (8u << 20))
     {
         const size_t parked = Park::parkIdle(freeNow, bytes + (16u << 20), 2, 2);
@@ -7334,9 +7351,11 @@ void Bitmap::frameTick()
     if (!(cpuFrame & 7))
         trimReusedForKernel();
 #ifdef __vita__
+    Park::pendingFreePrev = Park::pendingFreeCur;
+    Park::pendingFreeCur = 0;
     if ((cpuFrame & 15) == 8)
     {
-        const size_t freeNow = vitaGraphicsFreeBytes();
+        const size_t freeNow = vitaGraphicsFreeBytes() + Park::pendingFreePrev;
         if (freeNow < Park::lowFree)
             Park::parkIdle(freeNow, Park::targetFree, Park::idleFrames, Park::idleShownFrames);
     }

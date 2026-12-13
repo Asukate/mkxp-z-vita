@@ -330,25 +330,30 @@ void vitaGpuPressureSafePoint(const char *phase)
   } else if (phase[0] == 'g' && (++frames & 7)) {
     return;
   }
-  size_t freeBytes = vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM);
+  size_t freeBytes = vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM) +
+                     Bitmap::pendingGraphicsFreeBytes();
   if (freeBytes < lowWater) {
     /* Kept images for reuse go before any collection. */
     GFX_LOCK;
     bool trimmed = Bitmap::trimReusedImages(lowWater + step);
+    freeBytes = vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM) +
+                Bitmap::pendingGraphicsFreeBytes();
     /* Then idle file images are parked: milliseconds, where a full
      * collection of a large game costs about a second. */
-    if (vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM) < lowWater &&
-        Bitmap::parkForRoom(lowWater + step, 30))
+    if (freeBytes < lowWater && Bitmap::parkForRoom(lowWater + step, 30)) {
       trimmed = true;
+      freeBytes = vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM) +
+                  Bitmap::pendingGraphicsFreeBytes();
+    }
     /* Still short: images idle a few frames too; restoring one costs a few
      * milliseconds against about a second for the collection. */
-    if (vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM) < lowWater &&
-        Bitmap::parkForRoom(lowWater, 3))
+    if (freeBytes < lowWater && Bitmap::parkForRoom(lowWater, 3)) {
       trimmed = true;
+      freeBytes = vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM) +
+                  Bitmap::pendingGraphicsFreeBytes();
+    }
     GFX_UNLOCK;
-    if (trimmed)
-      freeBytes = vglMemFree(VGL_MEM_VRAM) + vglMemFree(VGL_MEM_RAM);
-    if (freeBytes >= lowWater) ++g_pgc.parkSaved;
+    if (trimmed && freeBytes >= lowWater) ++g_pgc.parkSaved;
   }
   if (freeBytes > ceiling) ceiling = freeBytes;
   if (freeBytes >= lowWater) return;
