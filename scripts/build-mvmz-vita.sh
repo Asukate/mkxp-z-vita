@@ -87,6 +87,27 @@ python3 "$ROOT/tests/vita-launcher-threading.py" arm-vita-eabi-nm "$B/vita_runti
 # relative one (set V8_BUILD_PREFIX to the folder that holds v8/).
 mkdir -p "$WS/runtime" "$WS/assets"
 arm-vita-eabi-strip -g "$B/vita_runtime_vita.elf" -o "$B/mvmz.stripped.elf"
+# vita-elf-create needs room for its module info between the end of the code
+# segment and the 64 KB-aligned data segment (see MVMZ_TEXT_PAD). If the code
+# happens to end too close to that boundary, pad it past the boundary.
+GAP=$(python3 - "$B/mvmz.stripped.elf" <<'PY'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+phoff, = struct.unpack_from('<I', d, 28); phentsize, phnum = struct.unpack_from('<HH', d, 42)
+loads = []
+for i in range(phnum):
+    t, off, va, pa, fs, ms, fl, al = struct.unpack_from('<8I', d, phoff + i * phentsize)
+    if t == 1: loads.append((va, ms, fl))
+code = [l for l in loads if l[2] & 1][0]; data = [l for l in loads if not l[2] & 1][0]
+print(data[0] - (code[0] + code[1]))
+PY
+)
+if (( GAP < 8192 )); then
+    echo "code segment ends $GAP bytes before the data segment; padding by $((GAP + 8192))"
+    cmake -S "$M/runtime" -B "$B" -DMVMZ_TEXT_PAD=$((GAP + 8192))
+    cmake --build "$B" --target vita_runtime_vita.elf --parallel "$JOBS"
+    arm-vita-eabi-strip -g "$B/vita_runtime_vita.elf" -o "$B/mvmz.stripped.elf"
+fi
 vita-elf-create "$B/mvmz.stripped.elf" "$B/mvmz.velf"
 if [[ -n "${V8_BUILD_PREFIX:-}" ]]; then
     python3 - "$B/mvmz.velf" "${V8_BUILD_PREFIX%/}/" <<'PY'

@@ -255,6 +255,20 @@ if(VITA)
         src/vita_main.cpp
         $<$<STREQUAL:${JS_ENGINE},V8>:src/vita_v8_sync_wrap.cpp>
     )
+    # vita-elf-create appends ~4 KB of module info after the code segment,
+    # which ld ends wherever the code does; the data segment starts at the
+    # next 64 KB boundary. When the code ends just short of that boundary
+    # there is no room, so build-mvmz-vita.sh relinks with this many bytes
+    # of read-only padding to move the data segment one boundary further.
+    set(MVMZ_TEXT_PAD 0 CACHE STRING "Read-only bytes added so vita-elf-create has room after the code segment")
+    if(MVMZ_TEXT_PAD GREATER 0)
+        set(_pad_src ${CMAKE_BINARY_DIR}/mvmz_text_pad.c)
+        file(WRITE ${_pad_src}
+            "__attribute__((used)) const unsigned char hrpg_mvmz_text_pad[${MVMZ_TEXT_PAD}] = {1};\n")
+        target_sources(vita_runtime_vita.elf PRIVATE ${_pad_src})
+        # Referenced so --gc-sections keeps it.
+        target_link_options(vita_runtime_vita.elf PRIVATE -Wl,-u,hrpg_mvmz_text_pad)
+    endif()
     target_include_directories(vita_runtime_vita.elf PRIVATE
         ${CMAKE_SOURCE_DIR}/third_party/vitashark
         ${VITASDK}/arm-vita-eabi/include
