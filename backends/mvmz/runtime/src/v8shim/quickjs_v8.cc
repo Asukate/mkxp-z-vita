@@ -23,6 +23,7 @@
 #if defined(__vita__) || defined(VITA)
 #include <psp2/io/fcntl.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 #else
 #include <time.h>
 #endif
@@ -793,18 +794,14 @@ JSRuntime *JS_NewRuntime(void)
     if (g_rt) return nullptr;   // one isolate per process
     if (!g_platform) {
 #if defined(__vita__) || defined(VITA)
-        // No memory reducer: it starts a GC once allocation calms down (right
-        // after a map loads), and at a few ms of marking per frame that pass
-        // runs for a minute of play with V8's write barriers on.
-        // Vita's sceKernelOpenVMDomain is exclusive to the main thread, so V8
-        // must stay --single-threaded. Keep compiled bytecode & Sparkplug code
-        // across GCs so map/menu transitions do not reset FPS to single digits.
-        // Cap JIT at Maglev (--max-opt=2) with balanced tier-up thresholds so
-        // genuinely hot per-frame functions compile once after feedback
-        // stabilizes (avoiding deopt-recompile storms on menus/battles) while
-        // cold one-shot handlers stay in Sparkplug baseline. Cap young-gen
-        // semi-space at 2 MB so single-threaded Scavenges stay short instead
-        // of growing to 8 MB and pausing for 150-460 ms.
+        // Pin the main V8 game thread exclusively to Core 0; all background
+        // engine threads (audio, image decode, XHR, logging, input) are pinned
+        // to Cores 1 and 2 so Core 0 is never preempted mid-frame.
+        // Vita's sceKernelOpenVMDomain is exclusive to a single thread, so V8
+        // stays --single-threaded with Maglev (--max-opt=2) and 2 MB young gen.
+        int mainAffRc = sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_0);
+        logf("[v8-main] pinned tid=0x%x core=0 aff_rc=%d",
+             (unsigned)sceKernelGetThreadId(), mainAffRc);
         std::string flags = "--single-threaded --expose-gc --no-memory-reducer "
                             "--no-flush-bytecode --no-flush-baseline-code "
                             "--max-opt=2 --max-semi-space-size=2 "

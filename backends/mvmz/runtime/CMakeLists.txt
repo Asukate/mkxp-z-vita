@@ -352,6 +352,7 @@ if(VITA)
             -Wl,--wrap=_ZN2v84base9SemaphoreD2Ev
             -Wl,--wrap=_ZN2v84base9Semaphore6SignalEv
             -Wl,--wrap=_ZN2v84base9Semaphore4WaitEv
+            -Wl,--wrap=_ZN2v84base9Semaphore7WaitForERKNS0_9TimeDeltaE
         )
     endif()
     target_compile_definitions(vita_runtime_vita.elf PRIVATE VITA)

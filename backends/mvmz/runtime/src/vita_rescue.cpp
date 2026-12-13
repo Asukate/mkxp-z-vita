@@ -200,6 +200,7 @@ bool commitFiles(const std::string &base,
 }
 
 void *writerThreadMain(void *) {
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_1);
     sceKernelChangeThreadPriority(0, 180);
     for (;;) {
         PendingJob job;

@@ -3706,6 +3706,7 @@ static size_t g_bgEncImgInFlight = 0;
 static bool g_bgJsonInFlight = false;
 
 static void *bgAudioXhrWorkerEntry(void *) {
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_1);
     sceKernelChangeThreadPriority(0, 175);
     for (;;) {
         if (g_bgAudXhrSema >= 0) sceKernelWaitSema(g_bgAudXhrSema, 1, nullptr);
@@ -4571,7 +4572,10 @@ static void runBgImageJob(BgImageJob *job) {
     }
 }
 
-static void *bgImageWorkerEntry(void *) {
+static void *bgImageWorkerEntry(void *arg) {
+    const int workerIdx = (int)(intptr_t)arg;
+    sceKernelChangeThreadCpuAffinityMask(
+        0, workerIdx == 0 ? SCE_KERNEL_CPU_MASK_USER_1 : SCE_KERNEL_CPU_MASK_USER_2);
     sceKernelChangeThreadPriority(0, 175);
     for (;;) {
         if (g_bgImgDoneSema >= 0) sceKernelWaitSema(g_bgImgDoneSema, 1, nullptr);
@@ -4610,7 +4614,7 @@ static void ensureBgImageWorkers() {
     pthread_attr_setstacksize(&attr, 256 * 1024);
     for (int i = 0; i < 2; ++i) {
         pthread_t th{};
-        if (pthread_create(&th, &attr, bgImageWorkerEntry, nullptr) == 0) {
+        if (pthread_create(&th, &attr, bgImageWorkerEntry, (void *)(intptr_t)i) == 0) {
             pthread_detach(th);
         }
     }
@@ -5379,6 +5383,7 @@ static bool g_bgAudStarted = false;
 static int g_pendingBgm = 0; // JS thread only
 
 static void *bgAudioWorkerEntry(void *) {
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_2);
     sceKernelChangeThreadPriority(0, 175);
     for (;;) {
         if (g_bgAudSema >= 0) sceKernelWaitSema(g_bgAudSema, 1, nullptr);
@@ -8520,6 +8525,10 @@ static bool g_prefetchRunning = false;
 static pthread_t g_prefetchThread{};
 
 static void *scriptPrefetchWorker(void *) {
+#ifdef VITA
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_1);
+    sceKernelChangeThreadPriority(0, 178);
+#endif
     for (;;) {
         std::string path;
         {

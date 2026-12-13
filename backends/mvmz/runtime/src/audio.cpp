@@ -818,9 +818,9 @@ static uint32_t decodeStreamChunk(StreamStore &st, StreamRing &ring,
 }
 
 static void streamDecodeThread() {
-    // Priority 140: above JS main thread (160) so heavy JS/GC pauses never
-    // starve stream prefill, below real-time mixer thread (120) so decoding
-    // never preempts sceAudioOutOutput().
+    // Pin to Core 2 so high-priority OGG streaming never preempts Core 0's V8
+    // game frame. Priority 140 stays below real-time mixer (120) on Core 2.
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_2);
     sceKernelChangeThreadPriority(0, 140);
     std::vector<int16_t> scratch(2048 * kChannels);
     logf("[audio-stream] background decoder thread up (ring=%u frames)\n",
@@ -925,8 +925,9 @@ static void *streamDecodeThreadEntry(void *) {
 }
 
 void mixerThread() {
-    // Run the real-time audio mixer slightly above the JS main thread (160)
-    // so heavy frames or GC pauses never starve sceAudioOutOutput().
+    // Pin real-time audio mixer to Core 2 at priority 120 so it never starves
+    // sceAudioOutOutput() AND never preempts Core 0's V8 game thread.
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_2);
     sceKernelChangeThreadPriority(0, 120);
     std::vector<int16_t> buffer(kGrainSamples * kChannels);
     std::vector<int16_t> moviePcm;

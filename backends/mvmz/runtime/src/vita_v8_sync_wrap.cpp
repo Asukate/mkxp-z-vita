@@ -29,8 +29,12 @@ inline uint32_t currentThreadTag16() {
 }
 
 inline void lockWord(uint32_t *w) {
+    for (int spin = 0; spin < 32; ++spin) {
+        if (__atomic_exchange_n(w, 1u, __ATOMIC_ACQUIRE) == 0u) return;
+        __asm__ volatile("yield" ::: "memory");
+    }
     while (__atomic_exchange_n(w, 1u, __ATOMIC_ACQUIRE) != 0u) {
-        sceKernelDelayThread(100);
+        sceKernelDelayThread(50);
     }
 }
 
@@ -83,6 +87,7 @@ void *__wrap__ZN2v84base14RecursiveMutexD2Ev(void *self) { return self; }
 void __wrap__ZN2v84base14RecursiveMutex4LockEv(void *self) {
     uint32_t *w = static_cast<uint32_t *>(self);
     const uint32_t me = currentThreadTag16();
+    int spin = 0;
     for (;;) {
         uint32_t cur = __atomic_load_n(w, __ATOMIC_RELAXED);
         if (cur == 0u) {
@@ -94,8 +99,11 @@ void __wrap__ZN2v84base14RecursiveMutex4LockEv(void *self) {
         } else if ((cur >> 16) == me) {
             __atomic_store_n(w, cur + 1u, __ATOMIC_RELAXED);
             return;
+        } else if (spin < 32) {
+            ++spin;
+            __asm__ volatile("yield" ::: "memory");
         } else {
-            sceKernelDelayThread(100);
+            sceKernelDelayThread(50);
         }
     }
 }
@@ -142,6 +150,7 @@ void *__wrap__ZN2v84base11SharedMutexD2Ev(void *self) { return self; }
 
 void __wrap__ZN2v84base11SharedMutex10LockSharedEv(void *self) {
     int32_t *w = static_cast<int32_t *>(self);
+    int spin = 0;
     for (;;) {
         int32_t cur = __atomic_load_n(w, __ATOMIC_RELAXED);
         if (cur >= 0) {
@@ -149,8 +158,11 @@ void __wrap__ZN2v84base11SharedMutex10LockSharedEv(void *self) {
                                             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
                 return;
             }
+        } else if (spin < 32) {
+            ++spin;
+            __asm__ volatile("yield" ::: "memory");
         } else {
-            sceKernelDelayThread(100);
+            sceKernelDelayThread(50);
         }
     }
 }
@@ -173,13 +185,19 @@ bool __wrap__ZN2v84base11SharedMutex13TryLockSharedEv(void *self) {
 
 void __wrap__ZN2v84base11SharedMutex13LockExclusiveEv(void *self) {
     int32_t *w = static_cast<int32_t *>(self);
+    int spin = 0;
     for (;;) {
         int32_t expected = 0;
         if (__atomic_compare_exchange_n(w, &expected, -1, false,
                                         __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
             return;
         }
-        sceKernelDelayThread(100);
+        if (spin < 32) {
+            ++spin;
+            __asm__ volatile("yield" ::: "memory");
+        } else {
+            sceKernelDelayThread(50);
+        }
     }
 }
 
@@ -220,8 +238,15 @@ void __wrap__ZN2v84base17ConditionVariable4WaitEPNS0_5MutexE(void *self, void *m
     uint32_t *mu = static_cast<uint32_t *>(mutex);
     const uint32_t snap = __atomic_load_n(gen, __ATOMIC_ACQUIRE);
     unlockWord(mu);
+    for (int spin = 0; spin < 8; ++spin) {
+        if (__atomic_load_n(gen, __ATOMIC_ACQUIRE) != snap) {
+            lockWord(mu);
+            return;
+        }
+        __asm__ volatile("yield" ::: "memory");
+    }
     while (__atomic_load_n(gen, __ATOMIC_ACQUIRE) == snap) {
-        sceKernelDelayThread(500);
+        sceKernelDelayThread(250);
     }
     lockWord(mu);
 }
@@ -268,6 +293,7 @@ void __wrap__ZN2v84base9Semaphore6SignalEv(void *self) {
 
 void __wrap__ZN2v84base9Semaphore4WaitEv(void *self) {
     int32_t *w = static_cast<int32_t *>(self);
+    int spin = 0;
     for (;;) {
         int32_t cur = __atomic_load_n(w, __ATOMIC_RELAXED);
         if (cur > 0) {
@@ -275,8 +301,38 @@ void __wrap__ZN2v84base9Semaphore4WaitEv(void *self) {
                                             __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
                 return;
             }
+        } else if (spin < 8) {
+            ++spin;
+            __asm__ volatile("yield" ::: "memory");
         } else {
-            sceKernelDelayThread(500);
+            sceKernelDelayThread(250);
+        }
+    }
+}
+
+bool __wrap__ZN2v84base9Semaphore7WaitForERKNS0_9TimeDeltaE(
+    void *self, const void *relTimeDelta) {
+    int32_t *w = static_cast<int32_t *>(self);
+    const int64_t relUs = relTimeDelta ? *static_cast<const int64_t *>(relTimeDelta) : 0;
+    const uint64_t start = sceKernelGetProcessTimeWide();
+    int spin = 0;
+    for (;;) {
+        int32_t cur = __atomic_load_n(w, __ATOMIC_RELAXED);
+        if (cur > 0) {
+            if (__atomic_compare_exchange_n(w, &cur, cur - 1, false,
+                                            __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+                return true;
+            }
+            continue;
+        }
+        if (relUs <= 0 || (int64_t)(sceKernelGetProcessTimeWide() - start) >= relUs) {
+            return false;
+        }
+        if (spin < 8) {
+            ++spin;
+            __asm__ volatile("yield" ::: "memory");
+        } else {
+            sceKernelDelayThread(250);
         }
     }
 }

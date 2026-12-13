@@ -147,6 +147,7 @@ static void flushRuntimeLog(bool tryOnly) {
     g_logFlushBuf.clear();
 }
 static int logWriterThread(SceSize, void *) {
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_1);
     sceKernelChangeThreadPriority(0, 180);
     for (;;) {
         sceKernelDelayThread(100 * 1000);
@@ -2779,6 +2780,8 @@ static void flushPendingReleases() {
 // release follows on the next frame.
 static std::atomic<unsigned int> g_padSeenDown{0};
 static int padSamplerThread(SceSize, void *) {
+    sceKernelChangeThreadCpuAffinityMask(0, SCE_KERNEL_CPU_MASK_USER_1);
+    sceKernelChangeThreadPriority(0, 170);
     for (;;) {
         SceCtrlData pad;
         memset(&pad, 0, sizeof(pad));
