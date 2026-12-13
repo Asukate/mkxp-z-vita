@@ -1,3 +1,4 @@
+module Graphics; end
 # VX Ace QuickSkill resolves events during input. A self-stunned caster
 # falls through to the stock command selector even if the fight just ended.
 require_relative '../launcher/rgss_extensions'

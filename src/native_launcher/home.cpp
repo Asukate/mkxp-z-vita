@@ -350,7 +350,7 @@ std::string UI::entryKey(const Entry &e) const { return key(e.node.identity(mode
 
 bool UI::homeActive() const {
   return !welcome.active && focus == Focus::Home && page == Page::Home && !gameOptions && !browser && errorReport.empty() &&
-         releaseReport.empty() && missingRtp.empty() && missingKeyFolder.empty() && !controlsTesting;
+         releaseReport.empty() && missingRtp.empty() && missingKeyFolder.empty() && !controlsTesting && !powerConfirm;
 }
 
 std::vector<int> UI::engineTabs() const {

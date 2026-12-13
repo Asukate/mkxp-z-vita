@@ -57,7 +57,7 @@ struct InputFeedback {
     s.place = {u.home.target, long(u.home.zone), u.home.toolbarFocus, u.home.topFocus, u.home.panelFocus,
                u.setting, u.gameSetting, u.rtpSelected, u.browserSelected, u.engineFilter, u.aboutScroll,
                u.errorScroll, u.releaseScroll, u.artRow, u.controlPickKey, u.removeStep ? long(u.removeStep) : 0,
-               u.welcome.slide, u.welcome.languageFocus, u.cheatEditDigit, u.missingKeyRow};
+               u.welcome.slide, u.welcome.languageFocus, u.cheatEditDigit, u.missingKeyRow, u.powerConfirmRow};
     s.values = {u.home.view, u.startView, u.home.sort, u.home.direction, u.home.favouritesOnly, u.home.unplayedOnly,
                 long(u.home.hiddenEngines), u.blurAdult, u.automaticUpdates, long(u.favourites.size()),
                 u.artPick[0], u.artPick[1], u.artPick[2], u.menuSounds, u.themeMusic, u.effectsVolume,

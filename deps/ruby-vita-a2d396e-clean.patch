@@ -1,21 +1,8 @@
-diff --git a/configure.ac b/configure.ac
-index 67b3a23..7360536 100644
---- a/configure.ac
-+++ b/configure.ac
-@@ -2540,6 +2540,9 @@ AS_CASE([$coroutine_type], [yes|''], [
-         [*86-mingw*], [
-             coroutine_type=win32
-         ],
-+        [arm*-vita*], [
-+            coroutine_type=arm32
-+        ],
-         [arm*-linux*], [
-             coroutine_type=arm32
-         ],
 diff --git a/compile.c b/compile.c
+index 8338994..36c8430 100644
 --- a/compile.c
 +++ b/compile.c
-@@ -347,7 +347,13 @@
+@@ -347,7 +347,13 @@ static void iseq_add_setlocal(rb_iseq_t *iseq, LINK_ANCHOR *const seq, const NOD
  #define IS_LABEL(link) ((link)->type == ISEQ_ELEMENT_LABEL)
  #define IS_ADJUST(link) ((link)->type == ISEQ_ELEMENT_ADJUST)
  #define IS_TRACE(link) ((link)->type == ISEQ_ELEMENT_TRACE)
@@ -30,6 +17,20 @@ diff --git a/compile.c b/compile.c
  #define IS_NEXT_INSN_ID(link, insn) \
      ((link)->next && IS_INSN((link)->next) && IS_INSN_ID((link)->next, insn))
  
+diff --git a/configure.ac b/configure.ac
+index 67b3a23..7360536 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -2540,6 +2540,9 @@ AS_CASE([$coroutine_type], [yes|''], [
+         [*86-mingw*], [
+             coroutine_type=win32
+         ],
++        [arm*-vita*], [
++            coroutine_type=arm32
++        ],
+         [arm*-linux*], [
+             coroutine_type=arm32
+         ],
 diff --git a/cont.c b/cont.c
 index 4b18ddd..5d27bce 100644
 --- a/cont.c
@@ -374,11 +375,143 @@ index 38774cd..7f2580b 100644
      return target;
  }
  
+diff --git a/file.c b/file.c
+index 2d0f323..6881f4f 100644
+--- a/file.c
++++ b/file.c
+@@ -3368,9 +3368,26 @@ not_same_drive(VALUE path, int drive)
+ #endif
+ #endif
+ 
++#ifdef __vita__
++/* Newlib getcwd() returns mount paths such as ux0:/ and app0:/.
++ * Keep the prefix as part of the root when expanding Ruby load paths. */
++static size_t
++vita_mount_prefix_len(const char *path)
++{
++    const char *p = path;
++    if (!ISALPHA(*p)) return 0;
++    while (ISALNUM(*p)) p++;
++    return (*p == ':' && p[1] == '/') ? (size_t)(p + 1 - path) : 0;
++}
++#endif
++
+ static inline char *
+ skiproot(const char *path, const char *end, rb_encoding *enc)
+ {
++#ifdef __vita__
++    size_t prefix_len = vita_mount_prefix_len(path);
++    if (prefix_len < (size_t)(end - path)) path += prefix_len;
++#endif
+ #ifdef DOSISH_DRIVE_LETTER
+     if (path + 2 <= end && has_drive_letter(path)) path += 2;
+ #endif
+@@ -3388,7 +3405,7 @@ rb_enc_path_next(const char *s, const char *e, rb_encoding *enc)
+     return (char *)s;
+ }
+ 
+-#if defined(DOSISH_UNC) || defined(DOSISH_DRIVE_LETTER)
++#if defined(DOSISH_UNC) || defined(DOSISH_DRIVE_LETTER) || defined(__vita__)
+ #define skipprefix rb_enc_path_skip_prefix
+ #else
+ #define skipprefix(path, end, enc) (path)
+@@ -3396,6 +3413,10 @@ rb_enc_path_next(const char *s, const char *e, rb_encoding *enc)
+ char *
+ rb_enc_path_skip_prefix(const char *path, const char *end, rb_encoding *enc)
+ {
++#ifdef __vita__
++    size_t prefix_len = vita_mount_prefix_len(path);
++    if (prefix_len <= (size_t)(end - path)) return (char *)(path + prefix_len);
++#endif
+ #if defined(DOSISH_UNC) || defined(DOSISH_DRIVE_LETTER)
+ #ifdef DOSISH_UNC
+     if (path + 2 <= end && isdirsep(path[0]) && isdirsep(path[1])) {
+@@ -3709,8 +3730,14 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
+     char *buf, *p, *pend, *root;
+     size_t buflen, bdiff;
+     rb_encoding *enc, *fsenc = rb_filesystem_encoding();
++#ifdef __vita__
++    size_t mount_len;
++#endif
+ 
+     s = StringValuePtr(fname);
++#ifdef __vita__
++    mount_len = vita_mount_prefix_len(s);
++#endif
+     fend = s + RSTRING_LEN(fname);
+     enc = rb_enc_get(fname);
+     BUFINIT();
+@@ -3785,6 +3812,16 @@ rb_file_expand_path_internal(VALUE fname, VALUE dname, int abs_mode, int long_na
+ 	    s += 2;
+ 	}
+     }
++#endif
++#ifdef __vita__
++    else if (mount_len) {
++	BUFCHECK(bdiff + mount_len >= buflen);
++	memcpy(p, s, mount_len);
++	p += mount_len;
++	s += mount_len;
++	rb_str_set_len(result, mount_len);
++	rb_enc_associate(result, fs_enc_check(result, fname));
++    }
+ #endif
+     else if (!rb_is_absolute_path(s)) {
+ 	if (!NIL_P(dname)) {
+@@ -4425,7 +4462,11 @@ rb_check_realpath_internal(VALUE basedir, VALUE path, rb_encoding *origenc, enum
+     }
+ 
+     unresolved_path = rb_str_dup_frozen(path);
++#ifdef __vita__
++    if (!rb_is_absolute_path(RSTRING_PTR(unresolved_path)) && !NIL_P(basedir)) {
++#else
+     if (*RSTRING_PTR(unresolved_path) != '/' && !NIL_P(basedir)) {
++#endif
+         unresolved_path = rb_file_join(rb_assoc_new(basedir, unresolved_path));
+     }
+     if (origenc) unresolved_path = TO_OSPATH(unresolved_path);
+@@ -4765,6 +4806,9 @@ rb_file_dirname_n(VALUE fname, int n)
+ #ifdef DOSISH_UNC
+     if (root > name + 1 && isdirsep(*name))
+ 	root = skipprefix(name = root - 2, end, enc);
++#elif defined(__vita__)
++    if (root > name + 1 && isdirsep(*name))
++	name = root - 1;
+ #else
+     if (root > name + 1)
+ 	name = root - 1;
+@@ -6229,6 +6273,9 @@ rb_file_const(const char *name, VALUE value)
+ int
+ rb_is_absolute_path(const char *path)
+ {
++#ifdef __vita__
++    if (vita_mount_prefix_len(path)) return 1;
++#endif
+ #ifdef DOSISH_DRIVE_LETTER
+     if (has_drive_letter(path) && isdirsep(path[2])) return 1;
+ #endif
 diff --git a/gc.c b/gc.c
-index d77dc2c..ddf53b9 100644
+index d77dc2c..8de1dc6 100644
 --- a/gc.c
 +++ b/gc.c
-@@ -4997,7 +4997,20 @@ read_barrier_handler(uintptr_t address)
+@@ -4075,6 +4075,16 @@ gc_finalize_deferred(void *dmy)
+     ATOMIC_SET(finalizing, 0);
+ }
+ 
++#ifdef __vita__
++void
++rb_vita_gc_for_fd(void)
++{
++    rb_objspace_t *objspace = &rb_objspace;
++    garbage_collect(objspace, GPR_DEFAULT_REASON | GPR_FLAG_METHOD);
++    gc_finalize_deferred(objspace);
++}
++#endif
++
+ static void
+ gc_finalize_deferred_register(rb_objspace_t *objspace)
+ {
+@@ -4997,7 +5007,20 @@ read_barrier_handler(uintptr_t address)
      RB_VM_LOCK_LEAVE();
  }
  
@@ -400,6 +533,66 @@ index d77dc2c..ddf53b9 100644
  static LPTOP_LEVEL_EXCEPTION_FILTER old_handler;
  typedef void (*signal_handler)(int);
  static signal_handler old_sigsegv_handler;
+diff --git a/io.c b/io.c
+index 4ed4ee3..4a95c93 100644
+--- a/io.c
++++ b/io.c
+@@ -1012,9 +1012,21 @@ rb_io_read_check(rb_io_t *fptr)
+     return;
+ }
+ 
++#ifdef __vita__
++void rb_vita_gc_for_fd(void);
++#endif
++
+ int
+ rb_gc_for_fd(int err)
+ {
++#ifdef __vita__
++    if (err == EMFILE || err == ENFILE) {
++        /* A collection only queues IO finalizers. Run them before retrying
++         * the open against the Vita's small descriptor table. */
++        rb_vita_gc_for_fd();
++        return 1;
++    }
++#endif
+     if (err == EMFILE || err == ENFILE || err == ENOMEM) {
+ 	rb_gc();
+ 	return 1;
+@@ -1721,6 +1733,15 @@ io_binwrite(VALUE str, const char *ptr, long len, rb_io_t *fptr, int nosync)
+ # define MODE_BTMODE(a,b,c) ((fmode & FMODE_BINMODE) ? (b) : \
+                              (fmode & FMODE_TEXTMODE) ? (c) : (a))
+ 
++/* RGSS games were written against Windows Ruby's text reads. On the Vita
++ * use Ruby's streaming newline converter because newlib reads raw bytes.
++ * Binary mode and explicit newline options still take precedence. */
++#ifdef __vita__
++# define FILE_TEXT_READ_NEWLINE ECONV_UNIVERSAL_NEWLINE_DECORATOR
++#else
++# define FILE_TEXT_READ_NEWLINE ECONV_DEFAULT_NEWLINE_DECORATOR
++#endif
++
+ #define MODE_BTXMODE(a, b, c, d, e, f) ((fmode & FMODE_EXCL) ? \
+                                         MODE_BTMODE(d, e, f) : \
+                                         MODE_BTMODE(a, b, c))
+@@ -6331,7 +6352,7 @@ rb_io_extract_modeenc(VALUE *vmode_p, VALUE *vperm_p, VALUE opthash,
+ 
+     if (NIL_P(opthash)) {
+ 	ecflags = (fmode & FMODE_READABLE) ?
+-	    MODE_BTMODE(ECONV_DEFAULT_NEWLINE_DECORATOR,
++	    MODE_BTMODE(FILE_TEXT_READ_NEWLINE,
+ 			0, ECONV_UNIVERSAL_NEWLINE_DECORATOR) : 0;
+ #ifdef TEXTMODE_NEWLINE_DECORATOR_ON_WRITE
+ 	ecflags |= (fmode & FMODE_WRITABLE) ?
+@@ -6399,7 +6420,7 @@ rb_io_extract_modeenc(VALUE *vmode_p, VALUE *vperm_p, VALUE opthash,
+ 	    }
+ 	}
+ 	ecflags = (fmode & FMODE_READABLE) ?
+-	    MODE_BTMODE(ECONV_DEFAULT_NEWLINE_DECORATOR,
++	    MODE_BTMODE(FILE_TEXT_READ_NEWLINE,
+ 			0, ECONV_UNIVERSAL_NEWLINE_DECORATOR) : 0;
+ #ifdef TEXTMODE_NEWLINE_DECORATOR_ON_WRITE
+ 	ecflags |= (fmode & FMODE_WRITABLE) ?
 diff --git a/loadpath.c b/loadpath.c
 index b8969e6..df52412 100644
 --- a/loadpath.c
@@ -1142,6 +1335,38 @@ index 2ac3540..412b40b 100644
  
  typedef pthread_key_t native_tls_key_t;
  
+diff --git a/time.c b/time.c
+index 77f42fc..ed42bb2 100644
+--- a/time.c
++++ b/time.c
+@@ -705,7 +705,10 @@ rb_localtime_r(const time_t *t, struct tm *result)
+ 	if (tmp) *result = *tmp;
+     }
+ #endif
+-#if defined(HAVE_MKTIME) && defined(LOCALTIME_OVERFLOW_PROBLEM)
++/* Vita localtime_r uses the system RTC timezone, while newlib mktime
++ * uses its separate TZ state. Their round trip can differ for a valid time;
++ * localtime_r already rejects times the Vita RTC cannot represent. */
++#if defined(HAVE_MKTIME) && defined(LOCALTIME_OVERFLOW_PROBLEM) && !defined(__vita__)
+     if (result) {
+         long gmtoff1 = 0;
+         long gmtoff2 = 0;
+@@ -1477,10 +1480,12 @@ guess_local_offset(struct vtm *vtm_utc, int *isdst_ret, VALUE *zone_ret)
+         static int now_isdst = 0;
+         static VALUE now_zone;
+         if (now == 0) {
+-            VALUE zone;
++            /* Conversion may fail without assigning zone (for example when
++             * the platform RTC rejects a date). Keep a valid UTC fallback. */
++            VALUE zone = str_utc;
+             now = time(NULL);
+-            localtime_with_gmtoff_zone(&now, &tm, &now_gmtoff, &zone);
+-            now_isdst = tm.tm_isdst;
++            if (localtime_with_gmtoff_zone(&now, &tm, &now_gmtoff, &zone))
++                now_isdst = tm.tm_isdst;
+             zone = rb_fstring(zone);
+             rb_gc_register_mark_object(zone);
+             now_zone = zone;
 diff --git a/transient_heap.c b/transient_heap.c
 index c3df263..abfa180 100644
 --- a/transient_heap.c
@@ -1161,41 +1386,11 @@ index c3df263..abfa180 100644
  #endif
  #define TRANSIENT_HEAP_ALLOC_MAX   (1024 *    2       ) /* 2 KB */
  #define TRANSIENT_HEAP_BLOCK_NUM   (TRANSIENT_HEAP_TOTAL_SIZE / TRANSIENT_HEAP_BLOCK_SIZE)
-diff --git a/time.c b/time.c
---- a/time.c
-+++ b/time.c
-@@ -705,7 +705,10 @@
- 	if (tmp) *result = *tmp;
-     }
- #endif
--#if defined(HAVE_MKTIME) && defined(LOCALTIME_OVERFLOW_PROBLEM)
-+/* Vita localtime_r uses the system RTC timezone, while newlib mktime
-+ * uses its separate TZ state. Their round trip can differ for a valid time;
-+ * localtime_r already rejects times the Vita RTC cannot represent. */
-+#if defined(HAVE_MKTIME) && defined(LOCALTIME_OVERFLOW_PROBLEM) && !defined(__vita__)
-     if (result) {
-         long gmtoff1 = 0;
-         long gmtoff2 = 0;
-@@ -1477,10 +1480,12 @@
-         static int now_isdst = 0;
-         static VALUE now_zone;
-         if (now == 0) {
--            VALUE zone;
-+            /* Conversion may fail without assigning zone (for example when
-+             * the platform RTC rejects a date). Keep a valid UTC fallback. */
-+            VALUE zone = str_utc;
-             now = time(NULL);
--            localtime_with_gmtoff_zone(&now, &tm, &now_gmtoff, &zone);
--            now_isdst = tm.tm_isdst;
-+            if (localtime_with_gmtoff_zone(&now, &tm, &now_gmtoff, &zone))
-+                now_isdst = tm.tm_isdst;
-             zone = rb_fstring(zone);
-             rb_gc_register_mark_object(zone);
-             now_zone = zone;
 diff --git a/vm_insnhelper.c b/vm_insnhelper.c
+index fc88e41..b84eb82 100644
 --- a/vm_insnhelper.c
 +++ b/vm_insnhelper.c
-@@ -4470,6 +4470,14 @@
+@@ -4470,6 +4470,14 @@ vm_const_get_under(ID id, rb_num_t flags, VALUE cbase)
      }
  }
  
@@ -1210,7 +1405,7 @@ diff --git a/vm_insnhelper.c b/vm_insnhelper.c
  static VALUE
  vm_check_if_class(ID id, rb_num_t flags, VALUE super, VALUE klass)
  {
-@@ -4564,6 +4572,13 @@
+@@ -4564,6 +4572,13 @@ vm_define_class(ID id, rb_num_t flags, VALUE cbase, VALUE super)
      if ((klass = vm_const_get_under(id, flags, cbase)) != 0) {
          if (!vm_check_if_class(id, flags, super, klass))
              unmatched_redefinition("class", cbase, id, klass);
@@ -1224,117 +1419,3 @@ diff --git a/vm_insnhelper.c b/vm_insnhelper.c
          return klass;
      }
      else {
-diff --git a/file.c b/file.c
---- a/file.c
-+++ b/file.c
-@@ -3368,9 +3368,26 @@
- #endif
- #endif
- 
-+#ifdef __vita__
-+/* Newlib getcwd() returns mount paths such as ux0:/ and app0:/.
-+ * Keep the prefix as part of the root when expanding Ruby load paths. */
-+static size_t
-+vita_mount_prefix_len(const char *path)
-+{
-+    const char *p = path;
-+    if (!ISALPHA(*p)) return 0;
-+    while (ISALNUM(*p)) p++;
-+    return (*p == ':' && p[1] == '/') ? (size_t)(p + 1 - path) : 0;
-+}
-+#endif
-+
- static inline char *
- skiproot(const char *path, const char *end, rb_encoding *enc)
- {
-+#ifdef __vita__
-+    size_t prefix_len = vita_mount_prefix_len(path);
-+    if (prefix_len < (size_t)(end - path)) path += prefix_len;
-+#endif
- #ifdef DOSISH_DRIVE_LETTER
-     if (path + 2 <= end && has_drive_letter(path)) path += 2;
- #endif
-@@ -3388,7 +3405,7 @@
-     return (char *)s;
- }
- 
--#if defined(DOSISH_UNC) || defined(DOSISH_DRIVE_LETTER)
-+#if defined(DOSISH_UNC) || defined(DOSISH_DRIVE_LETTER) || defined(__vita__)
- #define skipprefix rb_enc_path_skip_prefix
- #else
- #define skipprefix(path, end, enc) (path)
-@@ -3396,6 +3413,10 @@
- char *
- rb_enc_path_skip_prefix(const char *path, const char *end, rb_encoding *enc)
- {
-+#ifdef __vita__
-+    size_t prefix_len = vita_mount_prefix_len(path);
-+    if (prefix_len <= (size_t)(end - path)) return (char *)(path + prefix_len);
-+#endif
- #if defined(DOSISH_UNC) || defined(DOSISH_DRIVE_LETTER)
- #ifdef DOSISH_UNC
-     if (path + 2 <= end && isdirsep(path[0]) && isdirsep(path[1])) {
-@@ -3709,8 +3730,14 @@
-     char *buf, *p, *pend, *root;
-     size_t buflen, bdiff;
-     rb_encoding *enc, *fsenc = rb_filesystem_encoding();
-+#ifdef __vita__
-+    size_t mount_len;
-+#endif
- 
-     s = StringValuePtr(fname);
-+#ifdef __vita__
-+    mount_len = vita_mount_prefix_len(s);
-+#endif
-     fend = s + RSTRING_LEN(fname);
-     enc = rb_enc_get(fname);
-     BUFINIT();
-@@ -3786,6 +3813,16 @@
- 	}
-     }
- #endif
-+#ifdef __vita__
-+    else if (mount_len) {
-+	BUFCHECK(bdiff + mount_len >= buflen);
-+	memcpy(p, s, mount_len);
-+	p += mount_len;
-+	s += mount_len;
-+	rb_str_set_len(result, mount_len);
-+	rb_enc_associate(result, fs_enc_check(result, fname));
-+    }
-+#endif
-     else if (!rb_is_absolute_path(s)) {
- 	if (!NIL_P(dname)) {
- 	    rb_file_expand_path_internal(dname, Qnil, abs_mode, long_name, result);
-@@ -4425,7 +4462,11 @@
-     }
- 
-     unresolved_path = rb_str_dup_frozen(path);
-+#ifdef __vita__
-+    if (!rb_is_absolute_path(RSTRING_PTR(unresolved_path)) && !NIL_P(basedir)) {
-+#else
-     if (*RSTRING_PTR(unresolved_path) != '/' && !NIL_P(basedir)) {
-+#endif
-         unresolved_path = rb_file_join(rb_assoc_new(basedir, unresolved_path));
-     }
-     if (origenc) unresolved_path = TO_OSPATH(unresolved_path);
-@@ -4765,6 +4806,9 @@
- #ifdef DOSISH_UNC
-     if (root > name + 1 && isdirsep(*name))
- 	root = skipprefix(name = root - 2, end, enc);
-+#elif defined(__vita__)
-+    if (root > name + 1 && isdirsep(*name))
-+	name = root - 1;
- #else
-     if (root > name + 1)
- 	name = root - 1;
-@@ -6229,6 +6273,9 @@
- int
- rb_is_absolute_path(const char *path)
- {
-+#ifdef __vita__
-+    if (vita_mount_prefix_len(path)) return 1;
-+#endif
- #ifdef DOSISH_DRIVE_LETTER
-     if (has_drive_letter(path) && isdirsep(path[2])) return 1;
- #endif

@@ -1643,6 +1643,7 @@ struct GraphicsPrivate {
         gameKeyboard.setGameOffset(scOffset.x);
         gameKeyboard.setExternalDock(useDock);
         if (gameKeyboard.capturing()) {
+            gameKeyboard.circleConfirms = hardrpg::confirmIsCircle();
             if (useDock && gameKeyboard.visible()) {
                 const auto act = floatingDock.stepWhileKeyboardOpen(down, began, tx, ty, nowMs);
                 if (act == hardrpg::FloatingDock::Action::OpenMenu) {

@@ -549,6 +549,7 @@ GlOverlayTex g_statsPanelTex;
 GlOverlayTex g_cursorTex;
 GlOverlayTex g_touchButtonTex[2];
 hardrpg::Image g_cursorImg;
+VitaStats g_deviceStats; // its CPU row reads the thread that draws the overlay (the game's)
 GlOverlayTex g_kbPanelTex;
 GlOverlayTex g_kbPreviewTex;
 std::map<uint64_t, GLuint> g_overlayDiscs;

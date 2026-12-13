@@ -4539,6 +4539,9 @@ int main(int argc, char **argv) {
             swapStart = sceKernelGetProcessTimeWide();
             perfPresentDrawUs += swapStart - presentStart;
             const uint64_t waitUs = vita_render_thread::submitFrameAndPace(execPresentFrame, &pj);
+#ifdef HARDRPG_IN_GAME_MENU
+            vita_menu::countPowerLogFrame();
+#endif
             postSwapStart = sceKernelGetProcessTimeWide();
             perfSwapUs += waitUs;
             swapEnd = postSwapStart;
@@ -4583,6 +4586,9 @@ int main(int argc, char **argv) {
                 swapStart = sceKernelGetProcessTimeWide();
                 perfPresentDrawUs += swapStart - presentStart;
                 vglSwapBuffers(GL_FALSE);
+#ifdef HARDRPG_IN_GAME_MENU
+                vita_menu::countPowerLogFrame();
+#endif
                 postSwapStart = sceKernelGetProcessTimeWide();
                 perfSwapUs += postSwapStart - swapStart;
                 vita_canvas_backend::noteScreenTarget();

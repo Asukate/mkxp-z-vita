@@ -318,6 +318,10 @@ public:
   std::string missingKeyGame, missingKeyFolder;
   Entry missingKeyEntry;
   int missingKeyRow = 0;
+  // Asked before Power saving turns on: it slows every game down.
+  bool powerConfirm = false;
+  int powerConfirmRow = 0; // 0 keep full speed, 1 use power saving
+  void answerPowerSaving(bool yes);
   std::vector<std::string> errorReport;
   Json displayValues, rtpChoices;
   Entry controlsEntry;
