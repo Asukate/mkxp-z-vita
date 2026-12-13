@@ -4234,7 +4234,7 @@ static bool runBgTiledPngJob(BgImageJob *job, int pw, int ph) {
     const int bandH = std::min(kTile, ph);
     const size_t bandPx = (size_t)pw * (size_t)bandH;
     const size_t bandBytes = bandPx * sizeof(dom::RGBA);
-    if (bandBytes > (8u << 20)) return false;
+    if (bandBytes > (16u << 20)) return false;
     if (!vita_mem::canAlloc(bandBytes)) return false;
 
     struct WorkerTiledCtx {
@@ -7292,10 +7292,31 @@ static const JSCFunctionListEntry g_contextProto[] = {
 
 // ---- public API ----------------------------------------------------------------------------
 
+#ifdef VITA
+static int g_sceneGcAlwaysFlag = -1;
+static int g_pressureGcEnabledFlag = -1;
+static void preloadJsRuntimeFlags() {
+    if (g_sceneGcAlwaysFlag < 0) {
+        FILE *f = fopen("ux0:/data/runtime_scene_gc_always.flag", "rb");
+        g_sceneGcAlwaysFlag = f ? 1 : 0;
+        if (f) fclose(f);
+    }
+    if (g_pressureGcEnabledFlag < 0) {
+        FILE *f = fopen("ux0:/data/runtime_no_pressure_gc.flag", "rb");
+        g_pressureGcEnabledFlag = f ? 0 : 1;
+        if (f) fclose(f);
+    }
+    (void)bgImgAsyncEnabled();
+}
+#endif
+
 void install(JSContext *ctx, dom::Window *win) {
     JSRuntime *rt = JS_GetRuntime(ctx);
     JS_SetContextOpaque(ctx, win);
     ctxLogInit();
+#ifdef VITA
+    preloadJsRuntimeFlags();
+#endif
     // Event command lists stay compressed until an event first reads them
     // (see lazy_json.h). The flag restores plain JSON.parse for comparisons.
     lazy_json::setEnabled(!host::fileExists("ux0:/data/runtime_eager_json.flag"));
@@ -8971,12 +8992,8 @@ static void runPendingSceneTransitionGc(JSContext *ctx, bool lowMemory = false) 
     // ux0:/data/runtime_scene_gc_always.flag restores the full GC every time.
     bool fullGc = true;
 #ifdef QUICKJS_ON_V8
-    static int alwaysFull = -1;
-    if (alwaysFull < 0) {
-        FILE *f = fopen("ux0:/data/runtime_scene_gc_always.flag", "rb");
-        alwaysFull = f ? 1 : 0;
-        if (f) fclose(f);
-    }
+    if (g_sceneGcAlwaysFlag < 0) preloadJsRuntimeFlags();
+    const int alwaysFull = g_sceneGcAlwaysFlag;
     // Room left in the whole newlib heap (it grows up to its fixed size), with
     // a margin over the ~39 MB free at which Map010->Map073 once failed.
     // V8 does not see most canvas memory, so an incremental GC can stay
@@ -9481,15 +9498,11 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
     // freed nothing (the growth was live canvases).
     // ux0:/data/runtime_no_pressure_gc.flag turns it off.
     {
-        static int enabled = -1;
         static uint64_t base = 0;
         static int lastGcFrame = -1000;
         static uint64_t threshold = 24ull << 20;
-        if (enabled < 0) {
-            FILE *f = fopen("ux0:/data/runtime_no_pressure_gc.flag", "rb");
-            enabled = f ? 0 : 1;
-            if (f) fclose(f);
-        }
+        if (g_pressureGcEnabledFlag < 0) preloadJsRuntimeFlags();
+        const int enabled = g_pressureGcEnabledFlag;
         if (enabled && canvas2d::backend() && (g_frameCount % 10) == 0) {
             const vita_canvas_backend::MemoryStats st = vita_canvas_backend::memoryStats();
             const uint64_t now = st.activeTextureBytes + st.cpuBackingBytes;
@@ -9497,8 +9510,9 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
                 base = now;
             } else if (now - base > threshold && g_frameCount - lastGcFrame >= 300 &&
                        vita_canvas_backend::vramFreeKB() < 6u * 1024u) {
-                // First flush retired FBOs without wiping V8 JIT caches.
-                vita_canvas_backend::flushRetiredForSceneTransition();
+                // First flush already-retired canvases without stalling on
+                // uncached VRAM readbacks or wiping V8 JIT caches.
+                vita_canvas_backend::flushRetiredForPressure();
                 const size_t pRoom = newlibHeapRoom();
                 if (vita_canvas_backend::vramFreeKB() < 6u * 1024u &&
                     (pRoom < 32u * 1024u * 1024u ||

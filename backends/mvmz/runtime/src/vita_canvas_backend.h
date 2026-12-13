@@ -68,6 +68,11 @@ uint64_t trimRedundantMirrorsForSceneTransition();
 // textures overlapped the new scene's). Returns texture bytes released.
 uint64_t flushRetiredForSceneTransition();
 
+// Lightweight mid-frame VRAM pressure flush: deletes already-retired canvases
+// first without stalling on uncached VRAM readbacks, and only evicts a small
+// bounded slice of stale images if VRAM stays critical.
+uint64_t flushRetiredForPressure();
+
 // Binds a canvas's GPU FBO for direct external OpenGL ES rendering (e.g. Effekseer)
 // using a canvas-space viewport (vx, vy, vw, vh) mapped onto the scaled FBO.
 // Always pair a successful call with endExternalDraw(c).
@@ -75,7 +80,7 @@ bool beginExternalDraw(dom::Canvas *c, int vx, int vy, int vw, int vh);
 void endExternalDraw(dom::Canvas *c);
 
 // Non-blocking (try_lock) trim of transient CPU decode/lookup caches
-// (PixelLookup) under memory pressure. Safe from any thread.
+// (PixelLookup + RowCache) under memory pressure. Safe from any thread.
 size_t trimTransientCaches(size_t wantBytes);
 
 // Installs the Vita GPU canvas resource backend into canvas2d.

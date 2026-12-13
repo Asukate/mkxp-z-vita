@@ -319,6 +319,26 @@ static uint64_t g_tex16PackUs = 0;          // of which: packing (the rest is th
 static uint64_t g_tex16LastPackUs = 0, g_tex16LastScanUs = 0;
 static uint64_t g_tex16ByFmt[4] = {0, 0, 0, 0};
 
+static bool tiles32Enabled() {
+    static int on = -1;
+    if (on < 0) {
+        FILE *f = fopen("ux0:/data/runtime_tiles32.flag", "rb");
+        on = f ? 1 : 0;
+        if (f) fclose(f);
+    }
+    return on == 1;
+}
+
+static bool deferTiledEnabled() {
+    static int on = -1;
+    if (on < 0) {
+        FILE *f = fopen("ux0:/data/runtime_defer_tiled.flag", "rb");
+        on = f ? 1 : 0;
+        if (f) fclose(f);
+    }
+    return on == 1;
+}
+
 static bool tex16Enabled() {
     static int on = -1;
     if (on < 0) {
@@ -3481,22 +3501,15 @@ public:
         if (g.texture || g.framebuffer || !g.tiles.empty() || w <= 0 || h <= 0)
             return false;
         const int cols = (w + kTile - 1) / kTile, rows = (h + kTile - 1) / kTile;
-        static int tiles32 = -1;   // ux0:/data/runtime_tiles32.flag: 32-bit tiles as before
-        if (tiles32 < 0) {
-            FILE *f = fopen("ux0:/data/runtime_tiles32.flag", "rb");
-            tiles32 = f ? 1 : 0;
-            if (f) fclose(f);
-        }
-        bool t16 = tex16Enabled() && !tiles32;
+        bool t16 = tex16Enabled() && !tiles32Enabled();
         const bool hasEncoded = encodedData && encodedSize > 0;
         const size_t bandPx = (size_t)w * std::min(h, kTile);
         const size_t bandBytes = bandPx * sizeof(dom::RGBA);
         bool useBandBuf = false;
         if (hasEncoded && t16) {
-            // 8 MB covers a 512-row band of a 4096-wide image (Felvidek's
-            // 3240-wide parallaxes need 6.6 MB; at the old 6 MB cap they fell
-            // back to 32-bit tiles, twice the memory).
-            if (bandBytes <= (8u << 20)) {
+            // 16 MB covers a 512-row band up to 8192 px wide (backed by the
+            // kernel MMU large allocator so wide panoramas stay 16-bit tiled).
+            if (bandBytes <= (16u << 20)) {
                 if (vita_mem::canAlloc(bandBytes)) useBandBuf = true;
             }
             if (!useBandBuf) t16 = false; // wide band: upload 32-bit directly without zlib
@@ -3685,12 +3698,7 @@ public:
         const uint64_t need = (uint64_t)w * (uint64_t)h * 2u;
         // ux0:/data/runtime_defer_tiled.flag (device test): always defer, so the
         // retile-on-draw path runs without first filling the pools.
-        static int forceDefer = -1;
-        if (forceDefer < 0) {
-            FILE *f = fopen("ux0:/data/runtime_defer_tiled.flag", "rb");
-            forceDefer = f ? 1 : 0;
-            if (f) fclose(f);
-        }
+        const bool forceDefer = deferTiledEnabled();
         // Reuse a resident copy before considering deferral. Deferring a
         // duplicate would decode and upload the PNG again on the render
         // thread when the second canvas is first drawn. Do not merge by URL
@@ -4927,6 +4935,8 @@ public:
         uint64_t ensureUs = 0;
         uint64_t uploadUs = 0;
         uint64_t targetUs = 0;
+        uint64_t retileUs = 0;
+        uint64_t flushUs = 0;
         unsigned uploadCount = 0;
         unsigned allocCount = 0;
         GpuCanvas *target = nullptr;
@@ -4947,6 +4957,7 @@ public:
         float proj[16];
         auto flush = [&]() {
             if (verts.empty()) return;
+            const uint64_t tFl0 = tex16NowUs();
             const int count = (int)(verts.size() / 4);
             glEnableVertexAttribArray(program.pos);
             glVertexAttribPointer(program.pos, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), verts.data());
@@ -4957,6 +4968,7 @@ public:
             glDrawArrays(GL_TRIANGLES, 0, count);
             canvas2d::noteBatchGlDraw();
             verts.clear();
+            flushUs += tex16NowUs() - tFl0;
         };
         for (; done < n; ++done) {
             const canvas2d::DrawItem &it = items[done];
@@ -4985,7 +4997,9 @@ public:
                 }
                 if (wantsRetile(src)) {
                     flush();   // GL binds below would clobber queued quads
+                    const uint64_t tRt0 = tex16NowUs();
                     retileFromEncoded(const_cast<dom::Canvas *>(src));
+                    retileUs += tex16NowUs() - tRt0;
                 }
                 auto tiled = g_canvases.find(const_cast<dom::Canvas *>(src));
                 if (tiled != g_canvases.end() && !tiled->second.tiles.empty() && tiled->second.gpuValid) break;
@@ -5111,11 +5125,11 @@ public:
         if (totalUs >= 25000u) {
             static unsigned s_slowRuns = 0;
             if (++s_slowRuns <= 16u) {
-                cbLog("[gpu-slow-run] total=%.1fms n=%u/%u dst=%dx%d ens=%.1fms(%u) up=%.1fms(%u) tgt=%.1fms\n",
+                cbLog("[gpu-slow-run] total=%.1fms n=%u/%u dst=%dx%d ens=%.1fms(%u) up=%.1fms(%u) tgt=%.1fms rt=%.1fms fl=%.1fms\n",
                       totalUs / 1000.0, (unsigned)done, (unsigned)n,
                       dst->width, dst->height, ensureUs / 1000.0, allocCount,
                       uploadUs / 1000.0, uploadCount,
-                      targetUs / 1000.0);
+                      targetUs / 1000.0, retileUs / 1000.0, flushUs / 1000.0);
             }
         }
         return done;
@@ -6745,17 +6759,84 @@ uint64_t trimCpuBackingForMovie() {
     return released;
 }
 
+static uint64_t drainRetiredList(bool allowPool, bool &finishedGpu,
+                                 unsigned &deletedOut, unsigned &pooledOut,
+                                 uint64_t &pooledBytesOut) {
+    if (g_retiredCanvases.empty()) return 0;
+    if (!finishedGpu) {
+        unbindTarget();
+        glFinish();
+        finishedGpu = true;
+    }
+    const uint32_t now = vglGetFrameNumber();
+    const size_t vramFreeNow = vglMemFree(VGL_MEM_VRAM);
+    const uint64_t maxScenePoolBytes = !allowPool ? 0ull
+        : vramFreeNow >= (12ull << 20) ? (10ull << 20)
+        : vramFreeNow >= (8ull << 20)  ? (6ull << 20)  : 0ull;
+    uint64_t released = 0;
+    uint64_t pooledBytes = 0;
+    unsigned pooledCount = 0;
+    unsigned deletedCount = 0;
+    std::vector<RetiredGpuCanvas> keptPool;
+    keptPool.reserve(g_retiredCanvases.size());
+    for (RetiredGpuCanvas &retired : g_retiredCanvases) {
+        const uint64_t b = gpuBytes(retired.gpu);
+        const bool poolable = allowPool && !retired.framebufferReleased && !retired.noReuse &&
+            retired.gpu.framebuffer != 0 && retired.gpu.texture != 0 &&
+            retired.gpu.mem == 'V' && retired.gpu.texFmt == tex16::kRgba8 &&
+            (int64_t)retired.gpu.width * retired.gpu.height >= kMinGpuTargetPixels &&
+            (pooledBytes + b <= maxScenePoolBytes);
+        bool keep = false;
+        if (poolable) {
+            unsigned sameDim = 0;
+            for (const RetiredGpuCanvas &k : keptPool) {
+                if (k.gpu.width == retired.gpu.width && k.gpu.height == retired.gpu.height &&
+                    texWidth(k.gpu) == texWidth(retired.gpu) &&
+                    texHeight(k.gpu) == texHeight(retired.gpu))
+                    ++sameDim;
+            }
+            if (sameDim < 2u) keep = true;
+        }
+        if (keep) {
+            retired.frame = now;
+            retired.scenePooled = true;
+            pooledBytes += b;
+            ++pooledCount;
+            keptPool.push_back(retired);
+        } else {
+            released += b;
+            ++deletedCount;
+            if (retired.gpu.framebuffer)
+                glDeleteFramebuffers(1, &retired.gpu.framebuffer);
+            if (retired.gpu.texture)
+                glDeleteTextures(1, &retired.gpu.texture);
+        }
+    }
+    g_retiredCanvases.swap(keptPool);
+    deletedOut += deletedCount;
+    pooledOut = pooledCount;
+    pooledBytesOut = pooledBytes;
+    return released;
+}
+
 static uint64_t flushRetiredForSceneTransitionImpl() {
     g_backend.dropLayer();
-    uint64_t released = 0;
-    // Proactively retire stale image textures (>= 10 s unused, keeping the
-    // active map's tilesets/characters resident across menus while freeing
-    // previous maps' sheets from VRAM/heap) whenever VRAM < 16 MB before the
-    // incoming scene allocates render targets.
+    bool finishedGpu = false;
+    unsigned deletedCount = 0;
+    unsigned pooledCount = 0;
+    uint64_t pooledBytes = 0;
+    // Step 1: release already-retired canvases FIRST so dead FBOs/textures
+    // restore VRAM headroom before deciding whether live images need eviction.
+    uint64_t released = drainRetiredList(true, finishedGpu, deletedCount, pooledCount, pooledBytes);
+    // Step 2: if VRAM is still < 16 MB, retire stale image textures (>= 10 s
+    // unused) to make room for the incoming scene's render targets. Cap
+    // uncached VRAM readbacks for packed backups to 4 MB per transition so a
+    // single scene change never stalls for hundreds of ms.
     if (frameEvictEnabled()) {
         const size_t vramFree = vglMemFree(VGL_MEM_VRAM);
         static constexpr size_t kSceneVramTrigger = 16u << 20;
         static constexpr size_t kSceneVramTarget = 20u << 20;
+        static constexpr uint64_t kMaxPackedReadbackPerFlush = 4ull << 20;
         if (vramFree < kSceneVramTrigger) {
             const uint32_t now = vglGetFrameNumber();
             std::vector<std::pair<uint32_t, dom::Canvas *>> order;
@@ -6775,7 +6856,7 @@ static uint64_t flushRetiredForSceneTransitionImpl() {
                       });
             const uint64_t wanted = (uint64_t)(kSceneVramTarget - vramFree);
             uint64_t evBytes = 0;
-            bool finishedGpu = false;
+            uint64_t packedCopied = 0;
             for (auto &item : order) {
                 if (evBytes >= wanted) break;
                 GpuCanvas &g = g_canvases[item.second];
@@ -6785,7 +6866,12 @@ static uint64_t flushRetiredForSceneTransitionImpl() {
                     evBytes += bytes;
                     continue;
                 }
-                savePackedBackupBeforeEvict(g, finishedGpu);
+                if (packedCopied + bytes <= kMaxPackedReadbackPerFlush) {
+                    const size_t beforePb = g_packedBackupBytes;
+                    savePackedBackupBeforeEvict(g, finishedGpu);
+                    if (g_packedBackupBytes > beforePb)
+                        packedCopied += g_packedBackupBytes - beforePb;
+                }
                 retireTextureOnly(g);
                 if (from == 'H' && g_texturesInGameHeap) --g_texturesInGameHeap;
                 evBytes += bytes;
@@ -6793,9 +6879,7 @@ static uint64_t flushRetiredForSceneTransitionImpl() {
             // If VRAM is still below 6 MB (e.g. rapid map -> menu -> item/skill
             // transitions where map sheets are < 10 s old), non-destructively
             // demote recently idle VRAM images (>= 30 frames) into VGL_MEM_RAM
-            // until VRAM reaches 8 MB. Keeps every texture GPU-valid with zero
-            // PNG re-decode cost while avoiding spurious low-vram full GCs that
-            // freeze for 2 s and wipe V8's Maglev JIT cache.
+            // until VRAM reaches 8 MB.
             static constexpr size_t kLowVramRescueTrigger = 6u << 20;
             static constexpr size_t kLowVramRescueTarget = 8u << 20;
             const size_t vramAfterStale = vglMemFree(VGL_MEM_VRAM);
@@ -6832,61 +6916,70 @@ static uint64_t flushRetiredForSceneTransitionImpl() {
             }
         }
     }
-    if (g_retiredCanvases.empty()) return 0;
-    // After unbind + glFinish no queued GXM work can reference the retired
-    // surfaces. Keep up to 2 exact-size VRAM FBOs per dimension (up to 10 MB
-    // total) immediately reusable in-place so the incoming scene's Tilemap,
-    // Lightmask, and Window allocations never hit vitaGL's 2-swap deferred GC
-    // gap or spill into the game heap. Delete everything else immediately.
-    unbindTarget();
-    glFinish();
-    const uint32_t now = vglGetFrameNumber();
-    const size_t vramFreeNow = vglMemFree(VGL_MEM_VRAM);
-    const uint64_t maxScenePoolBytes =
-        vramFreeNow >= (12ull << 20) ? (10ull << 20) :
-        vramFreeNow >= (8ull << 20)  ? (6ull << 20)  : 0ull;
-    uint64_t pooledBytes = 0;
-    unsigned pooledCount = 0;
-    unsigned deletedCount = 0;
-    std::vector<RetiredGpuCanvas> keptPool;
-    keptPool.reserve(g_retiredCanvases.size());
-    for (RetiredGpuCanvas &retired : g_retiredCanvases) {
-        const uint64_t b = gpuBytes(retired.gpu);
-        const bool poolable = !retired.framebufferReleased && !retired.noReuse &&
-            retired.gpu.framebuffer != 0 && retired.gpu.texture != 0 &&
-            retired.gpu.mem == 'V' && retired.gpu.texFmt == tex16::kRgba8 &&
-            (int64_t)retired.gpu.width * retired.gpu.height >= kMinGpuTargetPixels &&
-            (pooledBytes + b <= maxScenePoolBytes);
-        bool keep = false;
-        if (poolable) {
-            unsigned sameDim = 0;
-            for (const RetiredGpuCanvas &k : keptPool) {
-                if (k.gpu.width == retired.gpu.width && k.gpu.height == retired.gpu.height &&
-                    texWidth(k.gpu) == texWidth(retired.gpu) &&
-                    texHeight(k.gpu) == texHeight(retired.gpu))
-                    ++sameDim;
-            }
-            if (sameDim < 2u) keep = true;
-        }
-        if (keep) {
-            retired.frame = now;
-            retired.scenePooled = true;
-            pooledBytes += b;
-            ++pooledCount;
-            keptPool.push_back(retired);
-        } else {
-            released += b;
-            ++deletedCount;
-            if (retired.gpu.framebuffer)
-                glDeleteFramebuffers(1, &retired.gpu.framebuffer);
-            if (retired.gpu.texture)
-                glDeleteTextures(1, &retired.gpu.texture);
-        }
+    // Step 3: immediately delete any textures retired in Step 2.
+    if (!g_retiredCanvases.empty()) {
+        released += drainRetiredList(true, finishedGpu, deletedCount, pooledCount, pooledBytes);
     }
-    cbLog("[gpu-canvas] scene flush deleted=%u/%lluKB pooled=%u/%lluKB\n",
-          deletedCount, (unsigned long long)(released / 1024u),
-          pooledCount, (unsigned long long)(pooledBytes / 1024u));
-    g_retiredCanvases.swap(keptPool);
+    if (deletedCount > 0 || pooledCount > 0) {
+        cbLog("[gpu-canvas] scene flush deleted=%u/%lluKB pooled=%u/%lluKB\n",
+              deletedCount, (unsigned long long)(released / 1024u),
+              pooledCount, (unsigned long long)(pooledBytes / 1024u));
+    }
+    refreshTelemetryCacheOnRenderThread();
+    return released;
+}
+
+static uint64_t flushRetiredForPressureImpl() {
+    bool finishedGpu = false;
+    unsigned deletedCount = 0;
+    unsigned pooledCount = 0;
+    uint64_t pooledBytes = 0;
+    // Mid-frame pressure: drop ALL already-retired canvases first (no scene
+    // pooling, no uncached VRAM readback) so dead surfaces return to vitaGL
+    // in ~1-2 ms.
+    uint64_t released = drainRetiredList(false, finishedGpu, deletedCount, pooledCount, pooledBytes);
+    // Only if VRAM is still < 6 MB after dropping retired surfaces, release a
+    // small bounded slice (up to 8 MB free) of stale images without copying
+    // uncached VRAM back to RAM (they already have encoded/deflated copies).
+    static constexpr size_t kPressureVramTrigger = 6u << 20;
+    static constexpr size_t kPressureVramTarget = 8u << 20;
+    const size_t vramFree = vglMemFree(VGL_MEM_VRAM);
+    if (frameEvictEnabled() && vramFree < kPressureVramTrigger) {
+        const uint32_t now = vglGetFrameNumber();
+        std::vector<std::pair<uint32_t, dom::Canvas *>> order;
+        for (auto &entry : g_canvases) {
+            const char m = entry.second.mem;
+            if ((m == 'V' || m == 'H') &&
+                canDropImageTexture(entry.first, entry.second, now, 600u))
+                order.emplace_back(entry.second.lastSampleFrame, entry.first);
+        }
+        std::sort(order.begin(), order.end(),
+                  [](const std::pair<uint32_t, dom::Canvas *> &a,
+                     const std::pair<uint32_t, dom::Canvas *> &b) {
+                      const bool ah = g_canvases[a.second].mem == 'H';
+                      const bool bh = g_canvases[b.second].mem == 'H';
+                      if (ah != bh) return ah;
+                      return a.first < b.first;
+                  });
+        const uint64_t wanted = (uint64_t)(kPressureVramTarget - vramFree);
+        uint64_t evBytes = 0;
+        for (auto &item : order) {
+            if (evBytes >= wanted) break;
+            GpuCanvas &g = g_canvases[item.second];
+            const char from = g.mem;
+            const uint64_t bytes = gpuBytes(g);
+            retireTextureOnly(g);
+            if (from == 'H' && g_texturesInGameHeap) --g_texturesInGameHeap;
+            evBytes += bytes;
+        }
+        if (!g_retiredCanvases.empty())
+            released += drainRetiredList(false, finishedGpu, deletedCount, pooledCount, pooledBytes);
+    }
+    if (deletedCount > 0) {
+        cbLog("[gpu-canvas] pressure flush deleted=%u/%lluKB vram=%uKB\n",
+              deletedCount, (unsigned long long)(released / 1024u),
+              (unsigned)(vglMemFree(VGL_MEM_VRAM) >> 10));
+    }
     refreshTelemetryCacheOnRenderThread();
     return released;
 }
@@ -6896,6 +6989,14 @@ uint64_t flushRetiredForSceneTransition() {
     vita_render_thread::runSync([&] {
         res = flushRetiredForSceneTransitionImpl();
         refreshTelemetryCacheOnRenderThread();
+    });
+    return res;
+}
+
+uint64_t flushRetiredForPressure() {
+    uint64_t res = 0;
+    vita_render_thread::runSync([&] {
+        res = flushRetiredForPressureImpl();
     });
     return res;
 }
@@ -7023,24 +7124,47 @@ MemoryStats memoryStats() {
     return computeMemoryStatsOnRenderThread();
 }
 
-size_t trimTransientCaches(size_t /*wantBytes*/) {
-    if (g_pixLookupMu < 0 || g_pixLookupActive.load(std::memory_order_relaxed) == 0)
-        return 0;
-    if (sceKernelTryLockMutex(g_pixLookupMu, 1) < 0)
-        return 0;
+size_t trimTransientCaches(size_t wantBytes) {
     size_t freed = 0;
-    for (size_t i = 0; i < kPixelLookupSlots; ++i) {
-        if (g_pixLookup[i].c) {
-            freed += g_pixLookup[i].index.size() * kPixelLookupChunk;
-            clearPixelLookup(g_pixLookup[i]);
+    if (g_pixLookupMu >= 0 && g_pixLookupActive.load(std::memory_order_relaxed) != 0 &&
+        sceKernelTryLockMutex(g_pixLookupMu, 1) >= 0) {
+        for (size_t i = 0; i < kPixelLookupSlots; ++i) {
+            if (g_pixLookup[i].c) {
+                freed += g_pixLookup[i].index.size() * kPixelLookupChunk;
+                clearPixelLookup(g_pixLookup[i]);
+            }
         }
+        g_pixLookupActive.store(0, std::memory_order_relaxed);
+        sceKernelUnlockMutex(g_pixLookupMu, 1);
     }
-    g_pixLookupActive.store(0, std::memory_order_relaxed);
-    sceKernelUnlockMutex(g_pixLookupMu, 1);
+    if (freed < wantBytes && g_rowCacheMu >= 0 &&
+        g_rowCacheActive.load(std::memory_order_relaxed) != 0 &&
+        sceKernelTryLockMutex(g_rowCacheMu, 1) >= 0) {
+        for (size_t i = 0; i < kRowCacheSlots; ++i) {
+            if (g_rowCache[i].c) {
+                freed += g_rowCache[i].rows.size() * sizeof(dom::RGBA);
+                clearRowCacheSlot(g_rowCache[i]);
+            }
+        }
+        g_rowCacheActive.store(0, std::memory_order_relaxed);
+        sceKernelUnlockMutex(g_rowCacheMu, 1);
+    }
     return freed;
 }
 
 void install() {
+    // Pre-probe every ux0:/data/runtime_*.flag once at startup before async I/O
+    // threads start, so Core 1 never blocks on VitaOS's global ux0: lock mid-game.
+    (void)emptySkipEnabled();
+    (void)renderScaleAllowed();
+    (void)lazyBlankEnabled();
+    (void)tex16Enabled();
+    (void)tiles32Enabled();
+    (void)deferTiledEnabled();
+    (void)dropIdleImagesEnabled();
+    (void)picturesPreferRam();
+    (void)frameEvictEnabled();
+    (void)vramMoveEnabled();
     if (g_asyncSlotSema < 0)
         g_asyncSlotSema = sceKernelCreateSema("rth_slot", 0, kAsyncSlotCount, kAsyncSlotCount, nullptr);
     if (g_statsMu < 0)
