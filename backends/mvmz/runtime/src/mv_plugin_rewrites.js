@@ -1240,7 +1240,191 @@
         return text.slice(0, start) + body + '} ' + text.slice(end);
     }
 
+    // Single-pass streaming CSV loader for Hendrix_Localization.js: avoids
+    // building a 100+ MB 2D JS array of every language column in V8 heap when
+    // loading multi-megabyte game_messages.csv files (issue #63).
+    window.__hrpgHendrixLoadCsv = function(text, lang, languages, defaultLanguage, translations, wordTranslations) {
+        var n = text.length;
+        var pos = (n > 0 && text.charCodeAt(0) === 0xFEFF) ? 1 : 0;
+
+        function nextRow(wantMask, hasNonEmpty, wantCols, outVals) {
+            if (pos >= n) return -1;
+            var col = 0;
+            if (outVals) { outVals[0] = ''; outVals[1] = ''; outVals[2] = ''; }
+            while (pos <= n) {
+                var needStr = wantCols ? (col === wantCols[0] || col === wantCols[1] || col === wantCols[2]) : true;
+                var checkEmpty = wantMask && col < wantMask.length && wantMask[col] >= 0 && !hasNonEmpty[wantMask[col]];
+                var field = '';
+                var nonSpace = false;
+                if (pos < n && text.charCodeAt(pos) === 34) { // '"'
+                    pos++;
+                    var segStart = pos;
+                    var hasEsc = false;
+                    while (pos < n) {
+                        var ch = text.charCodeAt(pos);
+                        if (ch === 34) {
+                            if (pos + 1 < n && text.charCodeAt(pos + 1) === 34) {
+                                if (needStr) {
+                                    field += text.slice(segStart, pos) + '"';
+                                }
+                                hasEsc = true;
+                                nonSpace = true;
+                                pos += 2;
+                                segStart = pos;
+                            } else {
+                                if (needStr) {
+                                    field = hasEsc ? (field + text.slice(segStart, pos)) : text.slice(segStart, pos);
+                                } else if (checkEmpty && !nonSpace) {
+                                    for (var k = segStart; k < pos; k++) {
+                                        var c2 = text.charCodeAt(k);
+                                        if (c2 > 32) { nonSpace = true; break; }
+                                    }
+                                }
+                                pos++;
+                                break;
+                            }
+                        } else {
+                            if (checkEmpty && !nonSpace && ch > 32) nonSpace = true;
+                            pos++;
+                        }
+                    }
+                    // Skip any trailing chars up to ',' or newline
+                    while (pos < n) {
+                        var ch2 = text.charCodeAt(pos);
+                        if (ch2 === 44 || ch2 === 10 || ch2 === 13) break;
+                        pos++;
+                    }
+                } else {
+                    var start = pos;
+                    while (pos < n) {
+                        var c = text.charCodeAt(pos);
+                        if (c === 44 || c === 10 || c === 13) break;
+                        if (checkEmpty && !nonSpace && c > 32) nonSpace = true;
+                        pos++;
+                    }
+                    if (needStr) field = text.slice(start, pos);
+                }
+                if (checkEmpty && (nonSpace || (needStr && field.trim() !== ''))) {
+                    hasNonEmpty[wantMask[col]] = true;
+                }
+                if (outVals) {
+                    if (col === wantCols[0]) outVals[0] = field;
+                    if (col === wantCols[1]) outVals[1] = field;
+                    if (col === wantCols[2]) outVals[2] = field;
+                } else if (wantCols === null) {
+                    // Header mode: caller passes array in hasNonEmpty
+                    hasNonEmpty.push(field);
+                }
+                col++;
+                if (pos >= n) break;
+                var sep = text.charCodeAt(pos);
+                if (sep === 44) { // ','
+                    pos++;
+                    continue;
+                }
+                if (sep === 13) { pos++; if (pos < n && text.charCodeAt(pos) === 10) pos++; }
+                else if (sep === 10) { pos++; }
+                break;
+            }
+            return col;
+        }
+
+        var headers = [];
+        if (nextRow(null, headers, null, null) <= 0) {
+            return { availableLanguages: [], chosenLanguage: lang || defaultLanguage };
+        }
+        var yepNameIndex = headers.indexOf('Excluded');
+        var originalIndex = headers.indexOf('Original');
+        var langIndex = headers.indexOf(lang);
+        var langCols = new Array(headers.length);
+        for (var i = 0; i < headers.length; i++) langCols[i] = -1;
+        var hasNonEmpty = new Array(languages.length);
+        for (var li = 0; li < languages.length; li++) {
+            hasNonEmpty[li] = false;
+            var ci = headers.indexOf(languages[li].Symbol);
+            if (ci >= 0) langCols[ci] = li;
+        }
+
+        var dataStartPos = pos;
+        var wantCols = (originalIndex !== -1 && langIndex !== -1 && yepNameIndex !== -1)
+            ? [yepNameIndex, originalIndex, langIndex]
+            : [-1, -1, -1];
+        var minCols = Math.max(yepNameIndex, originalIndex, langIndex);
+        var vals = ['', '', ''];
+        while (pos < n) {
+            var cols = nextRow(langCols, hasNonEmpty, wantCols, vals);
+            if (cols <= 0) break;
+            if (wantCols[0] !== -1 && cols > minCols) {
+                var orig = vals[1];
+                var trans = vals[2];
+                if (orig && trans) {
+                    if (trans.indexOf('\n') >= 0) trans = trans.replace(/\n/g, '{{LINEBREAK}}');
+                    translations[orig] = trans;
+                    var yep = vals[0];
+                    if (yep) {
+                        translations[yep + orig] = trans;
+                        wordTranslations[yep] = trans;
+                    }
+                }
+            }
+        }
+
+        var availableLanguages = [];
+        for (var a = 0; a < languages.length; a++) {
+            if (hasNonEmpty[a]) availableLanguages.push(languages[a].Symbol);
+        }
+        var chosenLanguage = lang;
+        if (availableLanguages.indexOf(chosenLanguage) < 0) {
+            chosenLanguage = availableLanguages[0] || defaultLanguage;
+            var fallbackIdx = headers.indexOf(chosenLanguage);
+            if (fallbackIdx !== -1 && fallbackIdx !== langIndex && originalIndex !== -1 && yepNameIndex !== -1) {
+                pos = dataStartPos;
+                var fbCols = [yepNameIndex, originalIndex, fallbackIdx];
+                var fbMin = Math.max(yepNameIndex, originalIndex, fallbackIdx);
+                while (pos < n) {
+                    var c3 = nextRow(null, null, fbCols, vals);
+                    if (c3 <= 0) break;
+                    if (c3 > fbMin) {
+                        var o2 = vals[1], t2 = vals[2];
+                        if (o2 && t2) {
+                            if (t2.indexOf('\n') >= 0) t2 = t2.replace(/\n/g, '{{LINEBREAK}}');
+                            translations[o2] = t2;
+                            if (vals[0]) {
+                                translations[vals[0] + o2] = t2;
+                                wordTranslations[vals[0]] = t2;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return { availableLanguages: availableLanguages, chosenLanguage: chosenLanguage };
+    };
+
+    function streamHendrixCsv(text) {
+        var marker = 'const lines = parseCSV(content);';
+        var start = text.indexOf(marker);
+        if (start < 0) return text;
+        var endMarker = 'originalTexts.length = 0;';
+        var end = text.indexOf(endMarker, start);
+        if (end < 0) return text;
+        if (text.indexOf('availableLanguages = [];', start) < 0 ||
+            text.indexOf('wordTranslations[yepName] = translatedText;', start) < 0)
+            return text;
+        var replacement =
+            'var __hRes = window.__hrpgHendrixLoadCsv(content, lang, languages, defaultLanguage, translations, wordTranslations);\n' +
+            '        availableLanguages = __hRes.availableLanguages;\n' +
+            '        if (!availableLanguages.includes(currentLanguage)) {\n' +
+            '            currentLanguage = __hRes.chosenLanguage;\n' +
+            '            ConfigManager.language = currentLanguage;\n' +
+            '        }\n' +
+            '        content = "";\n' +
+            '        ';
+        return text.slice(0, start) + replacement + text.slice(end);
+    }
+
     window.__hrpgHasPluginRewrite = function(path) {
+        if (/(^|[\/\\])Hendrix_Localization\.js$/i.test(path)) return true;
         for (var r = 0; r < rules.length; r++) {
             if (rules[r].file.test(path)) return true;
         }
@@ -1273,6 +1457,13 @@
             if (typeof console !== 'undefined') console.log('[rewrite] ' + path);
         }
         if (/(^|[\/\\])TerraxLighting\.js$/.test(path)) text = simpleLightingNotes(text);
+        if (/(^|[\/\\])Hendrix_Localization\.js$/i.test(path)) {
+            var nextText = streamHendrixCsv(text);
+            if (nextText !== text) {
+                text = nextText;
+                if (typeof console !== 'undefined') console.log('[rewrite] ' + path + ' (streaming CSV)');
+            }
+        }
         return text;
     };
 })();

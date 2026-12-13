@@ -3052,9 +3052,20 @@ static JSValue js_doc_bodyAppendChild(JSContext *ctx, JSValueConst, int argc, JS
                    c->id.c_str(), c->width, c->height);
             fflush(stdout);
         }
-        JSValue src = JS_GetPropertyStr(ctx, argv[0], "src");
+        JSValue tagV = JS_GetPropertyStr(ctx, argv[0], "tagName");
+        std::string tag = JS_IsString(tagV) ? toStr(ctx, tagV) : "";
+        JS_FreeValue(ctx, tagV);
+        if (tag.empty()) {
+            JSValue tagV2 = JS_GetPropertyStr(ctx, argv[0], "__tagName");
+            tag = JS_IsString(tagV2) ? toStr(ctx, tagV2) : "";
+            JS_FreeValue(ctx, tagV2);
+        }
+        for (char &ch : tag) if (ch >= 'a' && ch <= 'z') ch = char(ch - 'a' + 'A');
+        const bool isScriptElem = (tag == "SCRIPT" || tag.empty());
+
+        JSValue src = isScriptElem ? JS_GetPropertyStr(ctx, argv[0], "src") : JS_UNDEFINED;
         std::string url = JS_IsString(src) ? toStr(ctx, src) : "";
-        if (!url.empty()) {
+        if (isScriptElem && !url.empty()) {
             g_scriptSrcs.push_back(url);
             vlogf("[plugin] eval %s\n", url.c_str());
             // script tags are blocking: evaluate synchronously
@@ -3073,19 +3084,10 @@ static JSValue js_doc_bodyAppendChild(JSContext *ctx, JSValueConst, int argc, JS
                 JS_Call(ctx, onload, JS_UNDEFINED, 0, nullptr);
             }
             JS_FreeValue(ctx, onload);
-        } else {
+        } else if (tag == "SCRIPT") {
             // Inline <script> element (textContent or innerHTML): used by
             // unmodified Steam TCOAAL (zlib.inflateSync) and OMORI (AES-256-CTR).
-            JSValue tagV = JS_GetPropertyStr(ctx, argv[0], "tagName");
-            std::string tag = JS_IsString(tagV) ? toStr(ctx, tagV) : "";
-            JS_FreeValue(ctx, tagV);
-            if (tag.empty()) {
-                JSValue tagV2 = JS_GetPropertyStr(ctx, argv[0], "__tagName");
-                tag = JS_IsString(tagV2) ? toStr(ctx, tagV2) : "";
-                JS_FreeValue(ctx, tagV2);
-            }
-            for (char &ch : tag) if (ch >= 'a' && ch <= 'z') ch = char(ch - 'a' + 'A');
-            if (tag == "SCRIPT") {
+            {
                 JSValue codeV = JS_GetPropertyStr(ctx, argv[0], "textContent");
                 size_t codeLen = 0;
                 const char *codePtr = JS_IsString(codeV) ? JS_ToCStringLen(ctx, &codeLen, codeV) : nullptr;
@@ -7052,19 +7054,33 @@ static JSValue js_require(JSContext *ctx, JSValueConst, int argc, JSValueConst *
                 return o;
             }, "statSync", 1));
         JS_SetPropertyStr(ctx, fs, "readFileSync",
-            JS_NewCFunction(ctx, [](JSContext *c2, JSValueConst, int, JSValueConst *av) {
+            JS_NewCFunction(ctx, [](JSContext *c2, JSValueConst, int argc2, JSValueConst *av) {
                 std::string p = toStr(c2, av[0]);
                 host::FileData *f = host::readFile(p);
                 if (!f) return JS_NULL;
                 bool utf8 = false;
-                if (!JS_IsUndefined(av[1]) && JS_IsObject(av[1])) {
+                auto isUtf8Name = [](const std::string &s) {
+                    return s == "utf8" || s == "utf-8" || s == "UTF8" || s == "UTF-8";
+                };
+                if (argc2 >= 2 && JS_IsString(av[1])) {
+                    utf8 = isUtf8Name(toStr(c2, av[1]));
+                } else if (argc2 >= 2 && JS_IsObject(av[1])) {
                     JSValue enc = JS_GetPropertyStr(c2, av[1], "encoding");
-                    utf8 = toStr(c2, enc) == "utf8";
+                    utf8 = isUtf8Name(toStr(c2, enc));
                     JS_FreeValue(c2, enc);
                 }
                 JSValue ret;
                 if (utf8) {
-                    ret = JS_NewStringLen(c2, (const char *)f->data, f->size);
+                    const char *tp = (const char *)f->data;
+                    size_t tn = f->size;
+                    if (tn >= 3 && (uint8_t)tp[0] == 0xEF && (uint8_t)tp[1] == 0xBB && (uint8_t)tp[2] == 0xBF) {
+                        tp += 3; tn -= 3;
+                    }
+                    // Large text files (e.g. 10+ MB localization CSVs) live outside
+                    // the V8 JS heap so reading them never triggers heap OOM.
+                    ret = tn >= 256u * 1024u
+                        ? JS_V8_NewExternalStringUtf8(c2, tp, tn)
+                        : JS_NewStringLen(c2, tp, tn);
                 } else {
                     ret = JS_NewArrayBufferCopy(c2, f->data, f->size);
                 }
@@ -7573,11 +7589,35 @@ void install(JSContext *ctx, dom::Window *win) {
         JS_NewCFunction(ctx, [](JSContext *c2, JSValueConst, int a2, JSValueConst *av) {
             return a2 >= 1 ? JS_DupValue(c2, av[0]) : JS_UNDEFINED;
         }, "appendChild", 1));
+    JS_SetPropertyStr(ctx, head, "append",
+        JS_NewCFunction(ctx, js_noop, "append", 1));
+    JS_SetPropertyStr(ctx, head, "prepend",
+        JS_NewCFunction(ctx, js_noop, "prepend", 1));
     JS_SetPropertyStr(ctx, head, "style", JS_NewObject(ctx));
     JS_SetPropertyStr(ctx, doc, "head", head);
     JSValue body = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, body, "appendChild",
         JS_NewCFunction(ctx, js_doc_bodyAppendChild, "appendChild", 1));
+    JS_SetPropertyStr(ctx, body, "append",
+        JS_NewCFunction(ctx, [](JSContext *c2, JSValueConst thisVal, int a2, JSValueConst *av) {
+            for (int i = 0; i < a2; ++i) {
+                if (JS_IsObject(av[i])) {
+                    JSValue r = js_doc_bodyAppendChild(c2, thisVal, 1, &av[i]);
+                    JS_FreeValue(c2, r);
+                }
+            }
+            return JS_UNDEFINED;
+        }, "append", 1));
+    JS_SetPropertyStr(ctx, body, "prepend",
+        JS_NewCFunction(ctx, [](JSContext *c2, JSValueConst thisVal, int a2, JSValueConst *av) {
+            for (int i = 0; i < a2; ++i) {
+                if (JS_IsObject(av[i])) {
+                    JSValue r = js_doc_bodyAppendChild(c2, thisVal, 1, &av[i]);
+                    JS_FreeValue(c2, r);
+                }
+            }
+            return JS_UNDEFINED;
+        }, "prepend", 1));
     JS_SetPropertyStr(ctx, body, "removeChild",
         JS_NewCFunction(ctx, js_noop, "removeChild", 1));
     // getElementsByTagName('*') returns an empty array-like (no elements)
