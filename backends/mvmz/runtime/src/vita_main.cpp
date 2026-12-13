@@ -2147,10 +2147,12 @@ static bool bootGame(const std::string &root) {
         logV("[boot] MZ boot complete, entering frame loop\n");
         return true;
     }
-    // Parse <script src="js/..."> tags from index.html so MV games with custom
-    // libraries or PixiJS v7 (e.g. Karryn's Prison, OMORI) load their exact
-    // script list without failing on missing stock files (e.g. fpsmeter.js).
+    // Parse <script src="..."> tags from index.html in document order so MV
+    // games with custom libraries, PixiJS v7, root-level scripts (e.g.
+    // eraseThis.js / Achievements.js), or post-main.js scripts (e.g.
+    // Mihil_DatabaseOverwriter.js / MOD_reader.js) load like a browser.
     std::vector<std::string> mvScripts;
+    std::vector<std::string> mvPostMainScripts;
     std::vector<std::string> mvInline; // bodies of inline <script> blocks
     {
         const std::vector<char> htmlBuf = readEntireFile(root + "/index.html");
@@ -2167,6 +2169,7 @@ static bool bootGame(const std::string &root) {
                     clean.push_back(html[i++]);
                 }
             }
+            bool seenMain = false;
             size_t pos = 0;
             while ((pos = clean.find("<script", pos)) != std::string::npos) {
                 size_t tagEnd = clean.find('>', pos);
@@ -2186,7 +2189,9 @@ static bool bootGame(const std::string &root) {
                         tag.find("javascript", typePos) == std::string::npos)
                         continue;
                     if (body.find_first_not_of(" \t\r\n") == std::string::npos) continue;
-                    mvScripts.push_back(std::string(1, '\x01') + std::to_string(mvInline.size()));
+                    std::string tok = std::string(1, '\x01') + std::to_string(mvInline.size());
+                    if (seenMain) mvPostMainScripts.push_back(std::move(tok));
+                    else mvScripts.push_back(std::move(tok));
                     mvInline.push_back(std::move(body));
                     continue;
                 }
@@ -2197,12 +2202,20 @@ static bool bootGame(const std::string &root) {
                 size_t qEnd = tag.find(quote, q);
                 if (qEnd == std::string::npos) continue;
                 std::string src = tag.substr(q, qEnd - q);
-                // Strip leading "./" or "js/" so paths match jsDir + "/" + rel.
-                if (src.rfind("./", 0) == 0) src.erase(0, 2);
-                if (src.rfind("js/", 0) != 0) continue;
-                src.erase(0, 3);
-                if (src == "main.js" || src == "plugins.js") continue;
-                mvScripts.push_back(src);
+                // Ignore external remote URLs.
+                if (src.rfind("http://", 0) == 0 || src.rfind("https://", 0) == 0 ||
+                    src.rfind("//", 0) == 0)
+                    continue;
+                while (src.rfind("./", 0) == 0) src.erase(0, 2);
+                while (!src.empty() && src[0] == '/') src.erase(0, 1);
+                if (src.empty()) continue;
+                if (src == "js/main.js") {
+                    seenMain = true;
+                    continue;
+                }
+                if (src == "js/plugins.js") continue;
+                if (seenMain) mvPostMainScripts.push_back(src);
+                else mvScripts.push_back(src);
             }
         }
     }
@@ -2214,98 +2227,114 @@ static bool bootGame(const std::string &root) {
                                        [](const std::string &s) { return !s.empty() && s[0] != '\x01'; }),
                         mvScripts.end());
         mvScripts.insert(mvScripts.end(), {
-            "libs/pixi.js",
-            "libs/pixi-tilemap.js",
-            "libs/pixi-picture.js",
-            "libs/fpsmeter.js",
-            "libs/lz-string.js",
-            "libs/iphone-inline-video.browser.js",
-            "rpg_core.js",
-            "rpg_managers.js",
-            "rpg_objects.js",
-            "rpg_scenes.js",
-            "rpg_sprites.js",
-            "rpg_windows.js",
+            "js/libs/pixi.js",
+            "js/libs/pixi-tilemap.js",
+            "js/libs/pixi-picture.js",
+            "js/libs/fpsmeter.js",
+            "js/libs/lz-string.js",
+            "js/libs/iphone-inline-video.browser.js",
+            "js/rpg_core.js",
+            "js/rpg_managers.js",
+            "js/rpg_objects.js",
+            "js/rpg_scenes.js",
+            "js/rpg_sprites.js",
+            "js/rpg_windows.js",
         });
     }
-    // Load plugins.js first so background SD prefetch of js/plugins/*.js runs
+    // Load js/plugins.js first so background SD prefetch of js/plugins/*.js runs
     // in parallel while pixi + rpg_*.js evaluate on the main thread.
-    mvScripts.insert(mvScripts.begin(), "plugins.js");
-    logV("[boot] MV scripts (%u from %s)\n", (unsigned)mvScripts.size(),
-         mvScripts.size() > 13 ? "index.html" : "index.html/default");
-    for (const std::string &s : mvScripts) {
-        if (!s.empty() && s[0] == '\x01') {
-            const std::string &code = mvInline[std::stoul(s.substr(1))];
-            JSValue r = JS_Eval(g_ctx, code.c_str(), code.size(), "<index.html inline>",
-                                JS_EVAL_TYPE_GLOBAL);
-            if (JS_IsException(r)) {
-                // A browser reports the error and goes on with the page.
-                JSValue exc = JS_GetException(g_ctx);
-                const char *msg = JS_ToCString(g_ctx, exc);
-                logV("[boot] inline index.html script error: %s\n", msg ? msg : "?");
-                if (msg) JS_FreeCString(g_ctx, msg);
-                JS_FreeValue(g_ctx, exc);
-            } else {
-                logV("[boot] ran inline index.html script (%u bytes)\n", (unsigned)code.size());
-            }
-            JS_FreeValue(g_ctx, r);
-            continue;
-        }
-        if (!loadScript(jsDir + "/" + s)) return false;
-        if (s == "libs/pixi.js") {
-            static const char kGuardPixi[] =
-                "if(typeof __hrpgInstallPixiFilterGuards==='function')__hrpgInstallPixiFilterGuards();";
-            JS_FreeValue(g_ctx, JS_Eval(g_ctx, kGuardPixi, sizeof(kGuardPixi) - 1,
-                                        "<pixi-filter-guard>", JS_EVAL_TYPE_GLOBAL));
-            // Upgraded MV games using PixiJS v6/v7 (no CanvasRenderer) need
-            // HTMLCanvasElement/HTMLImageElement prototypes + Canvas2D Renderer shim.
-            static const char kCheckPixi7[] =
-                "(typeof PIXI!=='undefined'&&PIXI&&!PIXI.CanvasRenderer&&typeof PIXI.Renderer==='function')";
-            JSValue p7 = JS_Eval(g_ctx, kCheckPixi7, sizeof(kCheckPixi7) - 1,
-                                 "<check-pixi7>", JS_EVAL_TYPE_GLOBAL);
-            const bool isPixi7 = JS_ToBool(g_ctx, p7) == 1;
-            JS_FreeValue(g_ctx, p7);
-            if (isPixi7) {
-                logV("[boot] PixiJS without CanvasRenderer detected -> loading pixi7 Canvas2D adapter\n");
-                if (!loadScript("app0:/mz/mz_adapter_early.js")) return false;
-                if (!loadScript("app0:/pixi7_canvas.js")) return false;
-            }
-        }
-        // As soon as plugins.js defines $plugins, kick off background SD reads
-        // of all enabled js/plugins/*.js while pixi/rpg_* evaluate on main thread.
-        if (s == "plugins.js") {
-            std::vector<std::string> pluginPaths;
-            JSValue glob = JS_GetGlobalObject(g_ctx);
-            JSValue arr = JS_GetPropertyStr(g_ctx, glob, "$plugins");
-            if (JS_IsObject(arr)) {
-                JSValue lenV = JS_GetPropertyStr(g_ctx, arr, "length");
-                uint32_t len = 0;
-                if (JS_ToUint32(g_ctx, &len, lenV) == 0 && len <= 1024) {
-                    pluginPaths.reserve(len);
-                    for (uint32_t i = 0; i < len; ++i) {
-                        JSValue item = JS_GetPropertyUint32(g_ctx, arr, i);
-                        if (JS_IsObject(item)) {
-                            JSValue st = JS_GetPropertyStr(g_ctx, item, "status");
-                            if (JS_ToBool(g_ctx, st) == 1) {
-                                JSValue nm = JS_GetPropertyStr(g_ctx, item, "name");
-                                const char *cs = JS_ToCString(g_ctx, nm);
-                                if (cs && cs[0])
-                                    pluginPaths.push_back(std::string("js/plugins/") + cs + ".js");
-                                if (cs) JS_FreeCString(g_ctx, cs);
-                                JS_FreeValue(g_ctx, nm);
-                            }
-                            JS_FreeValue(g_ctx, st);
-                        }
-                        JS_FreeValue(g_ctx, item);
-                    }
+    mvScripts.insert(mvScripts.begin(), "js/plugins.js");
+    logV("[boot] MV scripts (%u pre-main, %u post-main from %s)\n",
+         (unsigned)mvScripts.size(), (unsigned)mvPostMainScripts.size(),
+         (mvScripts.size() > 13 || !mvPostMainScripts.empty()) ? "index.html" : "index.html/default");
+    auto isCoreMvScript = [](const std::string &s) {
+        return s == "js/plugins.js" || s == "js/libs/pixi.js" ||
+               s == "js/rpg_core.js" || s == "js/rpg_managers.js" ||
+               s == "js/rpg_objects.js" || s == "js/rpg_scenes.js" ||
+               s == "js/rpg_sprites.js" || s == "js/rpg_windows.js";
+    };
+    auto evalHtmlScriptList = [&](const std::vector<std::string> &list) -> bool {
+        for (const std::string &s : list) {
+            if (!s.empty() && s[0] == '\x01') {
+                const std::string &code = mvInline[std::stoul(s.substr(1))];
+                JSValue r = JS_Eval(g_ctx, code.c_str(), code.size(), "<index.html inline>",
+                                    JS_EVAL_TYPE_GLOBAL);
+                if (JS_IsException(r)) {
+                    // A browser reports the error and goes on with the page.
+                    JSValue exc = JS_GetException(g_ctx);
+                    const char *msg = JS_ToCString(g_ctx, exc);
+                    logV("[boot] inline index.html script error: %s\n", msg ? msg : "?");
+                    if (msg) JS_FreeCString(g_ctx, msg);
+                    JS_FreeValue(g_ctx, exc);
+                } else {
+                    logV("[boot] ran inline index.html script (%u bytes)\n", (unsigned)code.size());
                 }
-                JS_FreeValue(g_ctx, lenV);
+                JS_FreeValue(g_ctx, r);
+                continue;
             }
-            JS_FreeValue(g_ctx, arr);
-            JS_FreeValue(g_ctx, glob);
-            if (!pluginPaths.empty()) jsbridge::startScriptPrefetch(pluginPaths);
+            const std::string fullPath = root + "/" + s;
+            if (!loadScript(fullPath)) {
+                if (isCoreMvScript(s)) return false;
+                logV("[boot] non-core index.html script failed, continuing: %s\n", s.c_str());
+                continue;
+            }
+            if (s == "js/libs/pixi.js") {
+                static const char kGuardPixi[] =
+                    "if(typeof __hrpgInstallPixiFilterGuards==='function')__hrpgInstallPixiFilterGuards();";
+                JS_FreeValue(g_ctx, JS_Eval(g_ctx, kGuardPixi, sizeof(kGuardPixi) - 1,
+                                            "<pixi-filter-guard>", JS_EVAL_TYPE_GLOBAL));
+                // Upgraded MV games using PixiJS v6/v7 (no CanvasRenderer) need
+                // HTMLCanvasElement/HTMLImageElement prototypes + Canvas2D Renderer shim.
+                static const char kCheckPixi7[] =
+                    "(typeof PIXI!=='undefined'&&PIXI&&!PIXI.CanvasRenderer&&typeof PIXI.Renderer==='function')";
+                JSValue p7 = JS_Eval(g_ctx, kCheckPixi7, sizeof(kCheckPixi7) - 1,
+                                     "<check-pixi7>", JS_EVAL_TYPE_GLOBAL);
+                const bool isPixi7 = JS_ToBool(g_ctx, p7) == 1;
+                JS_FreeValue(g_ctx, p7);
+                if (isPixi7) {
+                    logV("[boot] PixiJS without CanvasRenderer detected -> loading pixi7 Canvas2D adapter\n");
+                    if (!loadScript("app0:/mz/mz_adapter_early.js")) return false;
+                    if (!loadScript("app0:/pixi7_canvas.js")) return false;
+                }
+            }
+            // As soon as plugins.js defines $plugins, kick off background SD reads
+            // of all enabled js/plugins/*.js while pixi/rpg_* evaluate on main thread.
+            if (s == "js/plugins.js") {
+                std::vector<std::string> pluginPaths;
+                JSValue glob = JS_GetGlobalObject(g_ctx);
+                JSValue arr = JS_GetPropertyStr(g_ctx, glob, "$plugins");
+                if (JS_IsObject(arr)) {
+                    JSValue lenV = JS_GetPropertyStr(g_ctx, arr, "length");
+                    uint32_t len = 0;
+                    if (JS_ToUint32(g_ctx, &len, lenV) == 0 && len <= 1024) {
+                        pluginPaths.reserve(len);
+                        for (uint32_t i = 0; i < len; ++i) {
+                            JSValue item = JS_GetPropertyUint32(g_ctx, arr, i);
+                            if (JS_IsObject(item)) {
+                                JSValue st = JS_GetPropertyStr(g_ctx, item, "status");
+                                if (JS_ToBool(g_ctx, st) == 1) {
+                                    JSValue nm = JS_GetPropertyStr(g_ctx, item, "name");
+                                    const char *cs = JS_ToCString(g_ctx, nm);
+                                    if (cs && cs[0])
+                                        pluginPaths.push_back(std::string("js/plugins/") + cs + ".js");
+                                    if (cs) JS_FreeCString(g_ctx, cs);
+                                    JS_FreeValue(g_ctx, nm);
+                                }
+                                JS_FreeValue(g_ctx, st);
+                            }
+                            JS_FreeValue(g_ctx, item);
+                        }
+                    }
+                    JS_FreeValue(g_ctx, lenV);
+                }
+                JS_FreeValue(g_ctx, arr);
+                JS_FreeValue(g_ctx, glob);
+                if (!pluginPaths.empty()) jsbridge::startScriptPrefetch(pluginPaths);
+            }
         }
-    }
+        return true;
+    };
+    if (!evalHtmlScriptList(mvScripts)) return false;
 
     if (!loadScript("app0:/rpg_update_helpers.js")) return false;
     // Plugin source rewrites must exist before main.js loads the plugins.
@@ -2343,6 +2372,9 @@ static bool bootGame(const std::string &root) {
     }
     JS_FreeValue(g_ctx, audioSnapshot);
     if (!loadScript(jsDir + "/main.js")) return false;
+    if (!mvPostMainScripts.empty()) {
+        if (!evalHtmlScriptList(mvPostMainScripts)) return false;
+    }
     if (!installVitaStockWebAudioStreamPatch()) return false;
     if (!installVitaSceneTransitionGcPatch()) return false;
     installMaxTicksPatch();

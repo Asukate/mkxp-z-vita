@@ -597,6 +597,27 @@
             if (i < 0) return '.';
             return i === 0 ? '/' : p.slice(0, i);
         },
+        parse: function (p) {
+            var s = normSlashes(p);
+            if (s.length > 1) s = s.replace(/\/+$/, '');
+            var root = '';
+            var m = s.match(/^([A-Za-z0-9]+:\/|\/)/);
+            if (m) root = m[1];
+            var slash = s.lastIndexOf('/');
+            var dir = slash < 0 ? '' : (slash === 0 ? '/' : (root && slash < root.length ? root : s.slice(0, slash)));
+            var base = slash < 0 ? s : s.slice(slash + 1);
+            var ext = pathExtname(base);
+            var name = ext ? base.slice(0, -ext.length) : base;
+            return { root: root, dir: dir, base: base, ext: ext, name: name };
+        },
+        format: function (obj) {
+            if (!obj || typeof obj !== 'object') return '';
+            var dir = obj.dir || obj.root || '';
+            var base = obj.base || ((obj.name || '') + (obj.ext || ''));
+            if (!dir) return base;
+            if (dir === obj.root || dir[dir.length - 1] === '/') return dir + base;
+            return dir + '/' + base;
+        },
         relative: pathRelative,
     };
     pathModule.posix = pathModule;
@@ -1036,6 +1057,18 @@
             for (var i = 0; i < s.length; i++) bytes[i] = s.charCodeAt(i) & 0xff;
             return b64encode(bytes);
         };
+    }
+
+    if (typeof G.EventTarget === 'undefined') G.EventTarget = function EventTarget() {};
+    if (typeof G.Node === 'undefined') G.Node = function Node() {};
+    if (typeof G.Element === 'undefined') G.Element = function Element() {};
+    if (typeof G.HTMLElement === 'undefined') G.HTMLElement = function HTMLElement() {};
+    if (G.document && typeof G.document.hasFocus !== 'function') {
+        G.document.hasFocus = function () { return true; };
+    }
+    if (G.document && typeof G.document.visibilityState === 'undefined') {
+        G.document.visibilityState = 'visible';
+        G.document.hidden = false;
     }
 
     // PIXI 5 BitmapFontLoader runs `data instanceof XMLDocument` on every

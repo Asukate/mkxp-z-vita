@@ -3344,19 +3344,78 @@ static JSValue js_win_raf(JSContext *ctx, JSValueConst, int argc, JSValueConst *
 
 // ---- XMLHttpRequest --------------------------------------------------------------
 
+static const char *xhrMimeForUrl(const std::string &url) {
+    std::string low = url;
+    const size_t q = low.find_first_of("?#");
+    if (q != std::string::npos) low.resize(q);
+    for (char &c : low) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    auto endsWith = [&](const char *suf) {
+        const size_t n = strlen(suf);
+        return low.size() >= n && low.compare(low.size() - n, n, suf) == 0;
+    };
+    if (endsWith(".json")) return "application/json";
+    if (endsWith(".png") || endsWith(".rpgmvp") || endsWith(".png_")) return "image/png";
+    if (endsWith(".gif")) return "image/gif";
+    if (endsWith(".jpg") || endsWith(".jpeg")) return "image/jpeg";
+    if (endsWith(".ogg") || endsWith(".rpgmvo") || endsWith(".ogg_")) return "audio/ogg";
+    if (endsWith(".m4a") || endsWith(".rpgmvm")) return "audio/mp4";
+    if (endsWith(".xml")) return "application/xml";
+    if (endsWith(".txt") || endsWith(".csv")) return "text/plain";
+    if (endsWith(".js")) return "application/javascript";
+    return "application/octet-stream";
+}
+
 static JSValue js_xhr_new(JSContext *ctx, JSValueConst, int, JSValueConst *) {
-    return JS_NewObjectClass(ctx, g_xhrClassId);
+    JSValue obj = JS_NewObjectClass(ctx, g_xhrClassId);
+    JS_SetPropertyStr(ctx, obj, "readyState", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, obj, "status", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, obj, "statusText", JS_NewString(ctx, ""));
+    JS_SetPropertyStr(ctx, obj, "responseURL", JS_NewString(ctx, ""));
+    JS_SetPropertyStr(ctx, obj, "responseText", JS_NewString(ctx, ""));
+    JS_SetPropertyStr(ctx, obj, "responseType", JS_NewString(ctx, ""));
+    return obj;
 }
 static JSValue js_xhr_open(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
     if (argc >= 2) {
         JS_SetPropertyStr(ctx, this_val, "__method", JS_DupValue(ctx, argv[0]));
         JS_SetPropertyStr(ctx, this_val, "__url", JS_DupValue(ctx, argv[1]));
+        JS_SetPropertyStr(ctx, this_val, "responseURL", JS_DupValue(ctx, argv[1]));
     }
     // open(method, url, async): async unless the third argument is false.
     JS_SetPropertyStr(ctx, this_val, "__async",
                       JS_NewBool(ctx, argc < 3 || JS_ToBool(ctx, argv[2]) != 0));
+    JS_SetPropertyStr(ctx, this_val, "__aborted", JS_FALSE);
+    JS_SetPropertyStr(ctx, this_val, "readyState", JS_NewInt32(ctx, 1));
     JS_SetPropertyStr(ctx, this_val, "status", JS_NewInt32(ctx, 0));
+    JS_SetPropertyStr(ctx, this_val, "statusText", JS_NewString(ctx, ""));
     return JS_UNDEFINED;
+}
+static JSValue js_xhr_abort(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+    JS_SetPropertyStr(ctx, this_val, "__aborted", JS_TRUE);
+    JS_SetPropertyStr(ctx, this_val, "readyState", JS_NewInt32(ctx, 0));
+    return JS_UNDEFINED;
+}
+static JSValue js_xhr_setRequestHeader(JSContext *, JSValueConst, int, JSValueConst *) {
+    return JS_UNDEFINED;
+}
+static JSValue js_xhr_getResponseHeader(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    if (argc < 1) return JS_NULL;
+    std::string key = toStr(ctx, argv[0]);
+    for (char &c : key) if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    if (key == "content-type") {
+        JSValue urlV = JS_GetPropertyStr(ctx, this_val, "__url");
+        const std::string url = toStr(ctx, urlV);
+        JS_FreeValue(ctx, urlV);
+        return JS_NewString(ctx, xhrMimeForUrl(url));
+    }
+    return JS_NULL;
+}
+static JSValue js_xhr_getAllResponseHeaders(JSContext *ctx, JSValueConst this_val, int, JSValueConst *) {
+    JSValue urlV = JS_GetPropertyStr(ctx, this_val, "__url");
+    const std::string url = toStr(ctx, urlV);
+    JS_FreeValue(ctx, urlV);
+    std::string hdr = std::string("content-type: ") + xhrMimeForUrl(url) + "\r\n";
+    return JS_NewString(ctx, hdr.c_str());
 }
 static JSValue js_xhr_overrideMimeType(JSContext *, JSValueConst, int, JSValueConst *) {
     return JS_UNDEFINED;
@@ -3450,6 +3509,51 @@ static void js_xhr_fireListeners(JSContext *ctx, JSValueConst xhr, const char *t
     }
     JS_FreeValue(ctx, list);
 }
+static bool js_xhr_isAborted(JSContext *ctx, JSValueConst xhr) {
+    JSValue ab = JS_GetPropertyStr(ctx, xhr, "__aborted");
+    const bool res = JS_ToBool(ctx, ab) == 1;
+    JS_FreeValue(ctx, ab);
+    return res;
+}
+
+static void js_xhr_markDone(JSContext *ctx, JSValueConst xhr, const std::string &url) {
+    JSValue stV = JS_GetPropertyStr(ctx, xhr, "status");
+    int32_t st = 0;
+    JS_ToInt32(ctx, &st, stV);
+    JS_FreeValue(ctx, stV);
+    JS_SetPropertyStr(ctx, xhr, "readyState", JS_NewInt32(ctx, 4));
+    JS_SetPropertyStr(ctx, xhr, "statusText",
+        JS_NewString(ctx, (st >= 200 && st < 300) ? "OK" : (st == 404 ? "Not Found" : "Error")));
+    JS_SetPropertyStr(ctx, xhr, "responseURL", JS_NewString(ctx, url.c_str()));
+    JSValue rsc = JS_GetPropertyStr(ctx, xhr, "onreadystatechange");
+    if (JS_IsFunction(ctx, rsc)) {
+        JSValue ret = JS_Call(ctx, rsc, xhr, 0, nullptr);
+        if (JS_IsException(ret)) {
+            JSValue exc = JS_GetException(ctx);
+            vlogf("[xhr] onreadystatechange error for %s: %s\n", url.c_str(), toStr(ctx, exc).c_str());
+            JS_FreeValue(ctx, exc);
+        }
+        JS_FreeValue(ctx, ret);
+    }
+    JS_FreeValue(ctx, rsc);
+    js_xhr_fireListeners(ctx, xhr, "readystatechange");
+}
+
+static void js_xhr_fireError(JSContext *ctx, JSValueConst xhr, const std::string &url) {
+    JSValue onerr = JS_GetPropertyStr(ctx, xhr, "onerror");
+    if (JS_IsFunction(ctx, onerr)) {
+        JSValue ret = JS_Call(ctx, onerr, xhr, 0, nullptr);
+        if (JS_IsException(ret)) {
+            JSValue exc = JS_GetException(ctx);
+            vlogf("[xhr] onerror handler error for %s: %s\n", url.c_str(), toStr(ctx, exc).c_str());
+            JS_FreeValue(ctx, exc);
+        }
+        JS_FreeValue(ctx, ret);
+    }
+    JS_FreeValue(ctx, onerr);
+    js_xhr_fireListeners(ctx, xhr, "error");
+}
+
 // deferred XHR onload: browsers fire onload asynchronously AFTER send()
 // returns and the engine attaches .onload. Queue {onload, xhr} pairs.
 struct DeferredXhrOnload {
@@ -7532,6 +7636,13 @@ void install(JSContext *ctx, dom::Window *win) {
                                         JS_CFUNC_constructor, 0);
     JSValue xhrProto = JS_NewObject(ctx);
     JS_SetPropertyStr(ctx, xhrProto, "open", JS_NewCFunction(ctx, js_xhr_open, "open", 2));
+    JS_SetPropertyStr(ctx, xhrProto, "abort", JS_NewCFunction(ctx, js_xhr_abort, "abort", 0));
+    JS_SetPropertyStr(ctx, xhrProto, "setRequestHeader",
+        JS_NewCFunction(ctx, js_xhr_setRequestHeader, "setRequestHeader", 2));
+    JS_SetPropertyStr(ctx, xhrProto, "getResponseHeader",
+        JS_NewCFunction(ctx, js_xhr_getResponseHeader, "getResponseHeader", 1));
+    JS_SetPropertyStr(ctx, xhrProto, "getAllResponseHeaders",
+        JS_NewCFunction(ctx, js_xhr_getAllResponseHeaders, "getAllResponseHeaders", 0));
     JS_SetPropertyStr(ctx, xhrProto, "overrideMimeType",
         JS_NewCFunction(ctx, js_xhr_overrideMimeType, "overrideMimeType", 1));
     JS_SetPropertyStr(ctx, xhrProto, "send", JS_NewCFunction(ctx, js_xhr_send, "send", 0));
@@ -7539,6 +7650,13 @@ void install(JSContext *ctx, dom::Window *win) {
         JS_NewCFunction(ctx, js_xhr_addEventListener, "addEventListener", 2));
     JS_SetPropertyStr(ctx, xhrProto, "removeEventListener",
         JS_NewCFunction(ctx, js_xhr_removeEventListener, "removeEventListener", 2));
+    for (JSValueConst tgt : {xhrProto, xhrCtor}) {
+        JS_SetPropertyStr(ctx, tgt, "UNSENT", JS_NewInt32(ctx, 0));
+        JS_SetPropertyStr(ctx, tgt, "OPENED", JS_NewInt32(ctx, 1));
+        JS_SetPropertyStr(ctx, tgt, "HEADERS_RECEIVED", JS_NewInt32(ctx, 2));
+        JS_SetPropertyStr(ctx, tgt, "LOADING", JS_NewInt32(ctx, 3));
+        JS_SetPropertyStr(ctx, tgt, "DONE", JS_NewInt32(ctx, 4));
+    }
     JS_SetConstructor(ctx, xhrCtor, xhrProto);
     JS_SetClassProto(ctx, g_xhrClassId, JS_DupValue(ctx, xhrProto));
     JS_FreeValue(ctx, xhrProto);
@@ -9584,26 +9702,30 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
                 JS_SetPropertyStr(ctx, jjob->xhr, "response", text);
             }
             if (r) host::freeXhr(r);
-            vlogf("[xhr] fire %s\n", jjob->url.c_str());
-            JSValue onload = JS_GetPropertyStr(ctx, jjob->xhr, "onload");
-            if (JS_IsFunction(ctx, onload)) {
-                const uint64_t onloadStart = splitNowUs();
-                JSValue ret = JS_Call(ctx, onload, jjob->xhr, 0, nullptr);
-                const uint64_t onloadUs = splitNowUs() - onloadStart;
-                if (onloadUs >= 50000)
-                    vlogf("[xhr-time] %s onload_ms=%.1f\n", jjob->url.c_str(), onloadUs / 1000.0);
-                if (JS_IsException(ret)) {
-                    JSValue exc = JS_GetException(ctx);
-                    vlogf("[xhr] deferred onload error for %s: %s\n", jjob->url.c_str(), toStr(ctx, exc).c_str());
-                    JS_FreeValue(ctx, exc);
+            if (!js_xhr_isAborted(ctx, jjob->xhr)) {
+                js_xhr_markDone(ctx, jjob->xhr, jjob->url);
+                vlogf("[xhr] fire %s\n", jjob->url.c_str());
+                JSValue onload = JS_GetPropertyStr(ctx, jjob->xhr, "onload");
+                if (JS_IsFunction(ctx, onload)) {
+                    const uint64_t onloadStart = splitNowUs();
+                    JSValue ret = JS_Call(ctx, onload, jjob->xhr, 0, nullptr);
+                    const uint64_t onloadUs = splitNowUs() - onloadStart;
+                    if (onloadUs >= 50000)
+                        vlogf("[xhr-time] %s onload_ms=%.1f\n", jjob->url.c_str(), onloadUs / 1000.0);
+                    if (JS_IsException(ret)) {
+                        JSValue exc = JS_GetException(ctx);
+                        vlogf("[xhr] deferred onload error for %s: %s\n", jjob->url.c_str(), toStr(ctx, exc).c_str());
+                        JS_FreeValue(ctx, exc);
+                    }
+                    JS_FreeValue(ctx, ret);
                 }
-                JS_FreeValue(ctx, ret);
+                js_xhr_fireListeners(ctx, jjob->xhr, "load");
+                JS_FreeValue(ctx, onload);
             }
-            js_xhr_fireListeners(ctx, jjob->xhr, "load");
             JS_SetPropertyStr(ctx, jjob->xhr, "onload", JS_NULL);
             JS_SetPropertyStr(ctx, jjob->xhr, "onerror", JS_NULL);
+            JS_SetPropertyStr(ctx, jjob->xhr, "onreadystatechange", JS_NULL);
             vlogf("[xhr] fire-done %s\n", jjob->url.c_str());
-            JS_FreeValue(ctx, onload);
             JS_FreeValue(ctx, jjob->xhr);
             delete jjob;
             JS_V8_FlushReleases();
@@ -9635,24 +9757,30 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
             vlogf("[xhr-mem] async image %s -> %d (%d bytes, read_ms=%.1f)\n",
                   ijob->url.c_str(), status, (int)sz, ijob->readUs / 1000.0);
             const bool ok = js_xhr_finish_deferred_image(ctx, ijob->xhr, ijob->url, r);
-            if (ok) {
-                vlogf("[xhr] fire %s\n", ijob->url.c_str());
-                JSValue onload = JS_GetPropertyStr(ctx, ijob->xhr, "onload");
-                if (JS_IsFunction(ctx, onload)) {
-                    JSValue ret = JS_Call(ctx, onload, ijob->xhr, 0, nullptr);
-                    if (JS_IsException(ret)) {
-                        JSValue exc = JS_GetException(ctx);
-                        vlogf("[xhr] async onload error for %s: %s\n", ijob->url.c_str(), toStr(ctx, exc).c_str());
-                        JS_FreeValue(ctx, exc);
+            if (!js_xhr_isAborted(ctx, ijob->xhr)) {
+                js_xhr_markDone(ctx, ijob->xhr, ijob->url);
+                if (ok) {
+                    vlogf("[xhr] fire %s\n", ijob->url.c_str());
+                    JSValue onload = JS_GetPropertyStr(ctx, ijob->xhr, "onload");
+                    if (JS_IsFunction(ctx, onload)) {
+                        JSValue ret = JS_Call(ctx, onload, ijob->xhr, 0, nullptr);
+                        if (JS_IsException(ret)) {
+                            JSValue exc = JS_GetException(ctx);
+                            vlogf("[xhr] async onload error for %s: %s\n", ijob->url.c_str(), toStr(ctx, exc).c_str());
+                            JS_FreeValue(ctx, exc);
+                        }
+                        JS_FreeValue(ctx, ret);
                     }
-                    JS_FreeValue(ctx, ret);
+                    js_xhr_fireListeners(ctx, ijob->xhr, "load");
+                    JS_FreeValue(ctx, onload);
+                    vlogf("[xhr] fire-done %s\n", ijob->url.c_str());
+                } else {
+                    js_xhr_fireError(ctx, ijob->xhr, ijob->url);
                 }
-                js_xhr_fireListeners(ctx, ijob->xhr, "load");
-                JS_FreeValue(ctx, onload);
-                vlogf("[xhr] fire-done %s\n", ijob->url.c_str());
             }
             JS_SetPropertyStr(ctx, ijob->xhr, "onload", JS_NULL);
             JS_SetPropertyStr(ctx, ijob->xhr, "onerror", JS_NULL);
+            JS_SetPropertyStr(ctx, ijob->xhr, "onreadystatechange", JS_NULL);
             vlogf("[xhr-life] image-completion-clear %s\n", ijob->url.c_str());
             JS_FreeValue(ctx, ijob->xhr);
             delete ijob;
@@ -9688,12 +9816,17 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
                 JS_FreeValue(ctx, deferredV);
                 if (needsFetch &&
                     !js_xhr_finish_deferred_image(ctx, d.xhr, url)) {
-                    vlogf("[xhr-mem] skip image onload after deferred fetch failure: %s\n",
+                    vlogf("[xhr-mem] image deferred fetch failure: %s\n",
                           url.c_str());
+                    if (!js_xhr_isAborted(ctx, d.xhr)) {
+                        js_xhr_markDone(ctx, d.xhr, url);
+                        js_xhr_fireError(ctx, d.xhr, url);
+                    }
                     // Break callback cycle on deferred fetch failure too. This
                     // branch bypasses the ordinary completion tail below.
                     JS_SetPropertyStr(ctx, d.xhr, "onload", JS_NULL);
                     JS_SetPropertyStr(ctx, d.xhr, "onerror", JS_NULL);
+                    JS_SetPropertyStr(ctx, d.xhr, "onreadystatechange", JS_NULL);
                     vlogf("[xhr-life] image-failure-clear %s\n", url.c_str());
                     JS_FreeValue(ctx, d.xhr);
                     ++encryptedImagesFired;
@@ -9708,25 +9841,29 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
                 JS_FreeValue(ctx, tv);
                 if (deferredText) js_xhr_finish_deferred_text(ctx, d.xhr, url);
             }
-            vlogf("[xhr] fire %s\n", url.c_str());
-            JSValue onload = JS_GetPropertyStr(ctx, d.xhr, "onload");
-            if (JS_IsFunction(ctx, onload)) {
-                const uint64_t onloadStart = splitNowUs();
-                JSValue ret = JS_Call(ctx, onload, d.xhr, 0, nullptr);
-                const uint64_t onloadUs = splitNowUs() - onloadStart;
-                if (onloadUs >= 50000)
-                    vlogf("[xhr-time] %s onload_ms=%.1f\n", url.c_str(), onloadUs / 1000.0);
-                if (JS_IsException(ret)) {
-                    JSValue exc = JS_GetException(ctx);
-                    vlogf("[xhr] deferred onload error for %s: %s\n", url.c_str(), toStr(ctx, exc).c_str());
-                    JS_FreeValue(ctx, exc);
+            if (!js_xhr_isAborted(ctx, d.xhr)) {
+                js_xhr_markDone(ctx, d.xhr, url);
+                vlogf("[xhr] fire %s\n", url.c_str());
+                JSValue onload = JS_GetPropertyStr(ctx, d.xhr, "onload");
+                if (JS_IsFunction(ctx, onload)) {
+                    const uint64_t onloadStart = splitNowUs();
+                    JSValue ret = JS_Call(ctx, onload, d.xhr, 0, nullptr);
+                    const uint64_t onloadUs = splitNowUs() - onloadStart;
+                    if (onloadUs >= 50000)
+                        vlogf("[xhr-time] %s onload_ms=%.1f\n", url.c_str(), onloadUs / 1000.0);
+                    if (JS_IsException(ret)) {
+                        JSValue exc = JS_GetException(ctx);
+                        vlogf("[xhr] deferred onload error for %s: %s\n", url.c_str(), toStr(ctx, exc).c_str());
+                        JS_FreeValue(ctx, exc);
+                    }
+                    JS_FreeValue(ctx, ret);
+                } else if (url.find(".rpgmv") != std::string::npos) {
+                    printf("[xhr] NO onload for %s\n", url.c_str());
+                    fflush(stdout);
                 }
-                JS_FreeValue(ctx, ret);
-            } else if (url.find(".rpgmv") != std::string::npos) {
-                printf("[xhr] NO onload for %s\n", url.c_str());
-                fflush(stdout);
+                js_xhr_fireListeners(ctx, d.xhr, "load");
+                JS_FreeValue(ctx, onload);
             }
-            js_xhr_fireListeners(ctx, d.xhr, "load");
             // XMLHttpRequest is one-shot in this shim. The shipped MV
             // Decrypter's onload closure captures requestFile (this same XHR)
             // plus its Bitmap. Leaving the handler installed creates a strong
@@ -9735,10 +9872,10 @@ static void frameBody(JSContext *ctx, uint64_t frameStartUs) {
             // still keeps the callback alive until this iteration is finished.
             JS_SetPropertyStr(ctx, d.xhr, "onload", JS_NULL);
             JS_SetPropertyStr(ctx, d.xhr, "onerror", JS_NULL);
+            JS_SetPropertyStr(ctx, d.xhr, "onreadystatechange", JS_NULL);
             if (encryptedImage)
                 vlogf("[xhr-life] image-completion-clear %s\n", url.c_str());
             vlogf("[xhr] fire-done %s\n", url.c_str());
-            JS_FreeValue(ctx, onload);
             JS_FreeValue(ctx, d.xhr);
             if (encryptedImage) ++encryptedImagesFired;
             // The V8 shim frees released values once per frame. MV/MZ fire all
