@@ -582,6 +582,9 @@ module HardRPGNative
     "Add_Game_Event_Light#get_light_data:4022557620:3017102541:962" => "known",
     "Add_Game_Event_Light#update:639670768:843712012:16" => "minto",
   }.freeze
+  # "Class#name" of every STOCK entry: a method we know, whatever its text. Looked up once per method
+  # the sections define; scanning STOCK's keys for each was over a second of every start on the Vita.
+  STOCK_METHODS = STOCK.keys.to_h { |k| [k.sub(/:\d+:\d+:\d+\z/, ''), true] }.freeze
 
   # Star aura effect (星潟): the part of Sprite#star_aura_effects_update after the effect keys are
   # updated, the same text. The native runs it unless the sprite has no aura at all.
@@ -713,12 +716,20 @@ module HardRPGNative
         end
       end
 
+      # The section's methods of CLASSES. With a block, the block decides on a first read whether
+      # the section is checked at all (it opens one of NEEDLES); a section it rejects is kept as
+      # :none, and nil is returned for it without searching it again.
       def methods(src)
         k = "#{Zlib.crc32(src)}:#{src.bytesize}"
         (@used ||= {})[k] = true
         hit = sections[k]
         return hit if hit.is_a?(Array)
+        return nil if hit == :none && block_given?
         @dirty = true
+        if block_given? && !yield
+          sections[k] = :none
+          return nil
+        end
         sections[k] = Norm.methods(src).select { |key, _| CLASSES.include?(key.split('#', 2)[0]) }.to_a
       end
 
@@ -771,8 +782,9 @@ module HardRPGNative
     def section_check(fname, src)
       KhasLights.observe(fname, src)
       return if $hardrpg_native_events == false
-      return unless NEEDLES.any? { |n| src.include?(n) }
-      SectionCache.methods(src).each do |key, (text, line)|
+      found = SectionCache.methods(src) { NEEDLES.any? { |n| src.include?(n) } }
+      return unless found
+      found.each do |key, (text, line)|
         cname, name = key.split('#', 2)
         variant = STOCK["#{key}:#{Zlib.crc32(text)}:#{Zlib.adler32(text)}:#{text.bytesize}"]
         margins = nil
@@ -818,7 +830,7 @@ module HardRPGNative
           else
             @kept << "#{key} (no native)"
           end
-        elsif STOCK.keys.any? { |k| k.start_with?("#{key}:") }
+        elsif STOCK_METHODS[key]
           @kept << key # a method we know, but this game's text differs
         end
       end
