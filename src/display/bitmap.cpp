@@ -214,6 +214,7 @@ static void cpuPromote(BitmapPrivate *p);
  * parked one back before anything reads its texture. */
 static std::list<BitmapPrivate *> allBitmapList;
 static void ensureResident(BitmapPrivate *p);
+static unsigned cpuFrame = 0;
 static size_t parkedBytes = 0;
 static unsigned parkedCount = 0;
 /* RAM held by the compressed copies of parked images. */
@@ -457,16 +458,20 @@ struct BitmapPrivate
     std::vector<uint32_t> rowSpans;
     uint32_t spansVersion = ~0u, spansSeenVersion = ~0u;
     const void *spansPixels = 0, *spansSeenPixels = 0;
-    /* Parked: a dithered 16-bit file image whose texture was given back
-     * under memory pressure; gl keeps its size and format, gl.tex is 0 until
-     * ensureResident loads it from the file again. useFrame is the frame of
-     * the last use (cpuFrame). */
+    /* Parked: a dithered 16-bit file image or idle composed 32-bit target whose
+     * texture was given back under memory pressure; gl keeps its size and
+     * format, gl.tex (and gl.fbo for targets) is 0 until ensureResident
+     * restores it. useFrame / writeFrame track the last draw/write (cpuFrame). */
     bool parked = false;
+    bool parked32 = false;
     unsigned useFrame = 0;
+    unsigned writeFrame = 0;
     /* While parked: the texture's 16-bit pixels run-length coded (see
      * Park::keepCopy), so the restore needs no file read or decode. Empty
      * when the image did not compress well or the copy budget was full. */
     std::vector<uint16_t> parkCopy;
+    /* While parked32: lossless 32-bit RLE of a composed FBO target's pixels. */
+    std::vector<uint32_t> parkCopy32;
     /* Ever sampled for drawing (sprites, planes, windows): such images are
      * parked only after a much longer idle time, since bringing one back
      * shows as a hitch when it comes on screen. */
@@ -502,6 +507,8 @@ struct BitmapPrivate
         
         font = &shState->defaultFont();
         pixman_region32_init(&tainted);
+        useFrame = cpuFrame;
+        writeFrame = cpuFrame;
         allIter = allBitmapList.insert(allBitmapList.end(), this);
     }
     
@@ -510,10 +517,10 @@ struct BitmapPrivate
         allBitmapList.erase(allIter);
         if (parked)
         {
-            parkedBytes -= size_t(gl.width) * gl.height * 2;
+            parkedBytes -= size_t(gl.width) * gl.height * (parked32 ? 4 : 2);
             --parkedCount;
         }
-        parkCopyBytes -= parkCopy.size() * 2;
+        parkCopyBytes -= parkCopy.size() * 2 + parkCopy32.size() * 4;
         prepareCon.disconnect();
         if (windowTex != TEX::ID(0))
             TEX::del(windowTex);
@@ -728,6 +735,7 @@ struct BitmapPrivate
     void onModified(bool freeSurface = true)
     {
         ++contentVersion;
+        writeFrame = cpuFrame;
         if (surface && freeSurface)
             dropReadback();
         
@@ -891,7 +899,7 @@ static void clearFullOverwrite(BitmapPrivate *p)
 static size_t cpuBitmapBytes = 0;
 static const size_t cpuBitmapBudget = 56u * 1024 * 1024;
 static std::list<BitmapPrivate *> cpuBitmapList;
-static unsigned cpuFrame = 0;
+/* Frame counter incremented on every Graphics.update (declared above BitmapPrivate). */
 /* The part of cpuBitmapBytes that sits in the C heap: the SDL layer gives
  * buffers of 128 KiB and more a kernel memory block of their own until the
  * kernel pixel-block budget is full, after which larger surfaces also land on
@@ -2188,6 +2196,19 @@ static bool parkable(const BitmapPrivate *p)
            p->fileSize >= 0 && p->contentVersion == p->fileVersion;
 }
 
+/* Idle composed 32-bit FBO targets (e.g. dynamically assembled character sheets
+ * in LonaRPG that hold >100 MiB of VRAM/RAM across maps). Only large targets
+ * (>= 64K pixels) not currently bound and not drawn/written recently are
+ * eligible, and only when they RLE-compress cleanly into a lossless copy. */
+static bool parkableTarget(const BitmapPrivate *p)
+{
+    return !p->parked && !p->gl.fmt16 && p->gl.tex != TEX::ID(0) && p->gl.fbo != FBO::ID(0) &&
+           !p->cpu && p->bands.empty() && !p->animation.enabled && !p->selfHires &&
+           !p->selfLores && !p->megaSurface && !p->pendingClear && p->fileKey.empty() &&
+           size_t(p->gl.width) * p->gl.height >= 65536u &&
+           p->gl.fbo != FBO::boundFramebufferID;
+}
+
 /* At most this much RAM for compressed copies; a copy may be at most
  * 1/copyRatio of the image (part sheets are mostly transparent). */
 constexpr size_t copyBudget = 24u << 20;
@@ -2195,6 +2216,8 @@ constexpr size_t copyRatio = 3;
 /* Images that do not compress (tilesets, opaque sheets) are kept as they
  * are, within the same budget, while the C heap keeps this much free. */
 constexpr size_t rawHeapFloor = 24u << 20;
+/* Minimum free C heap required to keep a lossless 32-bit target copy. */
+constexpr size_t targetHeapFloor = 12u << 20;
 
 static size_t heapFree()
 {
@@ -2429,6 +2452,259 @@ static bool expandCopy(const BitmapPrivate *p, uint16_t *dst)
     return at == want;
 }
 
+/* Evicts reloadable 16-bit file-image RAM copies (oldest first) so lossless
+ * 32-bit composed target copies can fit inside copyBudget without growing
+ * total RAM usage. The file images stay parked and reload from disk on use. */
+static void evictFileCopies(size_t needBytes)
+{
+    if (parkCopyBytes + needBytes <= copyBudget)
+        return;
+    std::vector<BitmapPrivate *> files;
+    for (BitmapPrivate *b : allBitmapList)
+        if (b->parked && !b->parked32 && !b->parkCopy.empty())
+            files.push_back(b);
+    std::sort(files.begin(), files.end(),
+              [](const BitmapPrivate *a, const BitmapPrivate *b)
+              { return a->useFrame < b->useFrame; });
+    for (BitmapPrivate *b : files)
+    {
+        if (parkCopyBytes + needBytes <= copyBudget)
+            break;
+        parkCopyBytes -= b->parkCopy.size() * 2;
+        std::vector<uint16_t>().swap(b->parkCopy);
+    }
+}
+
+static size_t rowCodeWords32(const uint32_t *r, int w)
+{
+    size_t words = 0;
+    bool inLit = false;
+    int x = 0;
+    while (x < w)
+    {
+        const uint32_t v = r[x];
+        int e = x + 1;
+        while (e < w && r[e] == v)
+            ++e;
+        if (e - x >= 2)
+        {
+            words += 2;
+            inLit = false;
+        }
+        else
+        {
+            words += inLit ? 1 : 2;
+            inLit = true;
+        }
+        x = e;
+    }
+    return words;
+}
+
+/* RLE-encodes a 32-bit FBO target into p->parkCopy32 (lossless) and frees its
+ * GPU texture + FBO. Returns bytes freed from GPU pools, or 0 if skipped. */
+static size_t parkTarget(BitmapPrivate *p, bool &finishedGpu)
+{
+    const int w = p->gl.width, h = p->gl.height;
+    const size_t pixels = size_t(w) * h;
+    const size_t maxWords = pixels * 5 / 8;
+    const size_t maxBytes = maxWords * 4;
+    if (heapFree() < targetHeapFloor + std::min<size_t>(maxBytes, 1u << 20))
+        return 0;
+    if (parkCopyBytes + maxBytes > copyBudget)
+        evictFileCopies(maxBytes);
+    const size_t budgetWords = (copyBudget - std::min(copyBudget, parkCopyBytes)) / 4;
+    const size_t limit = std::min(maxWords, budgetWords);
+    if (limit < 64)
+    {
+        ++stats.copyRefused;
+        return 0;
+    }
+    if (!finishedGpu)
+    {
+        gl.Finish();
+        finishedGpu = true;
+    }
+    const uint32_t *tex = static_cast<const uint32_t *>(vglGetTexDataPointerByID(p->gl.tex.gl));
+    if (!tex)
+    {
+        ++stats.copyRefused;
+        return 0;
+    }
+    const Uint64 t0 = SDL_GetPerformanceCounter();
+    const size_t pitch = size_t((w + 7) & ~7);
+    const size_t chunkRows = std::max<size_t>(1, 16384 / pitch);
+    std::vector<uint32_t> chunk(chunkRows * pitch);
+    if (h >= 32)
+    {
+        size_t est = 0;
+        for (int k = 0; k < 16; ++k)
+        {
+            sceClibMemcpy(chunk.data(), tex + pitch * size_t((2 * k + 1) * h / 32), pitch * 4);
+            est += rowCodeWords32(chunk.data(), w);
+        }
+        if (est * size_t(h) / 16 > limit + limit / 4)
+        {
+            ++stats.copySkippedCode;
+            ++stats.copyRefused;
+            return 0;
+        }
+    }
+    std::vector<uint32_t> &out = p->parkCopy32;
+    out.clear();
+    out.reserve(std::min(limit, size_t(4096)));
+    size_t litAt = SIZE_MAX;
+    uint32_t prev = 0;
+    size_t runLen = 0;
+    bool ok = true;
+    auto flushRun = [&]()
+    {
+        while (runLen)
+        {
+            if (runLen == 1)
+            {
+                if (litAt == SIZE_MAX || out[litAt] == 0x7fffffffu)
+                {
+                    litAt = out.size();
+                    out.push_back(0xffffffffu);
+                }
+                ++out[litAt];
+                out.push_back(prev);
+                runLen = 0;
+                break;
+            }
+            const size_t n = std::min<size_t>(runLen, 0x7fffffffu);
+            out.push_back(uint32_t(0x80000000u | (n - 1)));
+            out.push_back(prev);
+            litAt = SIZE_MAX;
+            runLen -= n;
+        }
+    };
+    size_t chunkAt = 0, chunkEnd = 0;
+    for (int y = 0; y < h && ok; ++y)
+    {
+        if (size_t(y) >= chunkEnd)
+        {
+            chunkAt = size_t(y);
+            chunkEnd = std::min(size_t(h), chunkAt + chunkRows);
+            const Uint64 r0 = SDL_GetPerformanceCounter();
+            sceClibMemcpy(chunk.data(), tex + pitch * chunkAt, (chunkEnd - chunkAt) * pitch * 4);
+            stats.copyReadMs += double(SDL_GetPerformanceCounter() - r0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+            ++stats.copyBulk;
+        }
+        const uint32_t *r = chunk.data() + pitch * (size_t(y) - chunkAt);
+        int x = 0;
+        while (x < w)
+        {
+            const uint32_t v = r[x];
+            int e = x + 1;
+            while (e < w && r[e] == v)
+                ++e;
+            if (runLen && v == prev)
+                runLen += size_t(e - x);
+            else
+            {
+                flushRun();
+                prev = v;
+                runLen = size_t(e - x);
+            }
+            x = e;
+        }
+        if (out.size() > limit)
+            ok = false;
+    }
+    if (ok)
+        flushRun();
+    const double ms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+    stats.copyMs += ms;
+    stats.maxCopyMs = std::max(stats.maxCopyMs, ms);
+    if (!ok || out.empty() || out.size() > limit)
+    {
+        std::vector<uint32_t>().swap(out);
+        ++stats.copyRefused;
+        return 0;
+    }
+    out.shrink_to_fit();
+    parkCopyBytes += out.size() * 4;
+    ++stats.copies;
+    stats.copyRawBytes += pixels * 4;
+    stats.copyPackedBytes += out.size() * 4;
+
+    const size_t bytes = pixels * 4;
+    p->dropReadback();
+    TEXFBO old = p->gl;
+    shState->texPool().releaseUncached(old);
+    p->gl.tex = TEX::ID(0);
+    p->gl.fbo = FBO::ID(0);
+    p->parked = true;
+    p->parked32 = true;
+    p->spansVersion = ~0u;
+    p->spansPixels = 0;
+    ++stats.parked;
+    stats.parkedBytes += bytes;
+    ++parkedCount;
+    parkedBytes += bytes;
+    return bytes;
+}
+
+static bool expandCopy32(const BitmapPrivate *p, uint32_t *dst, size_t dstPitch)
+{
+    const int w = p->gl.width, h = p->gl.height;
+    const uint32_t *in = p->parkCopy32.data(), *end = in + p->parkCopy32.size();
+    std::vector<uint32_t> rowBuf(static_cast<size_t>(w));
+    int y = 0, x = 0;
+    while (in < end)
+    {
+        const uint32_t head = *in++;
+        const size_t n = size_t(head & 0x7fffffffu) + 1;
+        if (head & 0x80000000u)
+        {
+            if (in >= end)
+                return false;
+            const uint32_t v = *in++;
+            size_t left = n;
+            while (left)
+            {
+                if (y >= h)
+                    return false;
+                const size_t take = std::min(left, size_t(w - x));
+                std::fill(rowBuf.begin() + x, rowBuf.begin() + x + take, v);
+                x += int(take);
+                left -= take;
+                if (x == w)
+                {
+                    sceClibMemcpy(dst + dstPitch * size_t(y), rowBuf.data(), size_t(w) * 4);
+                    x = 0;
+                    ++y;
+                }
+            }
+        }
+        else
+        {
+            if (size_t(end - in) < n)
+                return false;
+            size_t left = n;
+            while (left)
+            {
+                if (y >= h)
+                    return false;
+                const size_t take = std::min(left, size_t(w - x));
+                memcpy(rowBuf.data() + x, in, take * 4);
+                in += take;
+                x += int(take);
+                left -= take;
+                if (x == w)
+                {
+                    sceClibMemcpy(dst + dstPitch * size_t(y), rowBuf.data(), size_t(w) * 4);
+                    x = 0;
+                    ++y;
+                }
+            }
+        }
+    }
+    return y == h && x == 0;
+}
+
 static size_t park(BitmapPrivate *p)
 {
     const size_t bytes = size_t(p->gl.width) * p->gl.height * 2;
@@ -2468,6 +2744,7 @@ static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned m
               });
     size_t parked = 0;
     unsigned n = 0;
+    unsigned nTargets = 0;
     for (BitmapPrivate *p : candidates)
     {
         if (freeNow + parked >= want)
@@ -2475,11 +2752,44 @@ static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned m
         parked += park(p);
         ++n;
     }
-    if (n && logged < 16)
+    /* If file images alone did not restore headroom, park idle composed 32-bit
+     * FBO targets (lossless RLE). Require >= 4 frames idle so vitaGL frees the
+     * storage immediately instead of deferring through mark_as_dirty. */
+    if (freeNow + parked < want)
+    {
+        const unsigned targetIdle = std::max(minIdle, 4u);
+        std::vector<BitmapPrivate *> targets;
+        for (BitmapPrivate *p : allBitmapList)
+            if (cpuFrame - p->useFrame >= targetIdle &&
+                cpuFrame - p->writeFrame >= targetIdle &&
+                parkableTarget(p))
+                targets.push_back(p);
+        std::sort(targets.begin(), targets.end(),
+                  [](const BitmapPrivate *a, const BitmapPrivate *b)
+                  {
+                      if (a->everShown != b->everShown)
+                          return !a->everShown;
+                      return a->useFrame < b->useFrame;
+                  });
+        bool finishedGpu = false;
+        for (BitmapPrivate *p : targets)
+        {
+            if (freeNow + parked >= want)
+                break;
+            const size_t freed = parkTarget(p, finishedGpu);
+            if (freed)
+            {
+                parked += freed;
+                ++n;
+                ++nTargets;
+            }
+        }
+    }
+    if (n && (logged < 24 || freeNow < (12u << 20)))
     {
         ++logged;
-        fprintf(stderr, "[park] %u images, %u KiB (free was %u KiB, idle >= %u frames); %u parked now\n",
-                n, unsigned(parked >> 10), unsigned(freeNow >> 10), minIdle, parkedCount);
+        fprintf(stderr, "[park] %u images (%u targets), %u KiB (free was %u KiB, idle >= %u frames); %u parked now\n",
+                n, nTargets, unsigned(parked >> 10), unsigned(freeNow >> 10), minIdle, parkedCount);
     }
     return parked;
 }
@@ -2496,6 +2806,52 @@ static void ensureResident(BitmapPrivate *p)
         return;
     const Uint64 t0 = SDL_GetPerformanceCounter();
     const int w = p->gl.width, h = p->gl.height;
+    if (p->parked32)
+    {
+        const FBO::ID bound = FBO::boundFramebufferID;
+        TEXFBO tex = shState->texPool().request(w, h);
+        try
+        {
+            gl.Finish();
+            uint32_t *dst = static_cast<uint32_t *>(vglGetTexDataPointerByID(tex.tex.gl));
+            if (dst)
+            {
+                const size_t pitch = size_t((w + 7) & ~7);
+                if (!Park::expandCopy32(p, dst, pitch))
+                    throw Exception(Exception::MKXPError, "Corrupt parked 32-bit bitmap %dx%d", w, h);
+            }
+            else
+            {
+                std::vector<uint32_t> pixels(size_t(w) * h);
+                if (!Park::expandCopy32(p, pixels.data(), size_t(w)))
+                    throw Exception(Exception::MKXPError, "Corrupt parked 32-bit bitmap %dx%d", w, h);
+                TEXFBO::uploadImage(tex, w, h, pixels.data(), GL_RGBA);
+                relinkAfterUpload(tex);
+            }
+        }
+        catch (...)
+        {
+            shState->texPool().releaseUncached(tex);
+            FBO::bind(bound);
+            throw;
+        }
+        FBO::bind(bound);
+        tex.selfHires = p->gl.selfHires;
+        p->gl = tex;
+        p->parked = false;
+        p->parked32 = false;
+        parkedBytes -= size_t(w) * h * 4;
+        --parkedCount;
+        parkCopyBytes -= p->parkCopy32.size() * 4;
+        std::vector<uint32_t>().swap(p->parkCopy32);
+        const double ms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
+        ++Park::stats.restored;
+        ++Park::stats.copyRestores;
+        Park::stats.restoredBytes += size_t(w) * h * 4;
+        Park::stats.restoreMs += ms;
+        Park::stats.maxRestoreMs = std::max(Park::stats.maxRestoreMs, ms);
+        return;
+    }
     const uint8_t fmt = p->gl.fmt16;
     if (!p->parkCopy.empty())
     {
@@ -2804,20 +3160,28 @@ void texMakeRoom(size_t bytes)
 #ifdef __vita__
     if (!reusedImages.empty())
         Bitmap::trimReusedImages(bytes + reuseMemFloor);
-    /* Then images not used this frame or the last (see "Parked file
-     * images"); the pool figure lags frees, so count what was parked. */
-    const size_t freeNow = vitaGraphicsFreeBytes();
+    /* Park textures idle >= 4 frames first (> vitaGL's FRAME_PURGE_FREQ=3), so
+     * gpu_free_texture_data frees them immediately with vgl_free instead of
+     * deferring them into mark_as_dirty until the next swap. */
+    size_t freeNow = vitaGraphicsFreeBytes();
     if (freeNow < bytes + (8u << 20))
     {
-        const size_t parked = Park::parkIdle(freeNow, bytes + (16u << 20), 2, 2);
-        /* Still short of what this texture needs plus a margin: the spare
-         * render targets the pool keeps for reuse go too (as the out-of-memory
-         * retry does), so the texture does not go to the fallback pages with
-         * the graphics pools at nothing. */
-        if (freeNow + parked < bytes + (4u << 20))
+        Park::parkIdle(freeNow, bytes + (16u << 20), 4, 4);
+        freeNow = vitaGraphicsFreeBytes();
+        if (freeNow < bytes + (8u << 20))
         {
             ++Park::stats.poolDrops;
             shState->texPool().clearCache();
+            freeNow = vitaGraphicsFreeBytes();
+        }
+        if (freeNow < bytes + (8u << 20))
+        {
+            Park::parkIdle(freeNow, bytes + (12u << 20), 2, 2);
+            freeNow = vitaGraphicsFreeBytes();
+        }
+        if (freeNow < bytes + (4u << 20) && !reusedImages.empty())
+        {
+            Bitmap::releaseReusedImages();
         }
     }
 #else

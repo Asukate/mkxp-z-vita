@@ -354,6 +354,11 @@ void vitaGpuPressureSafePoint(const char *phase)
   if (freeBytes >= lowWater) return;
   bool collect = ceiling - freeBytes >= (ceiling / 2 < step ? ceiling / 2 : step) &&
                  ceiling >= exhausted;
+  if (!collect && freeBytes < cacheFloor) {
+    /* Heavy map loads allocate dozens of bitmaps before Graphics.update runs;
+     * collect dropped bitmaps before VRAM/RAM pools approach exhaustion. */
+    collect = sceKernelGetProcessTimeWide() - lastUs >= 1500000;
+  }
   if (!collect && freeBytes < exhausted) {
     /* Pools are spent and new storage is spilling into the C heap, where
      * the pool figures no longer move. Pace by bitmap creations instead. */
