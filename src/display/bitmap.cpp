@@ -764,9 +764,11 @@ struct BitmapPrivate
  * changes its mapped linear RGBA storage. Small targets keep the GPU path. */
 static bool clearMappedImage(BitmapPrivate *p, const Vec4 &color)
 {
+    if (bandsCurrent(p))
+        return false;
     if (p->gl.fmt16)
         tex16Promote(p, "clear", !p->imageCrop.active());
-    if (p->cpu || color.x || color.y || color.z || color.w || bandsCurrent(p) ||
+    if (p->cpu || color.x || color.y || color.z || color.w ||
         (!p->imageCrop.active() && size_t(p->gl.width) * p->gl.height < 1024u * 1024u))
         return false;
     gl.Finish();
@@ -1227,8 +1229,6 @@ static void cpuPromote(BitmapPrivate *p)
 {
 #ifdef __vita__
     ensureResident(p);
-    if (p->gl.fmt16)
-        tex16Promote(p, "draw");
     if (bandsCurrent(p))
     {
         const ImageCrop logical = p->imageCrop;
@@ -1254,7 +1254,28 @@ static void cpuPromote(BitmapPrivate *p)
                 if (band < p->bands.size() && p->bands[band].ownTop <= y)
                 {
                     const ImageBand &b = p->bands[band];
-                    copyImageCropRow(b.crop, sources[band], ((b.crop.width + 7) & ~7) * 4, y, row.data());
+                    if (b.tex.fmt16 != 0)
+                    {
+                        std::fill(row.begin(), row.end(), logical.background);
+                        if (y >= b.crop.y && y < b.crop.y + b.crop.height)
+                        {
+                            const size_t pitch16 = size_t((b.crop.width + 7) & ~7);
+                            const uint16_t *src16 = static_cast<const uint16_t *>(sources[band]) +
+                                                    pitch16 * size_t(y - b.crop.y);
+                            for (int x = 0; x < b.crop.width; ++x)
+                            {
+                                uint8_t rgba[4];
+                                tex16::unpack(src16[x], b.tex.fmt16, rgba);
+                                uint32_t px = 0;
+                                memcpy(&px, rgba, 4);
+                                row[size_t(b.crop.x + x)] = px;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        copyImageCropRow(b.crop, sources[band], ((b.crop.width + 7) & ~7) * 4, y, row.data());
+                    }
                 }
                 else
                     std::fill(row.begin(), row.end(), logical.background);
@@ -1274,6 +1295,10 @@ static void cpuPromote(BitmapPrivate *p)
         p->gl = full;
         p->imageCrop = ImageCrop();
         FBO::bind(restored);
+    }
+    else if (p->gl.fmt16)
+    {
+        tex16Promote(p, "draw");
     }
     else if (p->imageCrop.active())
     {
@@ -4087,6 +4112,69 @@ void Bitmap::initFromSurface(SDL_Surface *imgSurf, Bitmap *hiresBitmap, bool for
         {
 #ifdef __vita__
             vitaEndPixelTransfer();
+            /* When a giant image (e.g. 2304x2624 sheet) cannot fit in a single
+             * contiguous VRAM/RAM block due to fragmentation, fall back to
+             * 128-row horizontal bands (same path as SDL_VitaImageBands). */
+            if (e.type == Exception::MKXPError &&
+                e.msg.find("out of memory") != std::string::npos &&
+                !hiresBitmap && !forceMega && storeH > 128 &&
+                storeW <= glState.caps.maxTexSize && storeH <= glState.caps.maxTexSize &&
+                (fmt16 != tex16::kRgba8 || crop.active() || imgSurf->pitch == storeW * 4))
+            {
+                const int logW = crop.active() ? crop.logicalWidth : imgSurf->w;
+                const int logH = crop.active() ? crop.logicalHeight : imgSurf->h;
+                const int baseX = crop.active() ? crop.x : 0;
+                const int baseY = crop.active() ? crop.y : 0;
+                const uint32_t bg = crop.active() ? crop.background : 0;
+                const size_t rowBytes = (fmt16 != tex16::kRgba8) ? size_t(storeW) * 2
+                                                                 : size_t(storeW) * 4;
+                const uint8_t *basePx = static_cast<const uint8_t *>(imgSurf->pixels);
+                std::vector<ImageBand> bands;
+                try
+                {
+                    for (int y0 = 0; y0 < storeH; y0 += 128)
+                    {
+                        const int bh = std::min(128, storeH - y0);
+                        ImageBand band;
+                        band.crop.x = baseX;
+                        band.crop.y = baseY + y0;
+                        band.crop.width = storeW;
+                        band.crop.height = bh;
+                        band.crop.logicalWidth = logW;
+                        band.crop.logicalHeight = logH;
+                        band.crop.background = bg;
+                        band.ownTop = baseY + y0;
+                        band.ownBottom = baseY + y0 + bh;
+                        const uint8_t *strip = basePx + size_t(y0) * rowBytes;
+                        if (fmt16 != tex16::kRgba8)
+                            band.tex = shState->texPool().requestImage16(storeW, bh, strip, fmt16);
+                        else
+                            band.tex = shState->texPool().requestImage(storeW, bh, strip);
+                        bands.push_back(band);
+                    }
+                    if (fmt16 != tex16::kRgba8)
+                    {
+                        Tex16::stats.images[fmt16]++;
+                        Tex16::stats.bytes32[fmt16] += uint64_t(storeW) * storeH * 4;
+                    }
+                    char geometry[80];
+                    snprintf(geometry, sizeof(geometry), "%dx%d -> %d bands%s", logW, logH,
+                             (int)bands.size(), fmt16 != tex16::kRgba8 ? " (16-bit)" : "");
+                    vitaErrorMemoryEvent("oom-bands", geometry);
+                    SDL_FreeSurface(imgSurf);
+                    p = new BitmapPrivate(this);
+                    p->gl = bands[0].tex;
+                    p->imageCrop = bands[0].crop;
+                    p->bands = std::move(bands);
+                    p->addTaintedArea(rect());
+                    return;
+                }
+                catch (...)
+                {
+                    for (ImageBand &band : bands)
+                        shState->texPool().releaseUncached(band.tex);
+                }
+            }
 #endif
             if (hiresBitmap)
                 delete hiresBitmap;
