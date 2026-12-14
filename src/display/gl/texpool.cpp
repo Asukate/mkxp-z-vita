@@ -180,28 +180,32 @@ TEXFBO TexPool::request(int width, int height)
 
 	/* Nope, create it instead */
 	texMakeRoom((size_t)width * height * 4);
-	TEXFBO::init(cnode.obj);
-	try
+	for (int attempt = 0; ; ++attempt)
 	{
-		TEXFBO::allocEmpty(cnode.obj, width, height);
-	}
-	catch (const Exception &)
-	{
-		TEXFBO::discard(cnode.obj);
-		/* Cached objects have no owner; give their storage back and park idle
-		 * images/targets to coalesce fragmented pools before reporting failure. */
-		bool freed = false;
-		if (p->objCount > 0)
-		{
-			clearCache();
-			freed = true;
-		}
-		if (texReclaimOnOOM((size_t)width * height * 4))
-			freed = true;
-		if (!freed)
-			throw;
 		TEXFBO::init(cnode.obj);
-		TEXFBO::allocEmpty(cnode.obj, width, height);
+		try
+		{
+			TEXFBO::allocEmpty(cnode.obj, width, height);
+			break;
+		}
+		catch (const Exception &)
+		{
+			TEXFBO::discard(cnode.obj);
+			if (attempt >= 3)
+				throw;
+			/* Cached objects have no owner; give their storage back and park idle
+			 * images/targets to coalesce fragmented pools before reporting failure. */
+			bool freed = false;
+			if (attempt == 0 && p->objCount > 0)
+			{
+				clearCache();
+				freed = true;
+			}
+			if (texReclaimOnOOM((size_t)width * height * 4, attempt))
+				freed = true;
+			if (!freed)
+				throw;
+		}
 	}
 	TEXFBO::linkFBO(cnode.obj);
 	countTarget(width, height, 1);
@@ -230,33 +234,29 @@ TEXFBO TexPool::requestImage(int width, int height, const void *pixels)
 
 	texMakeRoom((size_t)width * height * 4);
 	TEXFBO obj;
-	TEXFBO::init(obj);
-	try
+	for (int attempt = 0; ; ++attempt)
 	{
-		TEX::uploadImage(width, height, pixels, GL_RGBA);
-	}
-	catch (const Exception &)
-	{
-		TEXFBO::discard(obj);
-		bool freed = false;
-		if (p->objCount > 0)
-		{
-			clearCache();
-			freed = true;
-		}
-		if (texReclaimOnOOM((size_t)width * height * 4))
-			freed = true;
-		if (!freed)
-			throw;
 		TEXFBO::init(obj);
 		try
 		{
 			TEX::uploadImage(width, height, pixels, GL_RGBA);
+			break;
 		}
 		catch (const Exception &)
 		{
 			TEXFBO::discard(obj);
-			throw;
+			if (attempt >= 3)
+				throw;
+			bool freed = false;
+			if (attempt == 0 && p->objCount > 0)
+			{
+				clearCache();
+				freed = true;
+			}
+			if (texReclaimOnOOM((size_t)width * height * 4, attempt))
+				freed = true;
+			if (!freed)
+				throw;
 		}
 	}
 	obj.width = width;
@@ -292,15 +292,15 @@ TEXFBO TexPool::requestImage16(int width, int height, const void *pixels, uint8_
 		catch (const Exception &)
 		{
 			TEX::del(obj.tex);
-			if (attempt > 0)
+			if (attempt >= 3)
 				throw;
 			bool freed = false;
-			if (p->objCount > 0)
+			if (attempt == 0 && p->objCount > 0)
 			{
 				clearCache();
 				freed = true;
 			}
-			if (texReclaimOnOOM((size_t)width * height * 2))
+			if (texReclaimOnOOM((size_t)width * height * 2, attempt))
 				freed = true;
 			if (!freed)
 				throw;

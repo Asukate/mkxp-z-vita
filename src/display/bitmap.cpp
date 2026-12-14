@@ -481,6 +481,7 @@ struct BitmapPrivate
      * parked only after a much longer idle time, since bringing one back
      * shows as a hitch when it comes on screen. */
     bool everShown = false;
+    unsigned parkPin = 0;
     std::list<BitmapPrivate *>::iterator allIter;
     
     BitmapPrivate(Bitmap *self)
@@ -2199,7 +2200,7 @@ static bool on()
 
 static bool parkable(const BitmapPrivate *p)
 {
-    return !p->parked && p->gl.fmt16 && p->gl.tex != TEX::ID(0) && p->gl.fbo == FBO::ID(0) &&
+    return !p->parked && !p->parkPin && p->gl.fmt16 && p->gl.tex != TEX::ID(0) && p->gl.fbo == FBO::ID(0) &&
            !p->cpu && p->bands.empty() && !p->animation.enabled && !p->selfHires &&
            !p->selfLores && !p->megaSurface && !p->pendingClear && !p->fileKey.empty() &&
            p->fileSize >= 0 && p->contentVersion == p->fileVersion;
@@ -2211,7 +2212,7 @@ static bool parkable(const BitmapPrivate *p)
  * eligible, and only when they RLE-compress cleanly into a lossless copy. */
 static bool parkableTarget(const BitmapPrivate *p)
 {
-    return !p->parked && !p->gl.fmt16 && p->gl.tex != TEX::ID(0) && p->gl.fbo != FBO::ID(0) &&
+    return !p->parked && !p->parkPin && !p->gl.fmt16 && p->gl.tex != TEX::ID(0) && p->gl.fbo != FBO::ID(0) &&
            !p->cpu && p->bands.empty() && !p->animation.enabled && !p->selfHires &&
            !p->selfLores && !p->megaSurface && !p->pendingClear && p->fileKey.empty() &&
            size_t(p->gl.width) * p->gl.height >= 65536u &&
@@ -2756,7 +2757,8 @@ static size_t park(BitmapPrivate *p)
 
 /* Parks the least recently used images idle for at least minIdle frames
  * until freeNow + what was parked reaches want. Returns the bytes parked. */
-static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned minIdleShown, bool allowTargets = false)
+static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned minIdleShown,
+                       bool allowTargets = false, unsigned minTargetIdle = 5)
 {
     if (!on() || freeNow >= want)
         return 0;
@@ -2785,11 +2787,11 @@ static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned m
     }
     /* If file images alone did not restore headroom and caller allows target
      * parking (true low-VRAM fallback, not pre-GC safepoint), park idle
-     * composed 32-bit FBO targets (lossless RLE). Require >= 4 frames idle so
-     * vitaGL frees storage immediately instead of deferring through mark_as_dirty. */
+     * composed 32-bit FBO targets (lossless RLE). Default minTargetIdle=5
+     * (> vitaGL's FRAME_PURGE_FREQ=4) so storage frees immediately. */
     if (allowTargets && freeNow + parked < want)
     {
-        const unsigned targetIdle = std::max(minIdle, 4u);
+        const unsigned targetIdle = std::max(minIdle, minTargetIdle);
         std::vector<BitmapPrivate *> targets;
         for (BitmapPrivate *p : allBitmapList)
             if (cpuFrame - p->useFrame >= targetIdle &&
@@ -3235,23 +3237,61 @@ void texMakeRoom(size_t bytes)
 #endif
 }
 
-bool texReclaimOnOOM(size_t bytes)
+struct ScopedParkPin
+{
+    BitmapPrivate *bp;
+    explicit ScopedParkPin(BitmapPrivate *b = nullptr) : bp(b)
+    {
+        if (bp) ++bp->parkPin;
+    }
+    ~ScopedParkPin()
+    {
+        if (bp) --bp->parkPin;
+    }
+    void reset(BitmapPrivate *b)
+    {
+        if (bp) --bp->parkPin;
+        bp = b;
+        if (bp) ++bp->parkPin;
+    }
+    ScopedParkPin(const ScopedParkPin &) = delete;
+    ScopedParkPin &operator=(const ScopedParkPin &) = delete;
+};
+
+bool texReclaimOnOOM(size_t bytes, int tier)
 {
 #ifdef __vita__
     bool freed = false;
-    if (!reusedImages.empty())
+    if (tier == 0 && !reusedImages.empty())
     {
         Bitmap::releaseReusedImages();
         freed = true;
     }
     const size_t want = std::max<size_t>(bytes * 4, 16u << 20);
-    if (Park::parkIdle(0, want, 4, 4, true) > 0)
-        freed = true;
-    if (!freed && Park::parkIdle(0, want, 2, 2, true) > 0)
-        freed = true;
+    if (tier <= 0)
+    {
+        if (Park::parkIdle(0, want, 5, 5, true, 5) > 0)
+            return true;
+    }
+    if (tier <= 1)
+    {
+        if (Park::parkIdle(0, want, 2, 2, true, 2) > 0)
+            return true;
+    }
+    /* Last resort before throwing MKXPError: reclaim unpinned reloadable 16-bit
+     * file images even if touched on this frame (e.g. source parts already
+     * blitted during a single-frame map character build) and unpinned targets
+     * from earlier frames (>= 1 frame idle). vitaGL's unsafe allocator drains
+     * the deferred purge ring on retry after glFinish(). */
+    if (Park::parkIdle(0, want, 0, 0, true, 1) > 0)
+    {
+        gl.Finish();
+        return true;
+    }
     return freed;
 #else
     (void)bytes;
+    (void)tier;
     return false;
 #endif
 }
@@ -3645,6 +3685,7 @@ Bitmap::Bitmap(const Bitmap &other, int frame)
     other.ensureNonMega();
     if (frame > -2) other.ensureAnimated();
     ensureResident(other.p);
+    ScopedParkPin pinOther(other.p);
     
     if (other.hasHires()) {
         Debug() << "BUG: High-res Bitmap from animation not implemented";
@@ -4320,6 +4361,7 @@ void Bitmap::stretchBlt(IntRect destRect,
     FrameProfile::Scope profile(FrameProfile::BlitPrepare);
     guardDisposed();
     ensureResident(p);
+    ScopedParkPin pinDst(p);
 
     // Don't need this, right? This function is fine with megasurfaces it seems
     //GUARD_MEGA;
@@ -4340,6 +4382,7 @@ void Bitmap::stretchBlt(IntRect destRect,
     if (source.isDisposed())
         return;
     ensureResident(source.p);
+    ScopedParkPin pinSrc(source.p);
 
     if (hasHires()) {
         int destX, destY, destWidth, destHeight;
@@ -5072,12 +5115,16 @@ bool Bitmap::tryComposeOpaque(const Vec4 &background, const OpaqueLayer *command
     std::vector<int> xs, ys;
     xs.reserve(maxVisibleLayers * 2);
     ys.reserve(maxVisibleLayers * 2);
+    ScopedParkPin pinDst(p);
+    ScopedParkPin pinLayers[maxVisibleLayers];
     for (size_t i = 0; i < commandCount; ++i) {
         const auto &layer = commands[i];
         auto *source = layer.source;
         if (!source || source->isDisposed() || layer.width <= 0 || layer.height <= 0)
             return false;
         ensureResident(source->p);
+        if (count < maxVisibleLayers)
+            pinLayers[count].reset(source->p);
         if (layer.opacity <= 0)
             continue;
         const IntRect dest(layer.x, layer.y, std::min(source->width(), layer.width),
@@ -7031,9 +7078,11 @@ int Bitmap::addFrame(Bitmap &source, int position)
 {
     guardDisposed();
     ensureResident(p);
+    ScopedParkPin pinDst(p);
     /* No CPU version of this operation. */
     cpuPromote(p);
     source.guardDisposed();
+    ScopedParkPin pinSrc(source.p);
     
     GUARD_MEGA;
     

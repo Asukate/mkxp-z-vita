@@ -58,8 +58,10 @@ private:
  * bytes: gives back images kept only for reuse (Bitmap) so they never cause
  * the allocation to fail. Defined in bitmap.cpp. */
 void texMakeRoom(size_t bytes);
-/* Called when a texture allocation fails (e.g. fragmented pools): unconditionally
- * parks idle images and 32-bit FBO targets to coalesce contiguous free blocks. */
-bool texReclaimOnOOM(size_t bytes);
+/* Called when a texture allocation fails (e.g. fragmented pools): progressively
+ * parks idle images and 32-bit FBO targets across escalation tiers (0: idle >= 5,
+ * 1: idle >= 2, 2: last-resort unpinned reloadable file images + idle >= 1 targets)
+ * to coalesce contiguous free blocks before reporting failure. */
+bool texReclaimOnOOM(size_t bytes, int tier = 0);
 
 #endif // TEXPOOL_H
