@@ -8,7 +8,7 @@ namespace hardrpg {
 // "What's new", shown once on the first start after updating to this
 // version (UI::offerNews). Markdown as in the release notes; empty = none.
 static const char *const releaseNewsHeadline = "Faster MV / MZ games and 14 game fixes";
-static const char *const releaseNews = R"(MV and MZ games now draw on their own CPU core, start faster and use less memory. Fear & Hunger 1 and 2 battles and menus are faster.
+static const char *const releaseNews = R"(MV and MZ games now draw on their own CPU core, start faster and use less memory. Fear & Hunger 1 and 2 battles, menus and screen fades are faster.
 
 ## Now working
 
@@ -20,7 +20,7 @@ static const char *const releaseNews = R"(MV and MZ games now draw on their own 
 
 - HardRPG's menus confirm with the button your Vita uses (Circle or Cross)
 - A CPU speed setting in Settings
-- VX Ace games start faster
+- VX Ace games start faster, and LonaRPG no longer freezes the Vita on map changes
 
 This shows once. The full notes for this version are in About.)";
 static const char *const releaseNotes[] = {
@@ -32,6 +32,7 @@ static const char *const releaseNotes[] = {
     "- Pokemon Iberia, Reborn, Nova start",
     "- Menus follow Circle/Cross (#56)",
     "- Faster VX Ace start, CPU setting",
+    "- LonaRPG map change freeze fixed",
     "",
     "0.7.0 Alpha - 2026-12-06",
     "- MV and MZ games (early alpha)",

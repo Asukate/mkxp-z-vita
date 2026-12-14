@@ -10,7 +10,8 @@ Vita's Circle/Cross setting.
 - **Faster:** drawing runs on its own CPU core, and many common
   plugins (YEP, VisuStella, Olivia, Terrax lights, PrettySleekGauges)
   do less work each frame. Fear & Hunger 1 and 2 battles and menus
-  are faster (#46, #59).
+  are faster, screen fades run at full speed, and the Fear & Hunger 2
+  item menu no longer crashes (#46, #59).
 - **Faster start and lower memory use:** boot, the database load and
   music start sooner, and big games keep more memory free.
 - **Idol of Fear** (#44): no longer stops after the title screen.
@@ -48,6 +49,9 @@ Vita's Circle/Cross setting.
   into the game.
 - **N.P.C. Dreams:** QuickSkill no longer starts another turn after a
   battle ends.
+- **LonaRPG and other big VX Ace games:** no longer freeze the Vita
+  when graphics memory runs low on a map change. Very large map
+  pictures load in pieces.
 - **Faster:** VX Ace games start faster, and Continue and Load screens
   with many saves open sooner.
 
