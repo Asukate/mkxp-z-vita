@@ -1265,6 +1265,10 @@ static bool hasSuffix(const std::string &path, const char *suffix) {
     return true;
 }
 
+// Picture decode threads (FFmpeg frame threading); the game itself waits
+// while a movie plays, so its cores are free.
+constexpr int kWebmThreads = 2;
+
 static bool startThread(pthread_t &thread, void *(*entry)(void *), size_t stack) {
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -1276,6 +1280,8 @@ static bool startThread(pthread_t &thread, void *(*entry)(void *), size_t stack)
 
 static void *webmDecodeEntry(void *) {
     uint32_t gen = 0;
+    bool fast = false;
+    unsigned long fastSwitches = 0;
     while (!g_ownStop.load()) {
         const int slot = ownFreeSlot();
         if (slot < 0) { sceKernelDelayThread(2000); continue; }
@@ -1289,6 +1295,19 @@ static void *webmDecodeEntry(void *) {
             g_own.decodeUs += us;
             if (us > g_own.decodeMaxUs) g_own.decodeMaxUs = us;
             ownPushOutput(slot, ptsMs, gen);
+            // Running late: skip the deblocking filter until the pictures are
+            // comfortably ahead of the movie clock again.
+            if (g_clockStartUs.load() && g_state.load() == State::Playing) {
+                const int64_t clock = (int64_t)movieClockMs();
+                const bool late = ptsMs + 60 < clock, ahead = ptsMs > clock + 150;
+                if ((late && !fast) || (ahead && fast)) {
+                    fast = !fast;
+                    webm_movie::setFastDecode(g_own.webm, fast);
+                    if (++fastSwitches <= 20)
+                        vlogf("[webm-video] %s deblocking at pts=%lldms clock=%lldms\n",
+                              fast ? "skip" : "restore", (long long)ptsMs, (long long)clock);
+                }
+            }
             continue;
         }
         if (rc == 0) {
@@ -1311,7 +1330,14 @@ static bool webmOpenLocked(const std::string &path) {
     const uint64_t t0 = sceKernelGetProcessTimeWide();
     webm_movie::Info info;
     std::string why;
-    webm_movie::Stream *s = webm_movie::open(path, webm_movie::Kind::Video, info, why);
+    // Test override: ux0:/data/webm_threads.txt = picture decode threads.
+    int threads = kWebmThreads;
+    if (FILE *f = fopen("ux0:/data/webm_threads.txt", "r")) {
+        int n = 0;
+        if (fscanf(f, "%d", &n) == 1 && n >= 1 && n <= 4) threads = n;
+        fclose(f);
+    }
+    webm_movie::Stream *s = webm_movie::open(path, webm_movie::Kind::Video, info, why, threads);
     if (!s) {
         vlogf("[webm-video] %s: %s\n", path.c_str(), why.c_str());
         return false;
@@ -1345,8 +1371,8 @@ static bool webmOpenLocked(const std::string &path) {
     g_width = info.width;
     g_height = info.height;
     g_durationMs = info.durationMs;
-    vlogf("[webm-video] ready %s %s %dx%d duration=%llums ms=%.1f\n", path.c_str(), info.codec.c_str(),
-          info.width, info.height, (unsigned long long)g_durationMs,
+    vlogf("[webm-video] ready %s %s %dx%d threads=%d duration=%llums ms=%.1f\n", path.c_str(),
+          info.codec.c_str(), info.width, info.height, threads, (unsigned long long)g_durationMs,
           (sceKernelGetProcessTimeWide() - t0) / 1000.0);
     return true;
 }

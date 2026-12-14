@@ -12,7 +12,7 @@ int main(int argc, char **argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: %s FILE.webm [frame.ppm]\n", argv[0]); return 2; }
     webm_movie::Info vi, ai;
     std::string why;
-    webm_movie::Stream *v = webm_movie::open(argv[1], webm_movie::Kind::Video, vi, why);
+    webm_movie::Stream *v = webm_movie::open(argv[1], webm_movie::Kind::Video, vi, why, 2);
     if (!v) { std::printf("video: %s\n", why.c_str()); return 1; }
     const int W = (vi.width + 15) & ~15, H = (vi.height + 1) & ~1;
     std::vector<uint8_t> nv12((size_t)W * H * 3 / 2);

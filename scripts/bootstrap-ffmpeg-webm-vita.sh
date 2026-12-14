@@ -39,11 +39,11 @@ cd "$BUILD"
 patch -p1 --fuzz=0 < "$HERE/ffmpeg-vita.patch"
 # FFmpeg expects int-sized enums: webm_movie.cpp, the only file that
 # includes its headers, is built with -fno-short-enums too. The Opus
-# decoder needs libswresample.
+# decoder needs libswresample. Pthreads: frame-threaded picture decode.
 # Input comes exclusively from the runtime's own AVIOContext.
 ./configure --prefix="$PREFIX" --enable-cross-compile --cross-prefix="$VITASDK/bin/arm-vita-eabi-" \
   --target-os=none --arch=armv7-a --cpu=cortex-a9 --enable-static --disable-shared \
-  --disable-runtime-cpudetect --disable-armv5te --disable-armv6t2 --disable-pthreads --disable-iconv \
+  --disable-runtime-cpudetect --disable-armv5te --disable-armv6t2 --enable-pthreads --disable-iconv \
   --extra-cflags='-marm -mfpu=neon -mfloat-abi=hard -D_BSD_SOURCE -fno-short-enums -ffunction-sections -fdata-sections' \
   --disable-autodetect --disable-everything --disable-network --disable-doc --disable-programs \
   --disable-swscale --disable-avfilter --disable-avdevice --disable-postproc --disable-debug \

@@ -120,7 +120,7 @@ inline int16_t toS16(float f) {
 
 } // namespace
 
-Stream *open(const std::string &path, Kind kind, Info &info, std::string &why) {
+Stream *open(const std::string &path, Kind kind, Info &info, std::string &why, int threads) {
     Stream *s = new Stream();
     s->kind = kind;
     auto fail = [&](const char *what) -> Stream * {
@@ -157,7 +157,8 @@ Stream *open(const std::string &path, Kind kind, Info &info, std::string &why) {
     s->dec = avcodec_alloc_context3(codec);
     if (!s->dec) return fail("out of memory");
     if (avcodec_parameters_to_context(s->dec, st->codecpar) < 0) return fail("bad codec parameters");
-    s->dec->thread_count = 1;
+    s->dec->thread_count = kind == Kind::Video && threads > 1 ? threads : 1;
+    s->dec->thread_type = FF_THREAD_FRAME;
     if (avcodec_open2(s->dec, codec, nullptr) < 0) return fail("decoder did not open");
     s->pkt = av_packet_alloc();
     s->frame = av_frame_alloc();
@@ -251,6 +252,10 @@ int nextAudio(Stream *s, std::vector<int16_t> &pcm, int &rate, int &channels, in
     ptsMs = toMs(s, f->best_effort_timestamp);
     av_frame_unref(f);
     return 1;
+}
+
+void setFastDecode(Stream *s, bool fast) {
+    if (s && s->dec) s->dec->skip_loop_filter = fast ? AVDISCARD_ALL : AVDISCARD_DEFAULT;
 }
 
 bool rewind(Stream *s) {

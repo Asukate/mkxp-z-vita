@@ -26,8 +26,13 @@ struct Info {
 };
 
 // Opens the first stream of `kind` in `path`. nullptr (with a short reason)
-// when the file has none or it cannot be decoded.
-Stream *open(const std::string &path, Kind kind, Info &info, std::string &why);
+// when the file has none or it cannot be decoded. `threads` > 1 decodes
+// that many pictures at once (FFmpeg frame threads).
+Stream *open(const std::string &path, Kind kind, Info &info, std::string &why, int threads = 1);
+
+// Skips the in-loop deblocking filter while true: about a third less work
+// per picture, slightly blockier. For pictures that are running late.
+void setFastDecode(Stream *s, bool fast);
 
 // Decodes the next picture into `dst`: an NV12 frame of dstW x dstH
 // (luma plane, then interleaved Cb/Cr rows, pitch dstW). dstW/dstH may be
