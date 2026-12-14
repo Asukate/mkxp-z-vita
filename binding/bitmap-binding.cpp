@@ -261,6 +261,20 @@ RB_METHOD_GUARD(bitmapRect) {
 }
 RB_METHOD_GUARD_END
 
+#ifdef __vita__
+static void vitaReclaimGraphicsMemory(const char *label) {
+    vitaErrorMemoryEvent("before-cache-reclaim", label);
+    GFX_GUARD_EXC(Bitmap::suspendImageReuse(true); shState->texPool().clearCache(); Bitmap::releaseRecreatableMemory();)
+    vitaErrorMemoryEvent("after-cache-reclaim", label);
+    vitaReleaseGameImageCache();
+    VALUE gc = rb_const_get(rb_cObject, rb_intern("GC"));
+    rb_funcall(gc, rb_intern("start"), 0);
+    // GC finalizers return freed targets into TexPool's cache; flush them back to vitaGL.
+    GFX_GUARD_EXC(shState->texPool().clearCache();)
+    Bitmap::suspendImageReuse(false);
+}
+#endif
+
 RB_METHOD_GUARD(bitmapBlt) {
     Bitmap *b = getPrivateData<Bitmap>(self);
     
@@ -278,8 +292,37 @@ RB_METHOD_GUARD(bitmapBlt) {
     src = getPrivateDataCheck<Bitmap>(srcObj, BitmapType);
     if (src) {
         srcRect = getPrivateDataCheck<Rect>(srcRectObj, RectType);
-    
+#ifdef __vita__
+        bool retry = false;
+        try {
+            GFX_GUARD_EXC(b->blt(x, y, *src, srcRect->toIntRect(), opacity);)
+        } catch (const Exception &error) {
+            if (!vitaOutOfMemory(error))
+                throw;
+            retry = true;
+        }
+        if (retry) {
+            vitaErrorImageStart();
+            vitaErrorMemoryEvent("before-gc-retry", "Bitmap#blt");
+            vitaReclaimGraphicsMemory("Bitmap#blt");
+            vitaErrorMemoryEvent("after-gc-before-retry", "Bitmap#blt");
+            RB_GC_GUARD(self);
+            RB_GC_GUARD(srcObj);
+            RB_GC_GUARD(srcRectObj);
+            b = getPrivateData<Bitmap>(self);
+            src = getPrivateDataCheck<Bitmap>(srcObj, BitmapType);
+            srcRect = getPrivateDataCheck<Rect>(srcRectObj, RectType);
+            try {
+                GFX_GUARD_EXC(b->blt(x, y, *src, srcRect->toIntRect(), opacity);)
+            } catch (const Exception &) {
+                vitaErrorMemoryEvent("retry-failed", "Bitmap#blt");
+                throw;
+            }
+            vitaErrorMemoryEvent("retry-succeeded", "Bitmap#blt");
+        }
+#else
         GFX_GUARD_EXC(b->blt(x, y, *src, srcRect->toIntRect(), opacity););
+#endif
     }
     
     return self;
@@ -334,9 +377,42 @@ RB_METHOD_GUARD(bitmapStretchBlt) {
     if (src) {
         destRect = getPrivateDataCheck<Rect>(destRectObj, RectType);
         srcRect = getPrivateDataCheck<Rect>(srcRectObj, RectType);
-        
+#ifdef __vita__
+        bool retry = false;
+        try {
+            GFX_GUARD_EXC(b->stretchBlt(destRect->toIntRect(), *src, srcRect->toIntRect(),
+                                        opacity);)
+        } catch (const Exception &error) {
+            if (!vitaOutOfMemory(error))
+                throw;
+            retry = true;
+        }
+        if (retry) {
+            vitaErrorImageStart();
+            vitaErrorMemoryEvent("before-gc-retry", "Bitmap#stretch_blt");
+            vitaReclaimGraphicsMemory("Bitmap#stretch_blt");
+            vitaErrorMemoryEvent("after-gc-before-retry", "Bitmap#stretch_blt");
+            RB_GC_GUARD(self);
+            RB_GC_GUARD(destRectObj);
+            RB_GC_GUARD(srcObj);
+            RB_GC_GUARD(srcRectObj);
+            b = getPrivateData<Bitmap>(self);
+            src = getPrivateDataCheck<Bitmap>(srcObj, BitmapType);
+            destRect = getPrivateDataCheck<Rect>(destRectObj, RectType);
+            srcRect = getPrivateDataCheck<Rect>(srcRectObj, RectType);
+            try {
+                GFX_GUARD_EXC(b->stretchBlt(destRect->toIntRect(), *src, srcRect->toIntRect(),
+                                            opacity);)
+            } catch (const Exception &) {
+                vitaErrorMemoryEvent("retry-failed", "Bitmap#stretch_blt");
+                throw;
+            }
+            vitaErrorMemoryEvent("retry-succeeded", "Bitmap#stretch_blt");
+        }
+#else
         GFX_GUARD_EXC(b->stretchBlt(destRect->toIntRect(), *src, srcRect->toIntRect(),
                                     opacity););
+#endif
     }
     
     return self;

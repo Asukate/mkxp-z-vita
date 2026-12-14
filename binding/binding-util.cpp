@@ -50,7 +50,11 @@
  * dispose. Returns the number of entries released. */
 static VALUE vitaReleaseImageCacheBody(VALUE)
 {
-  const ID cacheIvar = rb_intern("@cache");
+  const ID cacheIvars[] = {
+    rb_intern("@cache"),
+    rb_intern("@chs_materials"),
+    rb_intern("@parts_cache")
+  };
   VALUE owners[2] = {Qnil, Qnil};
   if (rb_const_defined(rb_cObject, rb_intern("Cache")))
     owners[0] = rb_const_get(rb_cObject, rb_intern("Cache"));
@@ -64,13 +68,15 @@ static VALUE vitaReleaseImageCacheBody(VALUE)
   for (VALUE owner : owners) {
     if (!(RB_TYPE_P(owner, T_MODULE) || RB_TYPE_P(owner, T_CLASS)))
       continue;
-    if (!RTEST(rb_ivar_defined(owner, cacheIvar)))
-      continue;
-    VALUE cache = rb_ivar_get(owner, cacheIvar);
-    if (!RB_TYPE_P(cache, T_HASH) || OBJ_FROZEN(cache))
-      continue;
-    released += RHASH_SIZE(cache);
-    rb_hash_clear(cache);
+    for (ID cacheIvar : cacheIvars) {
+      if (!RTEST(rb_ivar_defined(owner, cacheIvar)))
+        continue;
+      VALUE cache = rb_ivar_get(owner, cacheIvar);
+      if (!RB_TYPE_P(cache, T_HASH) || OBJ_FROZEN(cache))
+        continue;
+      released += RHASH_SIZE(cache);
+      rb_hash_clear(cache);
+    }
   }
   return LONG2NUM(released);
 }
