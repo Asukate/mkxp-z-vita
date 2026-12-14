@@ -445,7 +445,7 @@ rec "math-neon=$MATH_NEON_SHA lib=$(sha256sum "$PREFIX/lib/libmathneon.a" | cut 
 log "vitaGL ($PROFILE)"
 VITAGL_PATCH="$DEPS_DIR/patches/vitaGL/7f16d15c-vita-mkxp.patch"
 VITAGL_SRC="$SRC/vitaGL"
-VITAGL_RECIPE="source=$VITAGL_SHA patch=$(sha256sum "$VITAGL_PATCH" | cut -d' ' -f1) profile=$PROFILE NO_SPLASHSCREEN=1"
+VITAGL_RECIPE="source=$VITAGL_SHA patch=$(sha256sum "$VITAGL_PATCH" | cut -d' ' -f1) profile=$PROFILE NO_SPLASHSCREEN=1 HAVE_WRAPPED_ALLOCATORS=1"
 VITAGL_STAMP="$PREFIX/lib/libvitaGL.build-inputs"
 if [[ ! -f "$PREFIX/lib/libvitaGL.a" || ! -f "$VITAGL_STAMP" || "$(cat "$VITAGL_STAMP")" != "$VITAGL_RECIPE" ]]; then
     rm -rf "$VITAGL_SRC"; mkdir -p "$VITAGL_SRC"
@@ -454,7 +454,7 @@ if [[ ! -f "$PREFIX/lib/libvitaGL.a" || ! -f "$VITAGL_STAMP" || "$(cat "$VITAGL_
     (cd "$VITAGL_SRC" && patch -p1 --dry-run < "$VITAGL_PATCH" >/dev/null && patch -p1 < "$VITAGL_PATCH" >/dev/null)
     rec "vitagl-patch=$(sha256sum "$VITAGL_PATCH" | cut -d' ' -f1)"
     if [[ "$PROFILE" == real-vita ]]; then VGL_FLAGS=(SHARED_RENDERTARGETS=2); else VGL_FLAGS=(HAVE_VITA3K_SUPPORT=1); fi
-    VGL_FLAGS+=(NO_SPLASHSCREEN=1)
+    VGL_FLAGS+=(NO_SPLASHSCREEN=1 HAVE_WRAPPED_ALLOCATORS=1)
     CPATH="$PREFIX/include${CPATH:+:$CPATH}" make -C "$VITAGL_SRC" -B "${VGL_FLAGS[@]}" -j"$JOBS" >/dev/null
     install -Dm644 "$VITAGL_SRC/libvitaGL.a" "$PREFIX/lib/libvitaGL.a"
     install -Dm644 "$VITAGL_SRC/source/vitaGL.h" "$PREFIX/include/vitaGL.h"

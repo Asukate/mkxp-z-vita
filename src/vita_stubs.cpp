@@ -1600,6 +1600,10 @@ static void *bigAlloc(size_t n)
     if (n < kBigMin || n > (64u << 20))
         return NULL;
     const size_t size = (n + 4095) & ~(size_t)4095;
+    SceKernelFreeMemorySizeInfo info;
+    info.size = sizeof(info);
+    if (sceKernelGetFreeMemorySize(&info) == 0 && (size_t)info.size_user < size + (4u << 20))
+        return NULL;
     int uid = sceKernelAllocMemBlock("hardrpg_big", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, size, NULL);
     if (uid < 0)
         return NULL;
