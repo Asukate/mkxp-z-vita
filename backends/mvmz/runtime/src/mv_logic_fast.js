@@ -2867,7 +2867,7 @@ function __hrpgApplyLogicFast() {
                 }
             } else if (tickCount >= 2) {
                 multiRun++;
-                if (multiRun >= 4 && probeCooldown === 0 && el < 24.0) {
+                if (multiRun >= 3 && probeCooldown === 0 && el < 31.0) {
                     dampNext = true;
                     multiRun = 0;
                     probeCooldown = 30;

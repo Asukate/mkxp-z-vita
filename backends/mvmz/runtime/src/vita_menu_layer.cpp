@@ -819,8 +819,20 @@ void updateStatsPanel(int metricsLevel, int gameX, double fps, double frameMs, d
     }
     // Full stats: the same rows as the RGSS overlay (CPU load and clock,
     // GPU and video memory, memory, battery with temperature, power drawn).
-    if (metricsLevel >= 3)
+    if (metricsLevel >= 3) {
+        static uint64_t s_lastVramUs = 0;
+        const uint64_t nowUs = sceKernelGetProcessTimeWide();
+        if (!s_lastVramUs || nowUs - s_lastVramUs >= 1000000ULL) {
+            double vramTotal = 0.0, vramUsed = 0.0;
+            vita_render_thread::runSync([&] {
+                vramTotal = vglMemTotal(VGL_MEM_VRAM) / 1048576.0;
+                vramUsed = vramTotal - vglMemFree(VGL_MEM_VRAM) / 1048576.0;
+            });
+            g_deviceStats.setVram(vramUsed, vramTotal);
+            s_lastVramUs = nowUs;
+        }
         g_deviceStats.appendDeviceRows(rows);
+    }
     const int width = 104;
     const bool inBorder = gameX >= width + 8;
     const hardrpg::Image &panel = view->statsPanel(head, tone, rows, width, !inBorder);
@@ -1007,9 +1019,13 @@ void releaseOverlays() {
     g_statsPanelTex.release();
     g_kbPanelTex.release();
     g_kbPreviewTex.release();
-    for (auto &kv : g_overlayDiscs)
-        if (kv.second) glDeleteTextures(1, &kv.second);
-    g_overlayDiscs.clear();
+    if (!g_overlayDiscs.empty()) {
+        vita_render_thread::runSync([&] {
+            for (auto &kv : g_overlayDiscs)
+                if (kv.second) glDeleteTextures(1, &kv.second);
+        });
+        g_overlayDiscs.clear();
+    }
     g_uiView.reset();
     g_lastBorderGameX = -1;
     g_lastBorderKbOpen = false;

@@ -23,7 +23,15 @@ public:
     void appendDeviceRows(std::vector<hardrpg::View::StatRow> &rows);
     // Reads the Vita at most once a second. Without memory it skips the
     // heap and video memory, which only the game's own thread may read.
-    void sample(bool memory = true);
+    void sample(bool memory = true, bool readVram = true);
+    // For backends where another thread owns vitaGL: supply VRAM figures
+    // sampled on the render thread so appendDeviceRows never calls vglMemFree
+    // off-thread.
+    void setVram(double usedMB, double totalMB) {
+        vramUsed = usedMB;
+        vramTotal = totalMB;
+        externalVram = true;
+    }
     // One line for the power log: clocks, main thread load, battery.
     std::string logLine();
     // The thread whose load the CPU row shows (by default the first caller).
@@ -33,6 +41,7 @@ private:
     uint64_t sampledAt = 0, lastRun = 0;
     int cpu = -1, armMHz = 0, gpuMHz = 0;
     double heapUsed = 0, heapTotal = 0, freeRam = 0, vramUsed = 0, vramTotal = 0;
+    bool externalVram = false;
     int battery = -1, lifeMinutes = -1, tempTenths = -1, millivolts = 0;
     bool charging = false;
     int milliwatts = -1;

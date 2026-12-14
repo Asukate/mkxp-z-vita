@@ -5867,6 +5867,8 @@ static inline bool isAsyncSolidGco(const dom::CanvasStyle &s) {
     if (s.gco == dom::Gco::DIFFERENCE && s.fillA == 255 && s.globalAlpha >= 0.999f &&
         s.fillR == 255 && s.fillG == 255 && s.fillB == 255)
         return true;
+    if (s.gco == dom::Gco::SUBTRACT && s.fillA == 255 && s.globalAlpha >= 0.999f)
+        return true;
     return false;
 }
 

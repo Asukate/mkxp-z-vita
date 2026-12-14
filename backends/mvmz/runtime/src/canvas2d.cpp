@@ -20,7 +20,9 @@
 #endif
 
 
+#ifdef VITA
 extern "C" void vita_log(const char *msg);
+#endif
 
 namespace {
 // Local append logger. The runtime's logV() is static to vita_main.cpp, so the
@@ -33,7 +35,11 @@ void logCA(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
+#ifdef VITA
     vita_log(buf);
+#else
+    fputs(buf, stderr);
+#endif
 }
 } // namespace
 

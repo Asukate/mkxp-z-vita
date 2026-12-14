@@ -22,7 +22,7 @@ std::string format(const char *pattern, double a, double b = 0) {
 }
 } // namespace
 
-void VitaStats::sample(bool memory) {
+void VitaStats::sample(bool memory, bool readVram) {
     const uint64_t now = sceKernelGetProcessTimeWide();
     if (sampledAt && now - sampledAt < 1000000)
         return;
@@ -50,8 +50,10 @@ void VitaStats::sample(bool memory) {
         free.size = sizeof free;
         if (sceKernelGetFreeMemorySize(&free) >= 0)
             freeRam = free.size_user / 1048576.0;
-        vramTotal = vglMemTotal(VGL_MEM_VRAM) / 1048576.0;
-        vramUsed = vramTotal - vglMemFree(VGL_MEM_VRAM) / 1048576.0;
+        if (readVram && !externalVram) {
+            vramTotal = vglMemTotal(VGL_MEM_VRAM) / 1048576.0;
+            vramUsed = vramTotal - vglMemFree(VGL_MEM_VRAM) / 1048576.0;
+        }
     }
     battery = scePowerGetBatteryLifePercent();
     lifeMinutes = scePowerGetBatteryLifeTime();
