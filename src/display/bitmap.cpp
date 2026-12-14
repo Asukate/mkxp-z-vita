@@ -3235,6 +3235,27 @@ void texMakeRoom(size_t bytes)
 #endif
 }
 
+bool texReclaimOnOOM(size_t bytes)
+{
+#ifdef __vita__
+    bool freed = false;
+    if (!reusedImages.empty())
+    {
+        Bitmap::releaseReusedImages();
+        freed = true;
+    }
+    const size_t want = std::max<size_t>(bytes * 4, 16u << 20);
+    if (Park::parkIdle(0, want, 4, 4, true) > 0)
+        freed = true;
+    if (!freed && Park::parkIdle(0, want, 2, 2, true) > 0)
+        freed = true;
+    return freed;
+#else
+    (void)bytes;
+    return false;
+#endif
+}
+
 void Bitmap::suspendImageReuse(bool suspend)
 {
     reuseSuspended = suspend;
