@@ -16,6 +16,12 @@
   var GAP_TRANSFER_MIN = 3;
   var GAP_PERIODIC_SEC = 30;
   var GAP_MAX = 120;
+  // A snapshot runs in one frame. Fear & Hunger 2's ~1 MB of event state
+  // takes ~1 s even with the native writer, so expensive snapshots are spaced
+  // to about 1% of play time (up to 5 minutes apart) instead of 5%; a map
+  // change still takes one after GAP_TRANSFER_MIN.
+  var EXPENSIVE_MS = 150;
+  var GAP_EXPENSIVE_MAX = 300;
   var lastWriteMs = 0;
   var lastPeriodicCheckMs = 0;
   var lastCostMs = 0;
@@ -167,6 +173,186 @@
     return interp;
   }
 
+  // Static event lists as references. A running interpreter's _list is the
+  // database's own command list ($dataCommonEvents[id].list or a page list
+  // of $dataMap); saving it in full made Fear & Hunger 2's snapshot 1.3 MB
+  // (90% parallel common-event lists) and its stringify took 0.9-2.5 s in one
+  // frame at every transfer, menu open and map-ready checkpoint. The snapshot
+  // stores {"__hrpgListRef": "c:<id>"} or "m:<mapId>:<eventId>:<page>"
+  // instead, and the resume links the database list back. Lists that are not
+  // the database's own array (copies, generated lists) stay inline.
+  var LIST_REF = '__hrpgListRef';
+  var pendingMapRefs = [];
+
+  // A list read from a save (or a resume) is a copy, not the database's own
+  // array, so each interpreter's list is checked against where it came from:
+  // its common event, its event's pages, or the common event its parent
+  // called. A copy with the same commands is swapped for the database array
+  // once (what a fresh setup would have given it); anything else stays inline.
+  var noMatch = typeof WeakSet === 'function' ? new WeakSet() : null;
+
+  function sameValue(a, b, depth) {
+    if (a === b) return true;
+    if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object' || depth > 32) return false;
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || a.length !== b.length) return false;
+      for (var i = 0; i < a.length; i++) if (!sameValue(a[i], b[i], depth + 1)) return false;
+      return true;
+    }
+    if (Array.isArray(b)) return false;
+    var ka = Object.keys(a), kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    for (var k = 0; k < ka.length; k++) {
+      if (!Object.prototype.hasOwnProperty.call(b, ka[k]) || !sameValue(a[ka[k]], b[ka[k]], depth + 1)) return false;
+    }
+    return true;
+  }
+
+  function sameList(a, b) {
+    if (a === b) return true;
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      var x = a[i], y = b[i];
+      if (x === y) continue;
+      if (!x || !y || x.code !== y.code || x.indent !== y.indent || !sameValue(x.parameters, y.parameters, 0)) return false;
+    }
+    return true;
+  }
+
+  function commonEventRef(id) {
+    var ces = g('$dataCommonEvents'), ce = ces && ces[id | 0];
+    return ce ? { ref: 'c:' + (id | 0), list: ce.list } : null;
+  }
+
+  // Candidate origins for one interpreter, most likely first.
+  function listOrigins(it, parent, owner, kind) {
+    var out = [], dm = g('$dataMap'), map = g('$gameMap');
+    var mapId = (map && typeof map.mapId === 'function') ? (map.mapId() | 0) : 0;
+    if (parent) {
+      var pl = parent._list, pi = parent._index | 0;
+      if (Array.isArray(pl)) {
+        for (var d = 0; d <= 1; d++) {
+          var c = pl[pi - d];
+          if (c && c.code === 117 && c.parameters) { var r = commonEventRef(c.parameters[0]); if (r) out.push(r); }
+        }
+      }
+      return out;
+    }
+    if (kind === 'ce' && owner) {
+      var rc = commonEventRef(owner._commonEventId);
+      if (rc) out.push(rc);
+      return out;
+    }
+    var evId = it._eventId | 0;
+    if (evId > 0 && mapId > 0 && dm && dm.events && dm.events[evId] && dm.events[evId].pages) {
+      var pages = dm.events[evId].pages, first = owner && owner._pageIndex >= 0 ? owner._pageIndex | 0 : -1;
+      if (first < 0 && map._events && map._events[evId]) first = map._events[evId]._pageIndex | 0;
+      if (first >= 0 && pages[first]) out.push({ ref: 'm:' + mapId + ':' + evId + ':' + first, list: pages[first].list });
+      for (var p = 0; p < pages.length; p++) {
+        if (p !== first && pages[p]) out.push({ ref: 'm:' + mapId + ':' + evId + ':' + p, list: pages[p].list });
+      }
+    }
+    if (kind === 'map') {
+      var ces = g('$dataCommonEvents');
+      if (ces) for (var i = 1; i < ces.length; i++) {
+        if (ces[i] && ces[i].trigger === 1) out.push({ ref: 'c:' + i, list: ces[i].list });
+      }
+    }
+    return out;
+  }
+
+  function forEachInterpreter(fn) {
+    var map = g('$gameMap');
+    if (!map) return;
+    var visit = function (it, owner, kind) {
+      for (var d = 0, parent = null; it && d < 64; d++) {
+        fn(it, parent, owner, kind);
+        parent = it;
+        it = it._childInterpreter;
+      }
+    };
+    visit(map._interpreter, null, 'map');
+    var ces = map._commonEvents;
+    if (ces) for (var i = 0; i < ces.length; i++) if (ces[i]) visit(ces[i]._interpreter, ces[i], 'ce');
+    var evs = map._events;
+    if (evs) for (var j = 0; j < evs.length; j++) if (evs[j]) visit(evs[j]._interpreter, evs[j], 'ev');
+  }
+
+  // Swaps database lists for refs; returns the undo list.
+  function refStaticLists() {
+    var undo = [];
+    forEachInterpreter(function (it, parent, owner, kind) {
+      var list = it._list;
+      if (!list || !Array.isArray(list) || list.length < 8) return;
+      if (noMatch && noMatch.has(list)) return;
+      var origins = listOrigins(it, parent, owner, kind), ref = null;
+      for (var i = 0; i < origins.length && !ref; i++) {
+        var o = origins[i];
+        if (!o.list || !Array.isArray(o.list)) continue;
+        if (o.list === list) { ref = o.ref; break; }
+        if (sameList(list, o.list)) {
+          it._list = list = o.list;  // the copy becomes the database array
+          ref = o.ref;
+        }
+      }
+      if (!ref) { if (noMatch) noMatch.add(list); return; }
+      undo.push(it, list);
+      var marker = {};
+      marker[LIST_REF] = ref;
+      it._list = marker;
+    });
+    return undo;
+  }
+
+  function undoStaticLists(undo) {
+    for (var i = 0; i + 1 < undo.length; i += 2) undo[i]._list = undo[i + 1];
+  }
+
+  function resolveListRef(ref, dataMap) {
+    var p = String(ref).split(':');
+    if (p[0] === 'c') {
+      var ces = g('$dataCommonEvents'), ce = ces && ces[p[1] | 0];
+      return ce && ce.list ? ce.list : null;
+    }
+    if (p[0] === 'm' && dataMap && dataMap.events) {
+      var ev = dataMap.events[p[2] | 0], pg = ev && ev.pages && ev.pages[p[3] | 0];
+      return pg && pg.list ? pg.list : null;
+    }
+    return null;
+  }
+
+  // After JsonEx.parse: common-event refs now; map-event refs once the
+  // rescued map's data is loaded (Scene_Map.onMapLoaded).
+  function linkListRefs() {
+    pendingMapRefs = [];
+    forEachInterpreter(function (it) {
+      var l = it._list;
+      if (!l || Array.isArray(l) || typeof l[LIST_REF] !== 'string') return;
+      var ref = l[LIST_REF];
+      if (ref.charAt(0) === 'm') {
+        pendingMapRefs.push(it, ref);
+        return;
+      }
+      var list = resolveListRef(ref, null);
+      if (list) it._list = list;
+      else it.clear();
+    });
+  }
+
+  function linkPendingMapRefs() {
+    if (!pendingMapRefs.length) return;
+    var map = g('$gameMap'), dm = g('$dataMap');
+    var mapId = (map && typeof map.mapId === 'function') ? (map.mapId() | 0) : 0;
+    for (var i = 0; i + 1 < pendingMapRefs.length; i += 2) {
+      var it = pendingMapRefs[i], ref = pendingMapRefs[i + 1];
+      if (it._list === null || Array.isArray(it._list)) continue;
+      var list = (ref.split(':')[1] | 0) === mapId ? resolveListRef(ref, dm) : null;
+      if (list) it._list = list;
+      else it.clear();
+    }
+    pendingMapRefs = [];
+  }
+
   function makeSnapshot(reason, isBattleStart, rewindMessage) {
     var t0 = Date.now();
     var sys = g('$gameSystem');
@@ -182,6 +368,7 @@
     var savedBgs = sys._bgsOnSave;
     var adjustedInterp = false;
     var saveJson = '';
+    var listUndo = [];
     try {
       if (isBattleStart) {
         if (activeInterp && typeof activeInterp.isRunning === 'function' &&
@@ -211,8 +398,10 @@
           sys.onBeforeSave();
         }
       }
+      listUndo = refStaticLists();
       saveJson = jsonEx.stringify(dm.makeSaveContents());
     } finally {
+      undoStaticLists(listUndo);
       sys._saveCount = savedCount;
       if (adjustedInterp && activeInterp) {
         activeInterp._index = savedIndex;
@@ -237,11 +426,12 @@
     var map = g('$gameMap');
     var mapId = (map && typeof map.mapId === 'function') ? (map.mapId() | 0) : 0;
     var mapChanged = (reason === 'transfer' && mapId > 0 && mapId !== lastMapId);
+    var expensive = lastCostMs > EXPENSIVE_MS;
+    var scaled = expensive ? Math.min(GAP_EXPENSIVE_MAX, Math.floor(lastCostMs / 10))
+                           : Math.min(GAP_MAX, Math.floor(lastCostMs / 20));
     var gapSec = mapChanged
       ? GAP_TRANSFER_MIN
-      : (reason === 'periodic'
-          ? Math.max(GAP_PERIODIC_SEC, Math.min(GAP_MAX, Math.floor(lastCostMs / 20)))
-          : Math.max(GAP_MIN, Math.min(GAP_MAX, Math.floor(lastCostMs / 20))));
+      : Math.max(reason === 'periodic' ? GAP_PERIODIC_SEC : GAP_MIN, scaled);
     if (lastWriteMs && (now - lastWriteMs) < gapSec * 1000) return;
     try {
       var snap = makeSnapshot(reason, isBattleStart, false);
@@ -325,6 +515,7 @@
       var jsonEx = g('JsonEx');
       dm.createGameObjects();
       dm.extractSaveContents(jsonEx.parse(payload.saveJson));
+      linkListRefs();
       if (typeof dm.correctDataErrors === 'function') dm.correctDataErrors();
       var sys = g('$gameSystem');
       var player = g('$gamePlayer');
@@ -382,6 +573,13 @@
 
     // 2. Scene_Map start + low-overhead periodic safe checkpoint.
     if (typeof root.Scene_Map !== 'undefined' && root.Scene_Map.prototype) {
+      if (typeof root.Scene_Map.prototype.onMapLoaded === 'function') {
+        var origOnMapLoaded = root.Scene_Map.prototype.onMapLoaded;
+        root.Scene_Map.prototype.onMapLoaded = function () {
+          if (pendingMapRefs.length) linkPendingMapRefs();
+          return origOnMapLoaded.apply(this, arguments);
+        };
+      }
       if (typeof root.Scene_Map.prototype.start === 'function') {
         var origMapStart = root.Scene_Map.prototype.start;
         root.Scene_Map.prototype.start = function () {

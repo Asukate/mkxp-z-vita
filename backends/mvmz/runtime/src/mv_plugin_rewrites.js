@@ -1037,16 +1037,17 @@
             ]
         },
         {
-            // VE_BasicModule: cache VictorEngine.getPageNotes by event.list() reference.
+            // VE_BasicModule: cache VictorEngine.getPageNotes by event.list() reference,
+            // in a WeakMap: a field on the event went into every save with the list.
             file: /(^|[\/\\])VE_BasicModule\.js$/,
             swaps: [
                 [
                     'VictorEngine.getPageNotes = function(event) {\r\n        var result = (event instanceof Game_CommonEvent) || event.page();\r\n        if (!result || !event.list()) {\r\n            return "";\r\n        }\r\n        return event.list().reduce(function(r, cmd) {',
-                    'VictorEngine.getPageNotes = function(event) {\r\n        var result = (event instanceof Game_CommonEvent) || event.page();\r\n        var __l = result ? event.list() : null;\r\n        if (!__l) return "";\r\n        if (event.__hrpgPnList === __l) return event.__hrpgPnVal;\r\n        var __out = __l.reduce(function(r, cmd) {'
+                    'VictorEngine.getPageNotes = function(event) {\r\n        var result = (event instanceof Game_CommonEvent) || event.page();\r\n        var __l = result ? event.list() : null;\r\n        if (!__l) return "";\r\n        var __pm = VictorEngine.__hrpgPnMemo || (VictorEngine.__hrpgPnMemo = new WeakMap()); var __pv = __pm.get(__l); if (__pv !== undefined) return __pv;\r\n        var __out = __l.reduce(function(r, cmd) {'
                 ],
                 [
                     '            return r + comment;\r\n        }, "");\r\n    };',
-                    '            return r + comment;\r\n        }, "");\r\n        event.__hrpgPnList = __l; event.__hrpgPnVal = __out; return __out;\r\n    };'
+                    '            return r + comment;\r\n        }, "");\r\n        __pm.set(__l, __out); return __out;\r\n    };'
                 ]
             ]
         },

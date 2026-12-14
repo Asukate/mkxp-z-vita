@@ -2418,6 +2418,55 @@ function __hrpgApplyLogicFast() {
         console.log('[logic-fast] idle event update on (inlined=' + (eventsIsStock && (gmUpdStock || gmUpdPcb) && (geStock || geYepEcp || geSrdCam)) + ')');
     }
 
+    // Stale caches in saves. Runtime builds from November 2026 kept event
+    // memos and the spatial grid as own properties of $gameMap, its events
+    // and interpreters, so MV wrote them into save files (a Fear & Hunger 2
+    // save: 470 KB of the 1.8 MB), and builds up to 0.7.5 kept VE_BasicModule
+    // page notes with a copy of the page's command list on each event (another
+    // 40 KB per noted event). Nothing reads these names any more, but a
+    // loaded save keeps them and writes them back at every save and crash
+    // rescue snapshot. Set them to undefined after a load: the object keeps
+    // its shape (no delete, see issue 50) and JSON leaves undefined out.
+    if (typeof DataManager !== 'undefined' && typeof DataManager.extractSaveContents === 'function' &&
+        !DataManager.__hrpgStaleScrub) {
+        DataManager.__hrpgStaleScrub = true;
+        var STALE_KEYS = ['_hrpgMemo', '_hrpgSegMemo', '_hrpgGrid', '_hrpgGMap', '_hrpgGGen', '_hrpgGKey',
+            '_hrpgGridOob', '_hrpgGW', '_hrpgGH', '_hrpgGEvs', '_hrpgGLen', '_hrpgGTick', '_hrpgGridGen',
+            '__hrpgPnList', '__hrpgPnVal'];
+        var scrubStale = function(o) {
+            if (!o || typeof o !== 'object') return 0;
+            var n = 0;
+            for (var k = 0; k < STALE_KEYS.length; k++) {
+                if (o[STALE_KEYS[k]] !== undefined && Object.prototype.hasOwnProperty.call(o, STALE_KEYS[k])) {
+                    o[STALE_KEYS[k]] = undefined;
+                    n++;
+                }
+            }
+            return n;
+        };
+        var scrubInterp = function(it) {
+            var n = 0;
+            for (var d = 0; it && d < 64; d++) { n += scrubStale(it); it = it._childInterpreter; }
+            return n;
+        };
+        var origExtract = DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function(contents) {
+            var r = origExtract.apply(this, arguments);
+            try {
+                var gm = typeof $gameMap !== 'undefined' ? $gameMap : null, n = 0;
+                if (gm) {
+                    n += scrubStale(gm) + scrubInterp(gm._interpreter);
+                    var evs = gm._events, ces = gm._commonEvents, i;
+                    if (evs) for (i = 0; i < evs.length; i++) if (evs[i]) n += scrubStale(evs[i]) + scrubInterp(evs[i]._interpreter);
+                    if (ces) for (i = 0; i < ces.length; i++) if (ces[i]) n += scrubStale(ces[i]) + scrubInterp(ces[i]._interpreter);
+                }
+                if (typeof $gamePlayer !== 'undefined') n += scrubStale($gamePlayer);
+                if (n) console.log('[logic-fast] dropped ' + n + ' stale cache fields from the loaded save');
+            } catch (e) {}
+            return r;
+        };
+    }
+
     // Native single-pass C++ JsonEx.stringify + non-deleting fast JsonEx.parse
     // (both MV @c/@r/@a and MZ @ formats). Eliminates MV's 4-pass live-object
     // mutation + delete (which de-optimizes $game* objects into V8 dictionary
@@ -2432,6 +2481,9 @@ function __hrpgApplyLogicFast() {
             jeEncSrc.indexOf("value['@c']=JsonEx._generateId()") !== -1;
         var isMzJe = jeStrSrc === 'function(object){returnJSON.stringify(this._encode(object,0));}' &&
             (jeEncSrc.indexOf('value["@"]=constructorName') !== -1 || jeEncSrc.indexOf("value['@']=constructorName") !== -1);
+        if (!isMvJe && !isMzJe) {
+            console.log('[logic-fast] JsonEx not stock, native stringify off (' + jeStrSrc.length + '/' + jeEncSrc.length + ')');
+        }
         if (isMvJe || isMzJe) {
             JsonEx.__hrpgFastInstalled = true;
             if (typeof window.__hrpgJsonExStringify === 'function') {
