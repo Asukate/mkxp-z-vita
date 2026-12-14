@@ -68,6 +68,9 @@ make -C "$GL" NO_DEBUG=1 NO_SPLASHSCREEN=1 -j"$JOBS"
 cp "$GL/libvitaGL.a" "$VITASDK/arm-vita-eabi/lib/libvitaGL.a"
 cp "$GL/source/vitaGL.h" "$VITASDK/arm-vita-eabi/include/vitaGL.h"
 
+# FFmpeg for WebM movies (LGPL-2.1, decoder-only, statically linked).
+bash "$ROOT/scripts/bootstrap-ffmpeg-webm-vita.sh" "$WS" "$JOBS"
+
 # 2. The runtime, with the launcher's in-game menu from this repository.
 B="$WS/build"
 rm -rf "$B"
@@ -76,7 +79,8 @@ cmake -S "$M/runtime" -B "$B" \
     -DCMAKE_BUILD_TYPE=Release -DFH_HARDWARE_BUILD=1 \
     -DJS_ENGINE=V8 -DV8_DIR="$V8" -DV8_LIB="$V8/libv8_vita.a" \
     -DEFFEKSEER_DIR="$EFK" -DEFFEKSEER_LIB="$EFK_LIB" \
-    -DHARDRPG_SRC="$ROOT" -DHARDRPG_DEPS="$DEPS"
+    -DHARDRPG_SRC="$ROOT" -DHARDRPG_DEPS="$DEPS" \
+    -DMVMZ_FFMPEG_PREFIX="$WS/ffmpeg-webm/prefix"
 cmake --build "$B" --target vita_runtime_vita.elf --parallel "$JOBS"
 cmake --build "$B" --target hrpg_fault.suprx-self hrpg_fault_old.suprx-self --parallel "$JOBS"
 [[ "$(arm-vita-eabi-nm "$B/vita_runtime_vita.elf" | grep -c invoke_splashscreen || true)" == 0 ]] ||

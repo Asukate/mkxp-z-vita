@@ -94,6 +94,21 @@ if(VITA)
         src/mp4_video.cpp
     )
     target_compile_definitions(runtime PUBLIC VITA)
+    # WebM movies (VP8/VP9, Opus/Vorbis): decoder-only FFmpeg from
+    # scripts/bootstrap-ffmpeg-webm-vita.sh.
+    if(MVMZ_FFMPEG_PREFIX)
+        target_sources(runtime PRIVATE src/webm_movie.cpp)
+        # FFmpeg's structs have int-sized enums (the Vita toolchain's are short).
+        set_source_files_properties(src/webm_movie.cpp PROPERTIES COMPILE_OPTIONS "-fno-short-enums")
+        target_compile_definitions(runtime PRIVATE HARDRPG_WEBM)
+        target_include_directories(runtime PRIVATE "${MVMZ_FFMPEG_PREFIX}/include")
+        target_link_libraries(runtime PUBLIC
+            "${MVMZ_FFMPEG_PREFIX}/lib/libavformat.a"
+            "${MVMZ_FFMPEG_PREFIX}/lib/libavcodec.a"
+            "${MVMZ_FFMPEG_PREFIX}/lib/libswresample.a"
+            "${MVMZ_FFMPEG_PREFIX}/lib/libavutil.a"
+            m)
+    endif()
     if(EFFEKSEER_DIR AND EFFEKSEER_LIB)
         target_compile_definitions(runtime PRIVATE HARDRPG_EFFEKSEER)
         target_include_directories(runtime PRIVATE "${EFFEKSEER_DIR}/Dev/Cpp/Effekseer")

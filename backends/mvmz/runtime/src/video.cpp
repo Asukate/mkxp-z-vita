@@ -12,6 +12,9 @@
 #include "host_iface.h"
 #include "mp4_audio.h"
 #include "mp4_video.h"
+#ifdef HARDRPG_WEBM
+#include "webm_movie.h"
+#endif
 
 #ifdef VITA
 
@@ -490,6 +493,9 @@ static std::atomic<unsigned long> g_maSilent{0};
 static std::atomic<bool> g_feederStop{false};
 static pthread_t g_feeder{};
 static bool g_feederRunning = false;
+#ifdef HARDRPG_WEBM
+static webm_movie::Stream *g_webmAudio = nullptr;   // sound of a WebM movie (feeder thread)
+#endif
 
 static void ringClear() {
     std::lock_guard<std::mutex> lk(g_ringMutex);
@@ -668,6 +674,12 @@ static void closeMovieAudioLocked() {
         pthread_join(g_feeder, nullptr);
         g_feederRunning = false;
     }
+#ifdef HARDRPG_WEBM
+    if (g_webmAudio) {
+        webm_movie::close(g_webmAudio);
+        g_webmAudio = nullptr;
+    }
+#endif
     ringClear();
     if (g_ma.decoded || g_ma.errors)
         vlogf("[movie-audio] close decoded=%lu silent=%lu skipped=%lu errors=%lu "
@@ -819,6 +831,10 @@ struct OwnDecoder {
     bool threadRunning = false;
     unsigned long decoded = 0, outputs = 0, errors = 0, dropped = 0, readErrors = 0;
     uint64_t openUs = 0, firstOutUs = 0;
+#ifdef HARDRPG_WEBM
+    webm_movie::Stream *webm = nullptr;   // WebM movie: CPU decode instead of sceAvcdec
+    uint64_t decodeUs = 0, decodeMaxUs = 0;
+#endif
 };
 static OwnDecoder g_own;
 static bool ownIsActive() { return g_own.active; }
@@ -1048,6 +1064,16 @@ static void ownCloseLocked() {
               g_own.decoded, g_own.outputs, (unsigned long long)g_decodedFrames, g_own.dropped,
               g_own.errors, g_own.readErrors,
               g_own.firstOutUs ? (g_own.firstOutUs - g_own.openUs) / 1000.0 : -1.0);
+#ifdef HARDRPG_WEBM
+    if (g_own.webm) {
+        if (g_own.decoded)
+            vlogf("[webm-video] decode avg=%.1fms max=%.1fms over %lu pictures\n",
+                  g_own.decodeUs / 1000.0 / g_own.decoded, g_own.decodeMaxUs / 1000.0, g_own.decoded);
+        webm_movie::close(g_own.webm);
+        g_own.webm = nullptr;
+        g_own.decodeUs = g_own.decodeMaxUs = 0;
+    }
+#endif
     ownDeleteDecoder();
     glFinish();   // the last frames may still be sampled by a submitted draw
     for (int k = 0; k < kOwnSlots; ++k) {
@@ -1220,6 +1246,260 @@ static void ownPumpLocked() {
     }
 }
 
+#ifdef HARDRPG_WEBM
+// ---- WebM movies (VP8/VP9 + Opus/Vorbis, CPU decode) ---------------------
+// RPG Maker MV exports movies as .webm and some games ship only those
+// (Escaped Chasm, issue 64). The pictures go through the own-decoder slots,
+// queue and movie clock above; FFmpeg (webm_movie) decodes them on the CPU
+// straight into a slot as NV12. The sound is decoded on the audio feeder
+// thread from a second reader of the same file into the movie audio ring.
+
+static bool hasSuffix(const std::string &path, const char *suffix) {
+    const size_t n = strlen(suffix);
+    if (path.size() < n) return false;
+    for (size_t i = 0; i < n; ++i) {
+        char c = path[path.size() - n + i];
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+        if (c != suffix[i]) return false;
+    }
+    return true;
+}
+
+static bool startThread(pthread_t &thread, void *(*entry)(void *), size_t stack) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, stack);
+    const bool ok = pthread_create(&thread, &attr, entry, nullptr) == 0;
+    pthread_attr_destroy(&attr);
+    return ok;
+}
+
+static void *webmDecodeEntry(void *) {
+    uint32_t gen = 0;
+    while (!g_ownStop.load()) {
+        const int slot = ownFreeSlot();
+        if (slot < 0) { sceKernelDelayThread(2000); continue; }
+        int64_t ptsMs = 0;
+        const uint64_t t0 = sceKernelGetProcessTimeWide();
+        const int rc = webm_movie::nextVideo(g_own.webm, static_cast<uint8_t *>(g_own.slots[slot].mem),
+                                             g_own.fw, g_own.fh, ptsMs);
+        const uint64_t us = sceKernelGetProcessTimeWide() - t0;
+        if (rc == 1) {
+            ++g_own.decoded;
+            g_own.decodeUs += us;
+            if (us > g_own.decodeMaxUs) g_own.decodeMaxUs = us;
+            ownPushOutput(slot, ptsMs, gen);
+            continue;
+        }
+        if (rc == 0) {
+            if (g_loop && webm_movie::rewind(g_own.webm)) {
+                ++gen;
+                vlogf("[webm-video] loop restart gen=%u\n", (unsigned)gen);
+                continue;
+            }
+            g_ownEof.store(true);
+            break;
+        }
+        if (++g_own.errors <= 5) vlogf("[webm-video] decode error #%lu\n", g_own.errors);
+        if (g_own.errors > 30) { g_ownEof.store(true); break; }
+    }
+    return nullptr;
+}
+
+// Called with the player lock held. False: the movie cannot be played.
+static bool webmOpenLocked(const std::string &path) {
+    const uint64_t t0 = sceKernelGetProcessTimeWide();
+    webm_movie::Info info;
+    std::string why;
+    webm_movie::Stream *s = webm_movie::open(path, webm_movie::Kind::Video, info, why);
+    if (!s) {
+        vlogf("[webm-video] %s: %s\n", path.c_str(), why.c_str());
+        return false;
+    }
+    if (info.width > 1920 || info.height > 1088) {
+        vlogf("[webm-video] %dx%d is too big\n", info.width, info.height);
+        webm_movie::close(s);
+        return false;
+    }
+    g_ownStop.store(false);
+    g_ownEof.store(false);
+    g_own.openUs = t0;
+    // Slots keep the hardware decoder's alignment; the extra edge repeats
+    // the last column/row of the picture.
+    g_own.fw = (info.width + 15) & ~15;
+    g_own.fh = (info.height + 1) & ~1;
+    g_own.webm = s;
+    g_own.active = true;   // from here ownCloseLocked() cleans up
+    auto fail = [&](const char *what) {
+        vlogf("[webm-video] %s failed\n", what);
+        ownCloseLocked();
+        return false;
+    };
+    g_own.slotBytes = alignUp((uint32_t)g_own.fw * (uint32_t)g_own.fh * 3u / 2u, 0x40000u);
+    for (int k = 0; k < kOwnSlots; ++k) {
+        g_own.slots[k].mem = ownAllocGpu(g_own.slotBytes, &g_own.slots[k].vram);
+        if (!g_own.slots[k].mem) return fail("frame slot alloc");
+    }
+    if (!startThread(g_own.thread, webmDecodeEntry, 256 * 1024)) return fail("decode thread");
+    g_own.threadRunning = true;
+    g_width = info.width;
+    g_height = info.height;
+    g_durationMs = info.durationMs;
+    vlogf("[webm-video] ready %s %s %dx%d duration=%llums ms=%.1f\n", path.c_str(), info.codec.c_str(),
+          info.width, info.height, (unsigned long long)g_durationMs,
+          (sceKernelGetProcessTimeWide() - t0) / 1000.0);
+    return true;
+}
+
+// The sound of a WebM movie into the movie audio ring (same pacing as the
+// MP4 feeder: held until the first picture, skips ahead after a stall,
+// restarts when a looping movie does).
+static void *webmFeederEntry(void *) {
+    int rate = g_ma.rate, ch = g_ma.channels;
+    std::vector<int16_t> pcm, src, out;
+    out.reserve(kOutFrames * 2);
+    uint64_t srcBase = 0;   // source frames before src[0]
+    double pos = 0;         // resampler position inside src
+    bool eof = false;
+    auto restart = [&]() {
+        ringClear();
+        src.clear();
+        out.clear();
+        pos = 0;
+        srcBase = 0;
+        eof = !webm_movie::rewind(g_webmAudio);
+        g_maPlayedMs.store(0);
+    };
+    auto pushChunk = [&]() {
+        out.resize(kOutFrames * 2, 0);
+        const uint64_t endMs = (uint64_t)((srcBase + pos) * 1000.0 / (double)rate);
+        std::lock_guard<std::mutex> lk(g_ringMutex);
+        g_ring.push_back(MovieChunk{endMs, out});
+        out.clear();
+    };
+    while (!g_feederStop.load()) {
+        bool clock = false;
+        uint64_t videoMs = 0;
+        if (g_state.load() == State::Playing && g_playerMutex.try_lock()) {
+            clock = g_clockStartUs.load() != 0;
+            videoMs = movieClockMs();
+            const uint64_t now = sceKernelGetProcessTimeWide();
+            if (!g_ma.wallStart && videoMs > 0) g_ma.wallStart = now - videoMs * 1000u;
+            g_ma.wallLast = now;
+            g_playerMutex.unlock();
+        }
+        if (clock) {
+            if (videoMs + 500 < g_ma.lastVideoMs) {   // the movie looped
+                restart();
+                g_maDone.store(false);
+            }
+            g_ma.lastVideoMs = videoMs;
+            const uint64_t audioMs = g_maPlayedMs.load();
+            if (audioMs + 300 < videoMs && !eof) {
+                // Fell behind (a long stall): drop sound up to the picture.
+                ringClear();
+                src.clear();
+                out.clear();
+                pos = 0;
+                for (;;) {
+                    int r = 0, c = 0;
+                    int64_t pts = 0;
+                    const int rc = webm_movie::nextAudio(g_webmAudio, pcm, r, c, pts);
+                    if (rc == 0) { eof = true; break; }
+                    if (rc < 0) { ++g_ma.errors; continue; }
+                    if (r == rate && c == ch && (uint64_t)pts + pcm.size() / ch * 1000u / rate >= videoMs) {
+                        srcBase = (uint64_t)pts * rate / 1000u;
+                        src = pcm;
+                        break;
+                    }
+                    ++g_ma.skipped;
+                }
+                g_maPlayedMs.store(srcBase * 1000u / rate);
+                vlogf("[webm-audio] behind: audio=%llums video=%llums, now at %llums\n",
+                      (unsigned long long)audioMs, (unsigned long long)videoMs,
+                      (unsigned long long)g_maPlayedMs.load());
+            }
+            g_maHold.store(g_maPlayedMs.load() > videoMs + 300);
+        } else {
+            g_maHold.store(true);   // no picture yet: wait for the first frame
+        }
+        if (ringSize() >= kRingChunks) {
+            sceKernelDelayThread(4000);
+            continue;
+        }
+        if (eof) {
+            if (!out.empty()) pushChunk();   // last partial chunk, padded
+            if (!g_loop) g_maDone.store(true);
+            sceKernelDelayThread(5000);
+            continue;
+        }
+        int r = 0, c = 0;
+        int64_t pts = 0;
+        const int rc = webm_movie::nextAudio(g_webmAudio, pcm, r, c, pts);
+        if (rc == 0) { eof = true; continue; }
+        if (rc < 0 || r != rate || c != ch) {
+            if (++g_ma.errors <= 5)
+                vlogf("[webm-audio] block rc=%d rate=%d ch=%d (want %d/%d)\n", rc, r, c, rate, ch);
+            if (g_ma.errors > 50) eof = true;
+            continue;
+        }
+        if (++g_ma.decoded == 1) vlogf("[webm-audio] first block %u samples\n", (unsigned)pcm.size());
+        src.insert(src.end(), pcm.begin(), pcm.end());
+        // Linear resample to kOutRate stereo.
+        const double step = (double)rate / kOutRate;
+        const size_t have = src.size() / ch;
+        while (pos + 1 < (double)have) {
+            const size_t k = (size_t)pos;
+            const double f = pos - (double)k;
+            for (int cc = 0; cc < 2; ++cc) {
+                const int sc = ch == 2 ? cc : 0;
+                const double v = src[k * ch + sc] * (1 - f) + src[(k + 1) * ch + sc] * f;
+                out.push_back((int16_t)v);
+            }
+            pos += step;
+            if (out.size() >= (size_t)kOutFrames * 2) pushChunk();
+        }
+        const size_t drop = (size_t)pos;
+        if (drop) {
+            src.erase(src.begin(), src.begin() + (ptrdiff_t)(drop * ch));
+            srcBase += drop;
+            pos -= (double)drop;
+        }
+    }
+    return nullptr;
+}
+
+// Called with the player lock held, after webmOpenLocked().
+static void openWebmAudioLocked(const std::string &path) {
+    closeMovieAudioLocked();
+    webm_movie::Info info;
+    std::string why;
+    g_webmAudio = webm_movie::open(path, webm_movie::Kind::Audio, info, why);
+    if (!g_webmAudio) {
+        vlogf("[webm-audio] no sound for %s: %s\n", path.c_str(), why.c_str());
+        return;
+    }
+    g_ma.rate = info.rate;
+    g_ma.channels = info.channels;
+    g_audioChannels = info.channels;
+    g_audioSampleRate = info.rate;
+    g_maPlayedMs.store(0);
+    g_maSilent.store(0);
+    g_maDone.store(false);
+    g_maHold.store(false);
+    g_feederStop.store(false);
+    if (!startThread(g_feeder, webmFeederEntry, 256 * 1024)) {
+        vlogf("[webm-audio] feeder thread failed\n");
+        webm_movie::close(g_webmAudio);
+        g_webmAudio = nullptr;
+        return;
+    }
+    g_feederRunning = true;
+    g_maActive.store(true);
+    vlogf("[webm-audio] ready %s rate=%d ch=%d\n", info.codec.c_str(), info.rate, info.channels);
+}
+#endif // HARDRPG_WEBM
+
 static void closeHandleLocked() {
     closeMovieAudioLocked();
     ownCloseLocked();
@@ -1312,7 +1592,18 @@ bool load(const std::string &path, bool loop) {
         return false;
     }
 
-    const std::string resolved = host::resolvePath(path);
+    std::string resolved = host::resolvePath(path);
+#ifdef HARDRPG_WEBM
+    // The runtime tells MV it cannot play WebM, so MV asks for the .mp4 its
+    // editor exports alongside. A game that ships only the .webm plays that.
+    if (hasSuffix(resolved, ".mp4") && !host::fileExists(resolved)) {
+        const std::string webm = resolved.substr(0, resolved.size() - 4) + ".webm";
+        if (host::fileExists(webm)) {
+            vlogf("[video] no %s; playing %s\n", resolved.c_str(), webm.c_str());
+            resolved = webm;
+        }
+    }
+#endif
     FILE *probe = fopen(resolved.c_str(), "rb");
     if (!probe) {
         g_lastError = -1;
@@ -1328,6 +1619,18 @@ bool load(const std::string &path, bool loop) {
     g_path = resolved;
     g_loop = loop;
 
+#ifdef HARDRPG_WEBM
+    if (hasSuffix(resolved, ".webm")) {
+        if (!webmOpenLocked(resolved)) {
+            g_lastError = -4;
+            g_state.store(State::Error);
+            return false;
+        }
+        openWebmAudioLocked(resolved);
+        g_state.store(State::Loading);
+        return true;
+    }
+#endif
     if (ownOpenLocked(resolved)) {
         openMovieAudioLocked(resolved);
         g_state.store(State::Loading);
