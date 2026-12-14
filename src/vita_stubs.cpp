@@ -1673,14 +1673,18 @@ static bool bigFree(void *ptr)
 }
 
 /* A failed allocation first gives back the prefetcher's decoded images and
- * sounds (they can all be loaded again) and tries once more: LonaRPG's Ruby
- * died on a 128 KB string with 43 MB free in 4000 pieces. */
+ * sounds and reloadable parked-image RAM copies (they can all be loaded again)
+ * and tries once more: LonaRPG's Ruby died on a 128 KB string with 43 MB free
+ * in 4000 pieces. */
+extern "C" bool vitaDropReloadableParkCopies(size_t needBytes) __attribute__((weak));
 static volatile int allocRetrying = 0;
-static bool freeForRetry()
+static bool freeForRetry(size_t needBytes = 0)
 {
     if (__sync_lock_test_and_set(&allocRetrying, 1))
         return false;
     bool freed = AssetPrefetch::releaseMemoryNoWait();
+    if (vitaDropReloadableParkCopies && vitaDropReloadableParkCopies(needBytes))
+        freed = true;
     __sync_lock_release(&allocRetrying);
     return freed;
 }
@@ -1688,20 +1692,27 @@ extern "C" {
 void *__wrap_malloc(size_t n)
 {
     void *p = __real_malloc(n);
-    if (!p && n && freeForRetry())
+    if (!p && n && freeForRetry(n))
         p = __real_malloc(n);
-    if (!p)
+    if (!p) {
         p = bigAlloc(n);
+        if (!p && n && freeForRetry(n)) {
+            p = __real_malloc(n);
+            if (!p) p = bigAlloc(n);
+        }
+    }
     if (!p && n) vitaNoteFailedAlloc("malloc", n, __builtin_return_address(0));
     return p;
 }
 void *__wrap_calloc(size_t a, size_t b)
 {
     void *p = __real_calloc(a, b);
-    if (!p && a && b && freeForRetry())
+    if (!p && a && b && freeForRetry(a * b))
         p = __real_calloc(a, b);
     if (!p && a && b && b <= (64u << 20) / a) {
         p = bigAlloc(a * b);
+        if (!p && freeForRetry(a * b))
+            p = bigAlloc(a * b);
         if (p)
             memset(p, 0, a * b);
     }

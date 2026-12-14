@@ -43,6 +43,7 @@
 
 #ifdef __vita__
 #include <psp2/io/stat.h>
+#include <psp2/kernel/threadmgr.h>
 extern "C" void *vglGetTexDataPointerByID(unsigned int texture);
 extern "C" void vitaBeginPixelTransfer(const void *pixels);
 extern "C" void vitaEndPixelTransfer(void);
@@ -215,6 +216,10 @@ static void cpuPromote(BitmapPrivate *p);
 static std::list<BitmapPrivate *> allBitmapList;
 static void ensureResident(BitmapPrivate *p);
 static unsigned cpuFrame = 0;
+#ifdef __vita__
+static SceUID parkOwnerThread = 0;
+static volatile int parkListBusy = 0;
+#endif
 static size_t parkedBytes = 0;
 static unsigned parkedCount = 0;
 /* RAM held by the compressed copies of parked images. */
@@ -509,6 +514,10 @@ struct BitmapPrivate
         pixman_region32_init(&tainted);
         useFrame = cpuFrame;
         writeFrame = cpuFrame;
+#ifdef __vita__
+        if (!parkOwnerThread)
+            parkOwnerThread = sceKernelGetThreadId();
+#endif
         allIter = allBitmapList.insert(allBitmapList.end(), this);
     }
     
@@ -2225,6 +2234,15 @@ static size_t heapFree()
     return size_t(mi.fordblks);
 }
 
+static size_t kernelUserFree()
+{
+    SceKernelFreeMemorySizeInfo info;
+    info.size = sizeof(info);
+    if (sceKernelGetFreeMemorySize(&info) == 0 && info.size_user > 0)
+        return size_t(info.size_user);
+    return 0;
+}
+
 /* p->parkCopy as literal runs: the w x h words with a header per 32768. */
 static bool keepRaw(BitmapPrivate *p, const uint16_t *tex, size_t pitch)
 {
@@ -2298,7 +2316,7 @@ static void keepCopy(BitmapPrivate *p)
     const size_t pixels = size_t(w) * h;
     const size_t limit = std::min(pixels / copyRatio, (copyBudget - std::min(copyBudget, parkCopyBytes)) / 2);
     const uint16_t *tex = static_cast<const uint16_t *>(vglGetTexDataPointerByID(p->gl.tex.gl));
-    if (!tex || limit < 64)
+    if (!tex || limit < 64 || kernelUserFree() < (12u << 20))
     {
         ++stats.copyRefused;
         return;
@@ -2455,10 +2473,10 @@ static bool expandCopy(const BitmapPrivate *p, uint16_t *dst)
 /* Evicts reloadable 16-bit file-image RAM copies (oldest first) so lossless
  * 32-bit composed target copies can fit inside copyBudget without growing
  * total RAM usage. The file images stay parked and reload from disk on use. */
-static void evictFileCopies(size_t needBytes)
+static size_t evictFileCopies(size_t needBytes, bool force = false)
 {
-    if (parkCopyBytes + needBytes <= copyBudget)
-        return;
+    if (!force && parkCopyBytes + needBytes <= copyBudget)
+        return 0;
     std::vector<BitmapPrivate *> files;
     for (BitmapPrivate *b : allBitmapList)
         if (b->parked && !b->parked32 && !b->parkCopy.empty())
@@ -2466,13 +2484,17 @@ static void evictFileCopies(size_t needBytes)
     std::sort(files.begin(), files.end(),
               [](const BitmapPrivate *a, const BitmapPrivate *b)
               { return a->useFrame < b->useFrame; });
+    size_t freed = 0;
     for (BitmapPrivate *b : files)
     {
-        if (parkCopyBytes + needBytes <= copyBudget)
+        if (force ? (freed >= needBytes) : (parkCopyBytes + needBytes <= copyBudget))
             break;
-        parkCopyBytes -= b->parkCopy.size() * 2;
+        const size_t sz = b->parkCopy.size() * 2;
+        parkCopyBytes -= sz;
+        freed += sz;
         std::vector<uint16_t>().swap(b->parkCopy);
     }
+    return freed;
 }
 
 static size_t rowCodeWords32(const uint32_t *r, int w)
@@ -2509,7 +2531,8 @@ static size_t parkTarget(BitmapPrivate *p, bool &finishedGpu)
     const size_t pixels = size_t(w) * h;
     const size_t maxWords = pixels * 5 / 8;
     const size_t maxBytes = maxWords * 4;
-    if (heapFree() < targetHeapFloor + std::min<size_t>(maxBytes, 1u << 20))
+    if (heapFree() < targetHeapFloor + std::min<size_t>(maxBytes, 1u << 20) ||
+        kernelUserFree() < (10u << 20) + std::min<size_t>(maxBytes, 1u << 20))
         return 0;
     if (parkCopyBytes + maxBytes > copyBudget)
         evictFileCopies(maxBytes);
@@ -2552,11 +2575,13 @@ static size_t parkTarget(BitmapPrivate *p, bool &finishedGpu)
     }
     std::vector<uint32_t> &out = p->parkCopy32;
     out.clear();
+    bool ok = true;
+    try
+    {
     out.reserve(std::min(limit, size_t(4096)));
     size_t litAt = SIZE_MAX;
     uint32_t prev = 0;
     size_t runLen = 0;
-    bool ok = true;
     auto flushRun = [&]()
     {
         while (runLen)
@@ -2615,6 +2640,11 @@ static size_t parkTarget(BitmapPrivate *p, bool &finishedGpu)
     }
     if (ok)
         flushRun();
+    }
+    catch (const std::bad_alloc &)
+    {
+        ok = false;
+    }
     const double ms = double(SDL_GetPerformanceCounter() - t0) * 1000.0 / double(SDL_GetPerformanceFrequency());
     stats.copyMs += ms;
     stats.maxCopyMs = std::max(stats.maxCopyMs, ms);
@@ -2726,10 +2756,11 @@ static size_t park(BitmapPrivate *p)
 
 /* Parks the least recently used images idle for at least minIdle frames
  * until freeNow + what was parked reaches want. Returns the bytes parked. */
-static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned minIdleShown)
+static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned minIdleShown, bool allowTargets = false)
 {
     if (!on() || freeNow >= want)
         return 0;
+    parkListBusy = 1;
     std::vector<BitmapPrivate *> candidates;
     for (BitmapPrivate *p : allBitmapList)
         if (cpuFrame - p->useFrame >= (p->everShown ? minIdleShown : minIdle) && parkable(p))
@@ -2752,10 +2783,11 @@ static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned m
         parked += park(p);
         ++n;
     }
-    /* If file images alone did not restore headroom, park idle composed 32-bit
-     * FBO targets (lossless RLE). Require >= 4 frames idle so vitaGL frees the
-     * storage immediately instead of deferring through mark_as_dirty. */
-    if (freeNow + parked < want)
+    /* If file images alone did not restore headroom and caller allows target
+     * parking (true low-VRAM fallback, not pre-GC safepoint), park idle
+     * composed 32-bit FBO targets (lossless RLE). Require >= 4 frames idle so
+     * vitaGL frees storage immediately instead of deferring through mark_as_dirty. */
+    if (allowTargets && freeNow + parked < want)
     {
         const unsigned targetIdle = std::max(minIdle, 4u);
         std::vector<BitmapPrivate *> targets;
@@ -2785,6 +2817,7 @@ static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned m
             }
         }
     }
+    parkListBusy = 0;
     if (n && (logged < 24 || freeNow < (12u << 20)))
     {
         ++logged;
@@ -2795,6 +2828,19 @@ static size_t parkIdle(size_t freeNow, size_t want, unsigned minIdle, unsigned m
 }
 #endif
 } // namespace Park
+
+#ifdef __vita__
+extern "C" bool vitaDropReloadableParkCopies(size_t needBytes)
+{
+    if (!parkCopyBytes || parkListBusy || !parkOwnerThread || sceKernelGetThreadId() != parkOwnerThread)
+        return false;
+    parkListBusy = 1;
+    const size_t target = std::max<size_t>(needBytes, 4u << 20);
+    const size_t freed = Park::evictFileCopies(target, true);
+    parkListBusy = 0;
+    return freed > 0;
+}
+#endif
 
 /* Called before anything reads the texture of p: notes the use, and loads a
  * parked image from its file again. */
@@ -3166,7 +3212,7 @@ void texMakeRoom(size_t bytes)
     size_t freeNow = vitaGraphicsFreeBytes();
     if (freeNow < bytes + (8u << 20))
     {
-        Park::parkIdle(freeNow, bytes + (16u << 20), 4, 4);
+        Park::parkIdle(freeNow, bytes + (16u << 20), 4, 4, true);
         freeNow = vitaGraphicsFreeBytes();
         if (freeNow < bytes + (8u << 20))
         {
@@ -3176,7 +3222,7 @@ void texMakeRoom(size_t bytes)
         }
         if (freeNow < bytes + (8u << 20))
         {
-            Park::parkIdle(freeNow, bytes + (12u << 20), 2, 2);
+            Park::parkIdle(freeNow, bytes + (12u << 20), 2, 2, true);
             freeNow = vitaGraphicsFreeBytes();
         }
         if (freeNow < bytes + (4u << 20) && !reusedImages.empty())
