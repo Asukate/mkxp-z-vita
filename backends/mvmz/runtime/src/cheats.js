@@ -16,7 +16,8 @@
   var PAGES = {main: 'Cheats', party: 'Party', items: 'Items', weapons: 'Weapons', armors: 'Armor',
                battle: 'Battle', move: 'Movement', teleport: 'Teleport', switches: 'Switches',
                variables: 'Variables', rules: 'Game rules', maps: 'Pick a map',
-               warning: 'Before you use cheats', careful: 'Careful'};
+               warning: 'Before you use cheats', careful: 'Careful', saves: 'Save anywhere'};
+  var STATE_SLOTS = 6;
   var S = {
     page: 'main', stack: [], actor: 0, god: {}, through: false, speed: 0, noEncounters: false,
     expRate: 0, goldRate: 0, freeItems: false, allowSave: false, allowMenu: false,
@@ -89,6 +90,14 @@
     if (!p) return 'Empty';
     var n = mapName(p[0]);
     return 'Map ' + p[0] + (n ? ' ' + n : '') + ' \u00b7 ' + p[1] + ', ' + p[2];
+  }
+  function stateLabel(m) {
+    if (!m) return 'Empty';
+    var t = m.playtime_s | 0, hms = Math.floor(t / 3600) + ':' + ('0' + Math.floor(t / 60) % 60).slice(-2) + ':' + ('0' + t % 60).slice(-2);
+    var ago = m.written_at ? Math.max(0, Math.floor(Date.now() / 1000) - m.written_at) : -1;
+    var when = ago < 0 ? '' : ago < 60 ? 'just now' : ago < 3600 ? Math.floor(ago / 60) + ' min ago'
+             : ago < 86400 ? Math.floor(ago / 3600) + ' h ago' : Math.floor(ago / 86400) + ' days ago';
+    return (m.map_name || ('Map ' + m.map_id)) + ' (' + m.x + ', ' + m.y + ') \u00b7 ' + hms + (when ? ' \u00b7 ' + when : '');
   }
   function subtitle() {
     if (!ready()) return '';
@@ -312,6 +321,39 @@
       });
     },
 
+    // Save anywhere: HardRPG's own save states (crash_rescue_mvmz.js),
+    // reached from the menu's Save anywhere row, not from Cheats.
+    saves: function () {
+      var R = g('HardRPGRescue');
+      if (!R || typeof R.saveState !== 'function') {
+        row('plain', 'Save states are not available in this game.');
+        return;
+      }
+      var why = R.canSaveState();
+      row('plain', why || "Kept apart from the game's own saves. The game's save rules do not apply.");
+      for (var i = 1; i <= STATE_SLOTS; i++) (function (slot) {
+        var info = R.stateInfo(slot);
+        row('action', 'Slot ' + slot, stateLabel(info), null,
+            info ? '<cross> Load this state. <square> Save over it, here and now.'
+                 : 'Empty. <square> Save here and now.', false, function (b) {
+          if (b === 'square') {
+            var res = R.saveState(slot);
+            if (res.ok) message('Saved in slot {}: {}.', slot, stateLabel(res.meta));
+            else message(res.why);
+            refresh();
+          } else if (info) {
+            resumeWith(function () {
+              if (!R.loadState(slot)) {
+                var T = g('$gameMessage');
+                if (root.console) console.log('[saves] slot ' + slot + ' could not be loaded');
+                if (T && T.add && !T.isBusy()) T.add('HardRPG: save state ' + slot + ' could not be loaded.');
+              }
+            });
+          } else message('Slot {} is empty. <square> saves here and now.', slot);
+        }).sq = 'Save here';
+      })(i);
+    },
+
     // Every map by name: Cross picks it for Teleport.
     maps: function () {
       var infos = g('$dataMapInfos') || [];
@@ -524,8 +566,11 @@
     rebuild = false;
     focus = null;
     try {
-      if (cmd === 'open') {
-        if (!usable(S.page)) { S.page = 'main'; S.stack = []; }
+      if (cmd === 'saves') {
+        S.page = 'saves'; S.stack = [];
+        rebuild = true;
+      } else if (cmd === 'open') {
+        if (S.page === 'saves' || !usable(S.page)) { S.page = 'main'; S.stack = []; }
         // Once per run, before any cheat: they can break a game.
         if (!S.warned && ready()) { S.page = 'warning'; S.stack = []; }
         rebuild = true;

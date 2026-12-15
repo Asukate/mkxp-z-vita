@@ -70,8 +70,9 @@ constexpr int inGameMenuRowH = 56, inGameMenuFooterY = hintsY - 26;
 constexpr int rescueRowW = 520, rescuePreviewGap = 24, rescuePreviewH = 288;
 // The "What's new" picture: text lines it covers (25 px each).
 constexpr int newsBannerLines = 8;
-// Seven rows (with Cheats) are a little shorter, so they still end above the help.
-inline int inGameMenuRowHeight(int rows) { return rows > 6 ? 49 : inGameMenuRowH; }
+// Seven rows (with Cheats) are a little shorter, eight (with Save anywhere)
+// shorter still, so they still end above the help.
+inline int inGameMenuRowHeight(int rows) { return rows > 7 ? 43 : rows > 6 ? 49 : inGameMenuRowH; }
 inline SheetGeom sheetGeom(bool wide) {
   return wide ? SheetGeom{wideSheetX, wideSheetW, wideSheetTop, wideSheetRowH} : SheetGeom{sheetX, sheetW, sheetTop, sheetRowH};
 }

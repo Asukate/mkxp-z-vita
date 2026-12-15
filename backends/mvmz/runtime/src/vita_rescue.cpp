@@ -504,4 +504,52 @@ bool onWriterThread() {
     return on;
 }
 
+// ---- Save anywhere: numbered save states, apart from the game's own saves ----
+namespace {
+constexpr const char *kStateDir = "ux0:/data/hardrpg/states";
+std::string stateBase(int slot) {
+    std::string base;
+    {
+        std::lock_guard<RescueLwMutex> lk(g_mu);
+        base = g_basePath;
+    }
+    if (base.empty() || slot < 1 || slot > 99) return std::string();
+    size_t cut = base.rfind('/');
+    return std::string(kStateDir) + "/" + base.substr(cut + 1) + "." + std::to_string(slot);
+}
+} // namespace
+
+bool writeState(int slot, const std::string &saveJson, const std::string &metaJson) {
+    const std::string base = stateBase(slot);
+    if (base.empty() || saveJson.empty()) return false;
+    std::vector<uint8_t> comp;
+    if (!compressPayload(saveJson, comp)) return false;
+    mkdirs(kStateDir);
+    // Write beside, then swap in: a cut-off write never replaces a good state.
+    if (!writeAll(base + ".state.tmp", comp.data(), comp.size()) ||
+        !writeAll(base + ".meta.tmp", metaJson.data(), metaJson.size()))
+        return false;
+    sceIoRemove((base + ".state").c_str());
+    sceIoRemove((base + ".meta").c_str());
+    return sceIoRename((base + ".state.tmp").c_str(), (base + ".state").c_str()) >= 0 &&
+           sceIoRename((base + ".meta.tmp").c_str(), (base + ".meta").c_str()) >= 0;
+}
+
+bool readState(int slot, std::string &outMetaJson, std::string &outSaveJson) {
+    const std::string base = stateBase(slot);
+    if (base.empty()) return false;
+    std::vector<uint8_t> metaRaw, raw;
+    if (!readAll(base + ".meta", metaRaw) || !readAll(base + ".state", raw)) return false;
+    if (!decompressPayload(raw, outSaveJson)) return false;
+    outMetaJson.assign(reinterpret_cast<const char *>(metaRaw.data()), metaRaw.size());
+    return true;
+}
+
+std::string stateMeta(int slot) {
+    const std::string base = stateBase(slot);
+    std::vector<uint8_t> metaRaw;
+    if (base.empty() || !fileExists(base + ".state") || !readAll(base + ".meta", metaRaw)) return std::string();
+    return std::string(reinterpret_cast<const char *>(metaRaw.data()), metaRaw.size());
+}
+
 } // namespace vita_rescue

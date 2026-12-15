@@ -469,6 +469,35 @@ class NativeLauncher(unittest.TestCase):
             self.run_binary('--in-game', '0123456789abcdef', '--actions', '')
         game('', self.storage/'in-game.png')
 
+    def test_in_game_save_anywhere_row(self):
+        self.game(self.games/'Running', title='Running')
+        key = self.ui('cross,cross')['entries'][0]['config']
+        saves = {'page': 'saves', 'title': 'Save anywhere', 'subtitle': 'RPG Maker MV', 'focus': 0,
+                 'rows': [{'k': 'plain', 'l': "Kept apart from the game's own saves. The game's save rules do not apply."},
+                          {'k': 'action', 'l': 'Slot 1', 'v': 'Empty', 'n': 'Empty. <square> Save here and now.', 'sq': 'Save here'},
+                          {'k': 'action', 'l': 'Slot 2', 'v': 'Empty', 'sq': 'Save here'}]}
+        replies = self.root/'save-replies.json'
+
+        def game(actions, answers, states='1', snapshot=None):
+            replies.write_text(json.dumps(answers))
+            return self.run_binary('--in-game', key, '--cheat-replies', str(replies), '--save-states', states,
+                                   '--actions', actions, *(['--snapshot', snapshot] if snapshot else []))
+        # Eight rows: Save anywhere after Resume, Back to library last.
+        state = game('down,down,down,down,down,down,down,cross', [])
+        self.assertEqual(state['inGameExit'], 2)
+        game('down', [], snapshot=WORK/'in-game-saves.png')
+        # Cross opens the script's "saves" page, on its first slot.
+        state = game('down,cross', [saves])
+        self.assertEqual((state['page'], state['cheatTitle'], state['cheatCalls'], state['setting']),
+                         (15, 'Save anywhere', ['saves:0'], 1))
+        game('down,cross', [saves], snapshot=WORK/'save-anywhere.png')
+        # Square saves; Circle at the top leaves to the menu, on the row.
+        state = game('down,cross,square,circle', [saves, saves, {'close': True}])
+        self.assertEqual((state['page'], state['setting'], state['cheatCalls']), (8, 1, ['saves:0', 'square:1', 'back:1']))
+        # Without save states (RGSS) the menu keeps its seven rows.
+        state = game('down,cross', [{'page': 'main', 'title': 'Cheats', 'rows': []}], states='0')
+        self.assertEqual(state['cheatCalls'], [])
+
     def test_in_game_cheats_page_follows_the_script(self):
         self.game(self.games/'Running', title='Running')
         key = self.ui('cross,cross')['entries'][0]['config']

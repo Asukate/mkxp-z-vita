@@ -331,7 +331,7 @@ public:
   bool canFreeZip = false;
   bool hasAchievementsPage() const { return achievements.available; }
   int gameOptionsCount() const {
-    return inGame ? (cheat ? 7 : 6) : (canFreeZip ? 11 : 10) + int(hasAchievementsPage());
+    return inGame ? int(inGameRows().size()) : (canFreeZip ? 11 : 10) + int(hasAchievementsPage());
   }
   GameAchievements achievements;
   bool achievementsFromDetails = false;
@@ -357,6 +357,22 @@ public:
   std::function<bool(const char *cmd, int row, std::string &reply)> cheat;
   // In-game menu: why crash rescue is paused for this game (empty: it is not).
   std::string rescueNote;
+  // In-game menu: the engine keeps save states (Save anywhere row, its page
+  // comes through cheat with "saves").
+  bool saveStates = false;
+  bool savesPageOpen = false; // the Cheats page is showing Save anywhere
+  enum InGameRow { InResume, InSaves, InControls, InDisplay, InAudio, InMetrics, InCheats, InLeave };
+  std::vector<InGameRow> inGameRows() const {
+    std::vector<InGameRow> r = {InResume};
+    if (saveStates && cheat)
+      r.push_back(InSaves);
+    for (auto x : {InControls, InDisplay, InAudio, InMetrics})
+      r.push_back(x);
+    if (cheat)
+      r.push_back(InCheats);
+    r.push_back(InLeave);
+    return r;
+  }
   struct CheatRow {
     std::string kind, label, value, note, square; // square: what Square does, if anything
     std::vector<std::string> noteArgs; // fill the note's {}
@@ -374,7 +390,7 @@ public:
   int cheatEditDigits() const; // how many digits the row's limit has
   std::string cheatEditText() const; // the value, the chosen digit marked
   std::string cheatTitle, cheatSubtitle;
-  void openCheats();
+  void openCheats(const char *cmd = "open");
   void cheatRequest(const char *cmd, int row);
   // PC-98 games have no crash rescue (their runtimes keep no quick save).
   // RPG Maker 2000/2003 (EasyRPG) sets its own CPU speed and writes no power

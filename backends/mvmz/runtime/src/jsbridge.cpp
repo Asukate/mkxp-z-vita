@@ -8288,6 +8288,31 @@ void install(JSContext *ctx, dom::Window *win) {
                 vita_rescue::writeFailed(argc >= 1 ? toStr(c2, argv[0]) : "Resume failed");
                 return JS_UNDEFINED;
             }, "writeFailed", 1));
+        JS_SetPropertyStr(ctx, rescue, "writeState", JS_NewCFunction(ctx,
+            [](JSContext *c2, JSValueConst, int argc, JSValueConst *argv) {
+                int32_t slot = 0;
+                if (argc < 3 || JS_ToInt32(c2, &slot, argv[0]) < 0) return JS_FALSE;
+                bool ok = vita_rescue::writeState(slot, toStr(c2, argv[1]), toStr(c2, argv[2]));
+                return JS_NewBool(c2, ok ? 1 : 0);
+            }, "writeState", 3));
+        JS_SetPropertyStr(ctx, rescue, "readState", JS_NewCFunction(ctx,
+            [](JSContext *c2, JSValueConst, int argc, JSValueConst *argv) -> JSValue {
+                int32_t slot = 0;
+                if (argc < 1 || JS_ToInt32(c2, &slot, argv[0]) < 0) return JS_NULL;
+                std::string meta, save;
+                if (!vita_rescue::readState(slot, meta, save)) return JS_NULL;
+                JSValue res = JS_NewObject(c2);
+                JS_SetPropertyStr(c2, res, "metaJson", JS_NewString(c2, meta.c_str()));
+                JS_SetPropertyStr(c2, res, "saveJson", JS_NewStringLen(c2, save.data(), save.size()));
+                return res;
+            }, "readState", 1));
+        JS_SetPropertyStr(ctx, rescue, "stateMeta", JS_NewCFunction(ctx,
+            [](JSContext *c2, JSValueConst, int argc, JSValueConst *argv) -> JSValue {
+                int32_t slot = 0;
+                if (argc < 1 || JS_ToInt32(c2, &slot, argv[0]) < 0) return JS_NULL;
+                std::string meta = vita_rescue::stateMeta(slot);
+                return meta.empty() ? JS_NULL : JS_NewString(c2, meta.c_str());
+            }, "stateMeta", 1));
         JS_SetPropertyStr(ctx, global, "HardRPGRescueNative", rescue);
     }
 #endif

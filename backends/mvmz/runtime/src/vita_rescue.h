@@ -52,4 +52,12 @@ void writeLastError(const std::string &errorMsg);
 // (a fatal error must not then wait for the writer).
 bool onWriterThread();
 
+// Save anywhere (in-game menu): numbered states at
+// ux0:/data/hardrpg/states/<key>.<slot>.{state,meta}, apart from the game's
+// own saves and from the crash copy. Synchronous: the menu waits.
+bool writeState(int slot, const std::string &saveJson, const std::string &metaJson);
+bool readState(int slot, std::string &outMetaJson, std::string &outSaveJson);
+// The slot's meta JSON, empty when the slot is empty.
+std::string stateMeta(int slot);
+
 } // namespace vita_rescue

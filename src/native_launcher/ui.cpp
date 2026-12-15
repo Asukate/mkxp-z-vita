@@ -715,13 +715,14 @@ std::string UI::cheatEditText() const {
   }
   return (cheatEditValue < 0 ? "-" : "") + out;
 }
-void UI::openCheats() {
+void UI::openCheats(const char *cmd) {
   page = Page::Cheats;
+  savesPageOpen = std::string(cmd) == "saves";
   cheatEditRow = -1;
   cheatRows.clear();
   setting = settingFirst = 0;
   message.clear();
-  cheatRequest("open", 0);
+  cheatRequest(cmd, 0);
 }
 // The script's answer (see launcher/cheats.rb): the whole page, or the rows
 // that changed, a message, and whether to leave the page or the menu.
@@ -1145,36 +1146,40 @@ void UI::gameAction(Button b) {
       rtpSelected = (rtpSelected + step + rtpPackCount) % rtpPackCount;
     else {
       int count = page == Page::Controls ? controlsCount() : optionRows();
-      move(setting, settingFirst, count, 7, step);
+      // The pause menu shows all its rows (eight with Save anywhere).
+      move(setting, settingFirst, count, inGame && page == Page::Game ? std::max(7, count) : 7, step);
     }
     message.clear();
     return;
   }
   if (page == Page::Game && b == Button::Cross && inGame) {
     gameSetting = setting;
-    switch (setting) {
-    case 0:
+    const auto rows = inGameRows();
+    if (setting < 0 || size_t(setting) >= rows.size())
+      return;
+    switch (rows[size_t(setting)]) {
+    case InResume:
       inGameExit = Resume;
       break;
-    case 1:
+    case InSaves:
+      openCheats("saves");
+      break;
+    case InControls:
       openControls();
       break;
-    case 2:
+    case InDisplay:
       openPage(Page::Display);
       break;
-    case 3:
+    case InAudio:
       openPage(Page::Audio);
       break;
-    case 4:
+    case InMetrics:
       openPage(Page::Metrics);
       break;
-    case 5:
-      if (cheat)
-        openCheats();
-      else
-        inGameExit = BackToLibrary;
+    case InCheats:
+      openCheats();
       break;
-    case 6:
+    case InLeave:
       inGameExit = BackToLibrary;
       break;
     }

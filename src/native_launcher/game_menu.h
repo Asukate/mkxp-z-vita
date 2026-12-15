@@ -32,6 +32,9 @@ public:
   // Set before open when the engine paused crash rescue for this game; shown
   // under the Crash rescue row.
   std::string rescueNote;
+  // Set before open when the engine keeps save states (Save anywhere row);
+  // the rows come through cheat with the command "saves".
+  bool saveStates = false;
   bool isOpen() const;
   // Reads the buttons and the front screen once and acts on them.
   void step();

@@ -1398,6 +1398,7 @@ bool runModalMenu(
     hardrpg::GameMenu menu;
     menu.cheat = cheatCb;
     menu.rescueNote = vita_rescue::pausedNote();
+    menu.saveStates = true;
     const std::string cfgPath = "ux0:/data/hardrpg/config/" + gameKey + ".json";
     if (!menu.open(cfgPath, /*gpu=*/true)) {
         vita_log("[menu] GameMenu::open failed (active game mismatch or missing font)\n");

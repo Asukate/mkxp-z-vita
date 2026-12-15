@@ -415,6 +415,7 @@ int main(int argc, char **argv) {
     hardrpg::Paths paths;
     std::string font = "assets/liberation.ttf", sfx = "launcher/sfx", snapshot, script, actions, releaseFixture,
                 rename, search, text, inGame, cheatReplies;
+    bool saveStates = false;
     bool edit = false, settle = false, returning = false, quickStart = false, offerNews = false;
     // The welcome guide shows only with "--welcome auto" (as on a first
     // start); other runs go straight to home without marking it seen.
@@ -594,7 +595,9 @@ int main(int argc, char **argv) {
         result.as_object()["frames"] = out;
         std::cout << result.stringify() << "\n";
         return 0;
-      } else if (arg == "--in-game")
+      } else if (arg == "--save-states")
+        saveStates = value == "1";
+      else if (arg == "--in-game")
         inGame = value; // the running game's settings key, as the engine has it
       else if (arg == "--cheat-replies")
         cheatReplies = value; // a JSON array: the script's answers, in order
@@ -701,6 +704,7 @@ int main(int argc, char **argv) {
       Entry playing;
       if (!ui.model.activeGame(playing, inGame))
         throw std::runtime_error("No running game with that settings key");
+      ui.saveStates = saveStates; // the MV/MZ runtime keeps save states
       ui.openInGame(playing);
     }
     // As the launcher loop does once on the home screen after an update.

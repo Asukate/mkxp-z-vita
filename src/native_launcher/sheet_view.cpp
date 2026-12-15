@@ -833,16 +833,17 @@ void View::buildSheet(const UI &u) {
                              "Rename", "Game information", "Saves", "Play", "Remove from library", "Delete the ZIP, keep the game"};
       Row::Kind kinds[] = {Row::Nav, Row::Nav, Row::Nav, Row::Nav, Row::Nav, Row::Action, Row::Nav, Row::Nav, Row::Primary, Row::Danger, Row::Danger};
       // Over a running game: resume, the settings that apply at once, leave.
-      const char *playing[] = {"Resume", "Controls", "Display", "Audio", "Performance and speed", "Cheats", "Back to library"};
+      // Indexed by UI::InGameRow.
+      const char *playing[] = {"Resume", "Save anywhere", "Controls", "Display", "Audio", "Performance and speed", "Cheats", "Back to library"};
       // Resume is a row like the others: only the focus is ruby.
-      Row::Kind playingKinds[] = {Row::Plain, Row::Nav, Row::Nav, Row::Nav, Row::Nav, Row::Nav, Row::Plain};
+      Row::Kind playingKinds[] = {Row::Plain, Row::Nav, Row::Nav, Row::Nav, Row::Nav, Row::Nav, Row::Nav, Row::Plain};
+      const auto inRows = u.inGameRows();
       for (int i = 0; i < u.gameOptionsCount(); ++i) {
         if (!u.inGame && u.hasAchievementsPage() && i == u.gameOptionsCount() - 1) {
           row(Row::Nav, "Achievements");
           continue;
         }
-        // Without cheats the last row is Back to library.
-        int at = u.inGame && !u.cheat && i == 5 ? 6 : i;
+        int at = u.inGame ? int(inRows[size_t(i)]) : i;
         row(u.inGame ? playingKinds[at] : kinds[i], u.inGame ? playing[at] : names[i]);
       }
       focusRow = u.setting;
@@ -852,6 +853,7 @@ void View::buildSheet(const UI &u) {
         menuPage = true;
         bigRows = true;
         rowH = inGameMenuRowHeight(u.gameOptionsCount());
+        shown = std::max(shown, u.gameOptionsCount()); // eight with Save anywhere: no scrolling
         notes = {tr("Changes apply at once and are saved for this game. Reopen: hold <l>+<r>+<start>, or tap the icon in the empty border.")};
         left = {hint("btn-cross-26", "Open", Button::Cross), hint("btn-circle-26", "Resume", Button::Circle)};
       } else
@@ -863,7 +865,7 @@ void View::buildSheet(const UI &u) {
       if (!u.achievements.entries.empty())
         right = {{nullptr, tr("Up and Down: move  ·  L and R: page"), Button::None}};
     } else if (u.page == Page::Cheats) {
-      section = tr("Cheats");
+      section = tr(u.savesPageOpen ? "Save anywhere" : "Cheats");
       title = tr(u.cheatTitle.empty() ? "Cheats" : u.cheatTitle);
       subtitle = u.cheatSubtitle;
       const bool editing = u.cheatEditRow >= 0 && size_t(u.cheatEditRow) < u.cheatRows.size();

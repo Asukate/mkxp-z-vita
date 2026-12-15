@@ -523,6 +523,21 @@
       if (!payload || !payload.saveJson || !payload.metaJson) {
         throw new Error('Empty rescue payload');
       }
+      restorePayload(payload, 'resumed');
+      resuming = false;
+      return true;
+    } catch (e) {
+      resuming = false;
+      if (root.console) console.log('[rescue] resume failed: ' + (e && e.stack ? e.stack : e));
+      try { N.writeFailed(String(e)); } catch (_) {}
+      try { g('DataManager').createGameObjects(); } catch (_) {}
+      return false;
+    }
+  }
+
+  // Puts a snapshot (crash copy or save state) in place of the running game
+  // and goes to its map, as the game's own Load does.
+  function restorePayload(payload, what) {
       var meta = JSON.parse(payload.metaJson);
       // Reject stale pre-title checkpoints saved by older builds (e.g. HIME_PreTitleEvents Map 72).
       var th = g('TH');
@@ -557,18 +572,64 @@
       lastMapId = mapId;
       g('SceneManager').goto(g('Scene_Map'));
       if (root.console) {
-        console.log('[rescue] resumed map=' + mapId + ' at ' +
+        console.log('[rescue] ' + what + ' map=' + mapId + ' at ' +
                     (player ? (player.x + ',' + player.y) : '?') +
                     ' reason=' + (meta.reason || '?'));
       }
-      resuming = false;
+  }
+
+  // ---- Save anywhere (in-game menu, see cheats.js) -------------------------
+  // Save states are HardRPG's own files, apart from the game's saves: saving
+  // ignores the game's no-save rules and never touches its save slots.
+  function canSaveState() {
+    if (!ready() || typeof N.writeState !== 'function') return 'Save states are not available in this game.';
+    var party = g('$gameParty');
+    if (party && typeof party.inBattle === 'function' && party.inBattle()) return 'Save on the map, not during a battle.';
+    var map = g('$gameMap');
+    if (!map || typeof map.mapId !== 'function' || (map.mapId() | 0) <= 0) return 'Start or load a game first.';
+    var sc = currentScene();
+    var bad = ['Scene_Boot', 'Scene_Title', 'Scene_Gameover', 'Scene_Battle'];
+    for (var i = 0; i < bad.length; i++) {
+      var C = g(bad[i]);
+      if (C && sc instanceof C) return 'Start or load a game first.';
+    }
+    return '';
+  }
+  function saveState(slot) {
+    var why = canSaveState();
+    if (why) return {ok: false, why: why};
+    var snap = makeSnapshot('state', false, true);
+    if (!snap || !snap.saveJson) return {ok: false, why: 'The game could not be copied.'};
+    if (!N.writeState(slot, snap.saveJson, snap.metaJson)) return {ok: false, why: 'The memory card could not be written.'};
+    return {ok: true, meta: JSON.parse(snap.metaJson)};
+  }
+  function stateInfo(slot) {
+    if (typeof N.stateMeta !== 'function') return null;
+    try { var m = N.stateMeta(slot); return m ? JSON.parse(m) : null; } catch (_) { return null; }
+  }
+  // Runs from a scene's update (never inside the menu): leaves a battle or
+  // menu as the game's own Load would.
+  function loadState(slot) {
+    var payload = typeof N.readState === 'function' ? N.readState(slot) : null;
+    if (!payload || !payload.saveJson || !payload.metaJson) return false;
+    resuming = true;
+    try {
+      var am = g('AudioManager');
+      if (am && typeof am.stopAll === 'function') am.stopAll();
+      var bm = g('BattleManager');
+      if (bm && g('$gameParty') && g('$gameParty').inBattle && g('$gameParty').inBattle()) {
+        // Scene_Battle.terminate ends the battle on the loaded party: end it now instead.
+        try { g('$gameParty').onBattleEnd(); g('$gameTroop').onBattleEnd(); } catch (_) {}
+        bm._phase = '';
+      }
+      restorePayload(payload, 'loaded state ' + slot);
+      lastWriteMs = Date.now();
       return true;
     } catch (e) {
-      resuming = false;
-      if (root.console) console.log('[rescue] resume failed: ' + (e && e.stack ? e.stack : e));
-      try { N.writeFailed(String(e)); } catch (_) {}
-      try { g('DataManager').createGameObjects(); } catch (_) {}
+      if (root.console) console.log('[rescue] state ' + slot + ' load failed: ' + (e && e.stack ? e.stack : e));
       return false;
+    } finally {
+      resuming = false;
     }
   }
 
@@ -745,6 +806,10 @@
 
   root.HardRPGRescue = {
     quickExit: quickExit,
-    report: reportError
+    report: reportError,
+    canSaveState: canSaveState,
+    saveState: saveState,
+    loadState: loadState,
+    stateInfo: stateInfo
   };
 })(typeof window !== 'undefined' ? window : globalThis);
