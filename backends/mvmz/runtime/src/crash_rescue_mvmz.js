@@ -22,6 +22,15 @@
   // change still takes one after GAP_TRANSFER_MIN.
   var EXPENSIVE_MS = 150;
   var GAP_EXPENSIVE_MAX = 300;
+  // Time budget: a snapshot that took longer than EXPENSIVE_MS is only taken
+  // again at map changes, while the screen is black (never mid-play: no
+  // periodic, menu, battle-start or map-ready copies). If even those take
+  // longer than PAUSE_MS twice in a row, rescue pauses for this session and
+  // the in-game menu says why. Quick exit (the player's own choice) still
+  // takes its copy.
+  var PAUSE_MS = 1000;
+  var slowTransfers = 0;
+  var paused = false;
   var lastWriteMs = 0;
   var lastPeriodicCheckMs = 0;
   var lastCostMs = 0;
@@ -419,7 +428,8 @@
   }
 
   function maybeCheckpoint(reason, allowedCodes, isBattleStart, allowMenu) {
-    if (resuming || !N.enabled()) return;
+    if (resuming || paused || !N.enabled()) return;
+    if (lastCostMs > EXPENSIVE_MS && reason !== 'transfer') return;
     if (!(onMapScene() || (allowMenu && onMenuScene()))) return;
     if (unsafe(allowedCodes)) return;
     var now = Date.now();
@@ -435,6 +445,17 @@
     if (lastWriteMs && (now - lastWriteMs) < gapSec * 1000) return;
     try {
       var snap = makeSnapshot(reason, isBattleStart, false);
+      if (reason === 'transfer') {
+        slowTransfers = lastCostMs > PAUSE_MS ? slowTransfers + 1 : 0;
+        if (slowTransfers >= 2) {
+          paused = true;
+          if (typeof N.setPausedNote === 'function') {
+            N.setPausedNote('Paused for this game: its copies took too long and slowed it down. ' +
+                            'It turns on again the next time the game starts.');
+          }
+          if (root.console) console.log('[rescue] paused: map-change copies took ' + lastCostMs + ' ms');
+        }
+      }
       if (snap && snap.saveJson) {
         lastWriteMs = now;
         lastMapId = snap.mapId || mapId;

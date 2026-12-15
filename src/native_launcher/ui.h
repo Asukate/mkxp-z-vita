@@ -355,6 +355,8 @@ public:
   // "right", "square") with the focused row and gets the page back as JSON
   // (see cheats.rb). Unset when the engine has no cheats: no Cheats row.
   std::function<bool(const char *cmd, int row, std::string &reply)> cheat;
+  // In-game menu: why crash rescue is paused for this game (empty: it is not).
+  std::string rescueNote;
   struct CheatRow {
     std::string kind, label, value, note, square; // square: what Square does, if anything
     std::vector<std::string> noteArgs; // fill the note's {}

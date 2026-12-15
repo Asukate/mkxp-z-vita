@@ -1,4 +1,5 @@
 #include "vita_menu_layer.h"
+#include "vita_rescue.h"
 
 #ifdef HARDRPG_IN_GAME_MENU
 
@@ -1396,6 +1397,7 @@ bool runModalMenu(
     if (gameKey.size() != 16) return false;
     hardrpg::GameMenu menu;
     menu.cheat = cheatCb;
+    menu.rescueNote = vita_rescue::pausedNote();
     const std::string cfgPath = "ux0:/data/hardrpg/config/" + gameKey + ".json";
     if (!menu.open(cfgPath, /*gpu=*/true)) {
         vita_log("[menu] GameMenu::open failed (active game mismatch or missing font)\n");

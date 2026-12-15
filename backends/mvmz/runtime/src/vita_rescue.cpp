@@ -58,6 +58,7 @@ static void wakeRescueWriter() {
 }
 std::string g_basePath;
 std::atomic<bool> g_enabled{true};
+std::string g_pausedNote; // game thread only
 bool g_threadStarted = false;
 bool g_stop = false;
 bool g_writing = false;
@@ -339,6 +340,8 @@ bool available() {
 }
 
 void setEnabled(bool on) { g_enabled.store(on, std::memory_order_relaxed); }
+void setPausedNote(const std::string &note) { g_pausedNote = note; }
+std::string pausedNote() { return g_pausedNote; }
 bool enabled() {
     if (!g_enabled.load(std::memory_order_relaxed)) return false;
     return available();

@@ -13,6 +13,12 @@ bool available();
 void setEnabled(bool enabled);
 bool enabled();
 
+// Set by crash_rescue_mvmz.js when this game's copies take too long even at
+// map changes: rescue stays off for the rest of the session and the in-game
+// menu says why. Empty: not paused.
+void setPausedNote(const std::string &note);
+std::string pausedNote();
+
 // Consumes (unlinks) <base>.resume if present; returns true iff a valid
 // rescue payload (.rescue + .meta) exists ready to restore.
 bool hasResumeRequest();

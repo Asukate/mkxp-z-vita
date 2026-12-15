@@ -118,6 +118,7 @@ const CjkText cjkTable[] = {
     {"Game folders", "ゲームフォルダ", "游戏文件夹"},
     {"Game error history", "ゲームエラー履歴", "游戏错误记录"},
     {"Crash rescue", "クラッシュ救済", "崩溃救援"},
+    {"Paused for this game: its copies took too long and slowed it down. It turns on again the next time the game starts.", "このゲームでは一時停止中です。コピーに時間がかかり、ゲームが遅くなっていました。次にゲームを起動すると再び有効になります。", "此游戏已暂停：副本耗时过长，拖慢了游戏。下次启动游戏时会重新开启。"},
     {"Crash rescue saved for the next game launch.", "クラッシュ救済を次回のゲーム起動用に保存しました。", "崩溃救援已保存，下次启动游戏时生效。"},
     {"Keeps a quick copy of the game at map changes and battle starts, where crashes usually happen. If the game stops (an error, a closed app, a power loss), starting it again offers to resume there.", "クラッシュが起きやすいマップ移動と戦闘開始の時点で、ゲームの簡易コピーを取ります。ゲームが止まったとき（エラー、アプリ終了、電源断）、もう一度起動するとそこから再開できます。", "在切换地图和战斗开始这些容易崩溃的时刻保存游戏的快速副本。如果游戏中断（出错、应用被关闭、断电），再次启动时可以从那里继续。"},
     {"Your save files are never changed. Saving in the game drops the copy.", "セーブデータは変更されません。ゲーム内でセーブするとコピーは消えます。", "你的存档不会被修改。在游戏中存档后，副本会被丢弃。"},

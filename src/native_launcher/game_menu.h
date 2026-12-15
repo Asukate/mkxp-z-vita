@@ -29,6 +29,9 @@ public:
   bool open(const std::string &configPath, bool gpu = true);
   // The engine's cheats (see UI::cheat), set before open; empty: no Cheats row.
   std::function<bool(const char *cmd, int row, std::string &reply)> cheat;
+  // Set before open when the engine paused crash rescue for this game; shown
+  // under the Crash rescue row.
+  std::string rescueNote;
   bool isOpen() const;
   // Reads the buttons and the front screen once and acts on them.
   void step();

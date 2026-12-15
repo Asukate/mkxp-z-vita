@@ -465,11 +465,14 @@ void View::buildSheet(const UI &u) {
       notes = {tr("Keeps the save a game replaces, outside the game folder, so an overwritten save can be put back and "
                   "removing a game keeps its saves."),
                tr(u.gameOptions && !u.inGame ? "The saves are on this game's page, Saves." : "The saves are in Settings, Save backups.")};
-    else if (u.setting == 2)
+    else if (u.setting == 2) {
       notes = {tr("Keeps a quick copy of the game at map changes and battle starts, where crashes usually happen. "
                   "If the game stops (an error, a closed app, a power loss), starting it again offers to resume there."),
                tr(u.inGame ? "Your save files are never changed. Saving in the game drops the copy."
                            : "Your save files are never changed. Saving in the game drops the copy. Applies the next time a game starts.")};
+      if (u.inGame && !u.rescueNote.empty())
+        notes.insert(notes.begin(), tr(u.rescueNote.c_str()));
+    }
     else if (u.setting == 1)
       notes = {tr("<l>+<r> switches up to twice the speed; »» shows in the corner while it is on. Busy maps run as fast "
                   "as they can."),

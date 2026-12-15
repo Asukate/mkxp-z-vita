@@ -8234,6 +8234,11 @@ void install(JSContext *ctx, dom::Window *win) {
             [](JSContext *c2, JSValueConst, int, JSValueConst *) {
                 return JS_NewBool(c2, vita_rescue::enabled() ? 1 : 0);
             }, "enabled", 0));
+        JS_SetPropertyStr(ctx, rescue, "setPausedNote", JS_NewCFunction(ctx,
+            [](JSContext *c2, JSValueConst, int argc, JSValueConst *argv) {
+                vita_rescue::setPausedNote(argc >= 1 ? toStr(c2, argv[0]) : "");
+                return JS_UNDEFINED;
+            }, "setPausedNote", 1));
         JS_SetPropertyStr(ctx, rescue, "hasResumeRequest", JS_NewCFunction(ctx,
             [](JSContext *c2, JSValueConst, int, JSValueConst *) {
                 return JS_NewBool(c2, vita_rescue::hasResumeRequest() ? 1 : 0);
