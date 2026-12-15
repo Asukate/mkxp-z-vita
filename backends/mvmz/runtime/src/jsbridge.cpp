@@ -8183,6 +8183,15 @@ void install(JSContext *ctx, dom::Window *win) {
 #endif
 
     // Vita OSK bridge: window.__hrpgOpenOsk(title, initial, maxLen, numeric) -> string | null
+    // __hrpgFileExists(url): does a game-relative file exist (same lookup as a
+    // real load)? Lets mv_window_release.js preload battle animation sheets
+    // without a missing file turning into MV's "Loading Error" screen.
+    JS_SetPropertyStr(ctx, global, "__hrpgFileExists", JS_NewCFunction(ctx,
+        [](JSContext *c2, JSValueConst, int argc, JSValueConst *argv) -> JSValue {
+            if (argc < 1) return JS_FALSE;
+            return JS_NewBool(c2, host::fileExists(toStr(c2, argv[0])));
+        }, "__hrpgFileExists", 1));
+
     JS_SetPropertyStr(ctx, global, "__hrpgOpenOsk", JS_NewCFunction(ctx,
         [](JSContext *c2, JSValueConst, int argc, JSValueConst *argv) -> JSValue {
             if (!g_oskCallback) return JS_NULL;

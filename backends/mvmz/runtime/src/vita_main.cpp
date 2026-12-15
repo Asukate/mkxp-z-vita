@@ -3846,6 +3846,7 @@ static void presentGameCanvasesSnap(bool nativeMovieBlocking,
 
 static void execPresentFrame(void *raw) {
     PresentJob *pj = static_cast<PresentJob *>(raw);
+    const uint64_t tPres0 = sceKernelGetProcessTimeWide();
     presentGameCanvasesSnap(pj->nativeMovieBlocking,
                             pj->canvases.data(), pj->canvases.size(),
                             pj->settings);
@@ -3857,13 +3858,23 @@ static void execPresentFrame(void *raw) {
     // All CPU canvas pixel reads for this frame are done; let Core 0 safely
     // mutate CPU canvases for frame N+1 without waiting behind vglSwapBuffers.
     vita_render_thread::markDrawsDone();
+    const uint64_t tSwap0 = sceKernelGetProcessTimeWide();
     vglSwapBuffers(GL_FALSE);
+    const uint64_t tSwap1 = sceKernelGetProcessTimeWide();
     vita_canvas_backend::noteScreenTarget();
     if (!g_forceCpuCanvas) {
         vita_canvas_backend::evictIdleImagesAtFrameBoundary();
         vita_canvas_backend::moveTexturesToVram();
     }
     if (pj->gpuFinishProbe) glFinish();
+    const uint64_t tEnd = sceKernelGetProcessTimeWide();
+    if (tEnd - tPres0 >= 40000) {
+        static unsigned s_slowPresents = 0;
+        if (++s_slowPresents <= 40 || (s_slowPresents % 50) == 0)
+            logV("[present-slow] draw=%.1f swap=%.1f after=%.1f canvases=%u n=%u\n",
+                 (tSwap0 - tPres0) / 1000.0, (tSwap1 - tSwap0) / 1000.0,
+                 (tEnd - tSwap1) / 1000.0, (unsigned)pj->canvases.size(), s_slowPresents);
+    }
 }
 
 static void presentGameCanvases(bool nativeMovieBlocking) {

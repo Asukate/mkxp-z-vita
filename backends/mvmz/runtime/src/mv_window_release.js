@@ -436,6 +436,7 @@
         // (MV & MZ): avoids destroying and rebuilding Tilemap layers, character
         // sprites, picture sprites, and lighting on every pause/item/equip close.
         var stashedMap = null;
+        window.__hrpgStashedMapSpriteset = function() { return stashedMap && stashedMap.spriteset; };
         function discardStashedMap() {
             if (!stashedMap) return;
             var s = stashedMap.spriteset;
@@ -541,6 +542,214 @@
             };
         }
         console.log('[win-release] window + post-terminate scene canvas release on');
+    }
+
+    // ---- Battle images: load before the fight, free after it ----------------
+    //
+    // A skill animation sheet (F&H: 960x768 or 960x1152) stays in the image
+    // cache after its battle. Over a long session they fill the Vita's
+    // texture memory, and then every new sheet fails to get a texture: each
+    // failed draw cost ~1.1 s (F&H2 fights at 5 fps after a map tour).
+    //
+    // So each fight loads what it can use while it starts (the loading wait
+    // and the battle transition hide it, and the first attack then draws at
+    // full speed), and every Scene_Map start frees the battle images nothing
+    // on screen still draws: skill animations, enemies, battle backgrounds.
+    // Map character sheets stay cached (the 24M pixel cache cap exists to
+    // keep them across battles). A freed image simply loads again next time.
+    var battleImg = window.__hrpgBattleImages = {
+        flushes: 0, released: 0, releasedPx: 0, preloads: 0, preloaded: 0
+    };
+    var kFlushFolders = ['img/animations/', 'img/enemies/', 'img/sv_enemies/',
+                         'img/battlebacks1/', 'img/battlebacks2/'];
+    var kMaxPreloadSheets = 24;
+
+    function isFlushKey(key) {
+        for (var i = 0; i < kFlushFolders.length; i++) {
+            if (key.indexOf(kFlushFolders[i]) !== -1) return true;
+        }
+        return false;
+    }
+
+    // Every bitmap the given display tree (or a scene's own fields) draws.
+    function collectInUse(node, depth, used, seen) {
+        if (!node || typeof node !== 'object' || depth > 14) return;
+        if (seen.indexOf(node) !== -1) return;
+        seen.push(node);
+        var b = node._bitmap;
+        if (b) used.push(b);
+        if (node._bitmap1) used.push(node._bitmap1);
+        if (node._bitmap2) used.push(node._bitmap2);
+        if (Array.isArray(node.bitmaps)) {
+            for (var t = 0; t < node.bitmaps.length; t++) if (node.bitmaps[t]) used.push(node.bitmaps[t]);
+        }
+        var ch = node.children;
+        if (ch && ch.length) {
+            for (var i = 0; i < ch.length; i++) collectInUse(ch[i], depth + 1, used, seen);
+        }
+        if (depth === 0) {
+            var keys = Object.keys(node);
+            for (var k = 0; k < keys.length; k++) {
+                var key = keys[k];
+                if (key === 'parent' || key === '_parent' || key === 'children') continue;
+                var val = node[key];
+                if (val && typeof val === 'object' && Array.isArray(val.children))
+                    collectInUse(val, 1, used, seen);
+            }
+        }
+    }
+
+    function releaseCachedBitmap(b) {
+        if (!b || b.__hrpgShared) return 0;
+        var px = (b.width * b.height) || 0;
+        var cvs = [b.__canvas, b._canvas, b._image && b._image.__canvas];
+        for (var i = 0; i < cvs.length; i++) {
+            var cv = cvs[i];
+            if (cv && !cv.__hrpgShared && typeof cv.__hrpgRelease === 'function') cv.__hrpgRelease();
+        }
+        return px;
+    }
+
+    // MV keeps ImageCache entries ({bitmap, reservationId}) keyed path:hue;
+    // MZ keeps bitmaps in ImageManager._cache keyed by url.
+    function cacheEntries() {
+        var out = [];
+        if (typeof ImageManager === 'undefined') return out;
+        var mv = ImageManager._imageCache && ImageManager._imageCache._items;
+        if (mv) {
+            Object.keys(mv).forEach(function(k) {
+                var it = mv[k];
+                if (it && !it.reservationId) out.push({ store: mv, key: k, bitmap: it.bitmap });
+            });
+        } else if (ImageManager._cache && typeof ImageManager._cache === 'object') {
+            var mz = ImageManager._cache;
+            Object.keys(mz).forEach(function(k) { out.push({ store: mz, key: k, bitmap: mz[k] }); });
+        }
+        return out;
+    }
+
+    function flushBattleImages(scene, why) {
+        if (window.__hrpgBattleImagesOff) return;
+        var entries = cacheEntries().filter(function(e) { return isFlushKey(e.key); });
+        if (!entries.length) return;
+        var used = [];
+        collectInUse(scene, 0, used, []);
+        var stashed = typeof window.__hrpgStashedMapSpriteset === 'function' ? window.__hrpgStashedMapSpriteset() : null;
+        if (stashed) collectInUse(stashed, 1, used, []);
+        var n = 0, px = 0;
+        for (var i = 0; i < entries.length; i++) {
+            var e = entries[i], b = e.bitmap;
+            if (b && used.indexOf(b) !== -1) continue;
+            if (b && typeof b.isReady === 'function' && !b.isReady()) continue; // still loading
+            delete e.store[e.key];
+            px += releaseCachedBitmap(b);
+            n++;
+        }
+        battleImg.flushes++;
+        battleImg.released += n;
+        battleImg.releasedPx += px;
+        if (n) console.log('[battle-img] ' + why + ': freed ' + n + ' images (' +
+                           (px / 1e6).toFixed(1) + 'M px), kept ' + (entries.length - n) + ' in use');
+    }
+
+    // Animation ids a fight can show: the enemies' skills (also enemies a
+    // troop event turns them into), troop "Show Battle Animation" commands,
+    // the party's skills, normal attacks and battle-usable items.
+    function battleAnimationIds() {
+        var ids = [], seenIds = {};
+        function add(id) {
+            if (id > 0 && !seenIds[id] && $dataAnimations[id]) { seenIds[id] = true; ids.push(id); }
+        }
+        function addSkill(sid) { var s = $dataSkills[sid]; if (s) add(s.animationId); }
+        var enemyIds = [];
+        $gameTroop.members().forEach(function(m) { enemyIds.push(m.enemyId()); });
+        var troop = $gameTroop.troop && $gameTroop.troop();
+        if (troop && troop.pages) {
+            troop.pages.forEach(function(p) {
+                (p.list || []).forEach(function(c) {
+                    if (c.code === 336 && c.parameters) enemyIds.push(c.parameters[1]);
+                    if (c.code === 337 && c.parameters) add(c.parameters[1]);
+                });
+            });
+        }
+        enemyIds.forEach(function(eid) {
+            var en = $dataEnemies[eid];
+            if (en && en.actions) en.actions.forEach(function(a) { addSkill(a.skillId); });
+        });
+        $gameParty.battleMembers().forEach(function(a) {
+            if (typeof a.attackAnimationId1 === 'function') add(a.attackAnimationId1());
+            if (typeof a.attackAnimationId2 === 'function') add(a.attackAnimationId2());
+            a.skills().forEach(function(s) { if (s) add(s.animationId); });
+        });
+        $gameParty.items().forEach(function(it) {
+            if (it && (it.occasion === 0 || it.occasion === 1)) add(it.animationId);
+        });
+        return ids;
+    }
+
+    var warmCanvas = null;
+    // Draw one pixel of a loaded sheet so its texture is made now, during
+    // the loading wait, not at the first frame the animation shows.
+    function warmTexture(b) {
+        try {
+            if (!warmCanvas) {
+                warmCanvas = document.createElement('canvas');
+                warmCanvas.width = 1;
+                warmCanvas.height = 1;
+            }
+            var src = b.__canvas || b._canvas || b._image;
+            if (src && b.width > 0) warmCanvas.getContext('2d').drawImage(src, 0, 0, 1, 1, 0, 0, 1, 1);
+        } catch (e) {}
+    }
+
+    // Only files that exist: a missing one would put MV's "Loading Error"
+    // screen up for a sheet the fight might never have shown.
+    function animationSheetExists(name) {
+        var fe = window.__hrpgFileExists;
+        var p = 'img/animations/' + name + '.png';
+        if (fe(p) || fe(p + '_')) return true;
+        if (typeof Decrypter !== 'undefined' && Decrypter.hasEncryptedImages &&
+            typeof Decrypter.extToEncryptExt === 'function' && fe(Decrypter.extToEncryptExt(p))) return true;
+        return false;
+    }
+
+    function preloadBattleAnimations() {
+        if (window.__hrpgBattleImagesOff || typeof window.__hrpgFileExists !== 'function') return;
+        if (typeof ImageManager === 'undefined' || typeof ImageManager.loadAnimation !== 'function') return;
+        var ids;
+        try { ids = battleAnimationIds(); } catch (e) { return; }
+        var sheets = 0;
+        for (var i = 0; i < ids.length && sheets < kMaxPreloadSheets; i++) {
+            var an = $dataAnimations[ids[i]];
+            var names = [[an.animation1Name, an.animation1Hue], [an.animation2Name, an.animation2Hue]];
+            for (var j = 0; j < 2 && sheets < kMaxPreloadSheets; j++) {
+                if (!names[j][0] || !animationSheetExists(names[j][0])) continue;
+                var b = ImageManager.loadAnimation(names[j][0], names[j][1] || 0);
+                sheets++;
+                if (b && typeof b.addLoadListener === 'function') b.addLoadListener(warmTexture);
+            }
+        }
+        battleImg.preloads++;
+        battleImg.preloaded += sheets;
+        console.log('[battle-img] preload ' + sheets + ' animation sheets for ' + ids.length + ' animations');
+    }
+
+    if (typeof BattleManager !== 'undefined' && typeof BattleManager.setup === 'function') {
+        var origSetup = BattleManager.setup;
+        BattleManager.setup = function() {
+            var r = origSetup.apply(this, arguments);
+            preloadBattleAnimations();
+            return r;
+        };
+    }
+    if (typeof Scene_Map !== 'undefined' && Scene_Map.prototype &&
+        typeof Scene_Map.prototype.start === 'function') {
+        var mapStartFlush = Scene_Map.prototype.start;
+        Scene_Map.prototype.start = function() {
+            var r = mapStartFlush.apply(this, arguments);
+            try { flushBattleImages(this, 'map start'); } catch (e) {}
+            return r;
+        };
     }
 
     var bootStart = Scene_Boot.prototype.start;

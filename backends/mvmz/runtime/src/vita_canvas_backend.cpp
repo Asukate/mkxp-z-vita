@@ -1100,6 +1100,20 @@ static bool untileCanvas(dom::Canvas *c, GpuCanvas &g) {
     return true;
 }
 
+// Fail fast after a failed OOM recovery. Each recovery attempt (drop and
+// compress idle images, flush retired textures, retry) cost ~1.1 s on the
+// Vita, and with memory still full it failed again on every draw: F&H2
+// fights ran at 5 fps. While nothing was freed since the last failure, skip
+// the recovery for up to 5 s; the sprite stays blank meanwhile.
+static uint32_t g_oomFailFrame = 0;
+static uint64_t g_oomFailPoolFree = 0;
+static uint64_t g_oomFastFails = 0;
+static bool oomRecoveryPointless() {
+    if (!g_oomFailFrame) return false;
+    if (vglGetFrameNumber() - g_oomFailFrame >= 300u) return false;
+    return poolFree() <= g_oomFailPoolFree + (1ull << 20);
+}
+
 static bool allocateTextureImpl(dom::Canvas *c, GpuCanvas &g,
                                 int overrideTexW, int overrideTexH) {
     if (!g.tiles.empty() && !untileCanvas(c, g)) return false;
@@ -1243,7 +1257,13 @@ static bool allocateTextureImpl(dom::Canvas *c, GpuCanvas &g,
     glTexImage2D(GL_TEXTURE_2D, 0, tex16GlFormat(fmt), texW, texH, 0,
                  tex16GlFormat(fmt), tex16GlType(fmt), initialData);
     GLenum allocationError = glGetError();
-    if ((allocationError != GL_NO_ERROR || !vglGetTexDataPointer(GL_TEXTURE_2D)) &&
+    const bool skipRecovery =
+        (allocationError != GL_NO_ERROR || !vglGetTexDataPointer(GL_TEXTURE_2D)) && oomRecoveryPointless();
+    if (skipRecovery && ((++g_oomFastFails) <= 8 || (g_oomFastFails % 64) == 0))
+        cbLog("[gpu-canvas] texture %dx%d: memory still full, recovery skipped (n=%llu)\n",
+              width, height, (unsigned long long)g_oomFastFails);
+    if (!skipRecovery &&
+        (allocationError != GL_NO_ERROR || !vglGetTexDataPointer(GL_TEXTURE_2D)) &&
         dropIdleImageTextures(allocBytes + (8u << 20), kHardIdleFrames,
                               c, "alloc-failed")) {
         glBindTexture(GL_TEXTURE_2D, g.texture);
@@ -1257,7 +1277,7 @@ static bool allocateTextureImpl(dom::Canvas *c, GpuCanvas &g,
     // Stage-2 emergency GPU-OOM recovery (fixes single-burst APNG / large asset loads
     // such as SaihateStation where all textures have age < kHardIdleFrames): flush
     // every retired FBO/texture and evict oldest image textures with minIdleFrames=0.
-    if (allocationError != GL_NO_ERROR || !vglGetTexDataPointer(GL_TEXTURE_2D)) {
+    if (!skipRecovery && (allocationError != GL_NO_ERROR || !vglGetTexDataPointer(GL_TEXTURE_2D))) {
         if (!g_retiredCanvases.empty()) {
             glFinish();
             for (RetiredGpuCanvas &r : g_retiredCanvases) {
@@ -1278,11 +1298,17 @@ static bool allocateTextureImpl(dom::Canvas *c, GpuCanvas &g,
     }
     if (allocationError != GL_NO_ERROR ||
         !vglGetTexDataPointer(GL_TEXTURE_2D)) {
-        cbLog("[gpu-canvas] texture storage failed %dx%d error=0x%x free vram=%uKB ram=%uKB slow=%uKB\n",
-              width, height, (unsigned)allocationError,
-              (unsigned)(vglMemFree(VGL_MEM_VRAM) >> 10), (unsigned)(vglMemFree(VGL_MEM_RAM) >> 10),
-              (unsigned)(vglMemFree(VGL_MEM_SLOW) >> 10));
+        if (!skipRecovery)
+            cbLog("[gpu-canvas] texture storage failed %dx%d error=0x%x free vram=%uKB ram=%uKB slow=%uKB\n",
+                  width, height, (unsigned)allocationError,
+                  (unsigned)(vglMemFree(VGL_MEM_VRAM) >> 10), (unsigned)(vglMemFree(VGL_MEM_RAM) >> 10),
+                  (unsigned)(vglMemFree(VGL_MEM_SLOW) >> 10));
         glDeleteTextures(1, &g.texture);
+        if (!skipRecovery) {
+            g_oomFailFrame = vglGetFrameNumber();
+            if (!g_oomFailFrame) g_oomFailFrame = 1;
+        }
+        g_oomFailPoolFree = poolFree();
         g = {};
         kept.restore(g);
         return false;
@@ -2336,6 +2362,11 @@ static constexpr uint64_t kRetileMinBytes = 4u << 20;
 
 static canvas2d::PendingTiles pendingTiles;
 
+// Post-swap probe: the render thread's after-frame work (eviction check,
+// VRAM moves, telemetry). Logged only when it takes 8 ms or more.
+static uint64_t g_psEvictUs = 0, g_psEvictMemUs = 0, g_psMoveUs = 0,
+                g_psTelMemUs = 0, g_psTelStatsUs = 0;
+
 static void evictIdleImagesAtFrameBoundaryImpl() {
     pendingTiles.expire(vglGetFrameNumber());
     collectRetired();
@@ -2348,8 +2379,10 @@ static void evictIdleImagesAtFrameBoundaryImpl() {
     static uint32_t s_lastCheckFrame = 0;
     if (now - s_lastCheckFrame < 30u) return;
     s_lastCheckFrame = now;
+    const uint64_t tMem0 = tex16NowUs();
     const size_t vramFree = vglMemFree(VGL_MEM_VRAM);
     const uint64_t pFree = poolFree();
+    g_psEvictMemUs += tex16NowUs() - tMem0;
     uint64_t imageBytes = 0;
     for (const auto &entry : g_canvases) {
         const GpuCanvas &g = entry.second;
@@ -6061,10 +6094,14 @@ static MemoryStats computeMemoryStatsOnRenderThread() {
 }
 
 static void refreshTelemetryCacheOnRenderThread() {
+    const uint64_t t0 = tex16NowUs();
     g_cachedVramFreeKB.store((unsigned)(vglMemFree(VGL_MEM_VRAM) >> 10),
                              std::memory_order_relaxed);
+    const uint64_t t1 = tex16NowUs();
     g_cachedTexturesInGameHeap.store(g_texturesInGameHeap, std::memory_order_relaxed);
     const MemoryStats st = computeMemoryStatsOnRenderThread();
+    g_psTelMemUs += t1 - t0;
+    g_psTelStatsUs += tex16NowUs() - t1;
     if (g_statsMu >= 0) {
         sceKernelLockMutex(g_statsMu, 1, nullptr);
         g_cachedMemStats = st;
@@ -6563,12 +6600,30 @@ unsigned texturesInGameHeap() {
 }
 void moveTexturesToVram() {
     vita_render_thread::runSync([] {
+        const uint64_t t0 = tex16NowUs();
         moveTexturesToVramImpl();
+        g_psMoveUs += tex16NowUs() - t0;
         refreshTelemetryCacheOnRenderThread();
+        const uint64_t total = g_psEvictUs + g_psMoveUs + g_psTelMemUs + g_psTelStatsUs;
+        if (total >= 8000) {
+            static unsigned s_logged = 0;
+            if (++s_logged <= 40 || (s_logged % 50) == 0)
+                cbLog("[post-swap] frame=%u total=%.1fms evict=%.1f(memfree=%.1f) move=%.1f "
+                      "tel_memfree=%.1f tel_stats=%.1f canvases=%u retired=%u n=%u\n",
+                      (unsigned)vglGetFrameNumber(), total / 1000.0, g_psEvictUs / 1000.0,
+                      g_psEvictMemUs / 1000.0, g_psMoveUs / 1000.0, g_psTelMemUs / 1000.0,
+                      g_psTelStatsUs / 1000.0, (unsigned)g_canvases.size(),
+                      (unsigned)g_retiredCanvases.size(), s_logged);
+        }
+        g_psEvictUs = g_psEvictMemUs = g_psMoveUs = g_psTelMemUs = g_psTelStatsUs = 0;
     });
 }
 void evictIdleImagesAtFrameBoundary() {
-    vita_render_thread::runSync([] { evictIdleImagesAtFrameBoundaryImpl(); });
+    vita_render_thread::runSync([] {
+        const uint64_t t0 = tex16NowUs();
+        evictIdleImagesAtFrameBoundaryImpl();
+        g_psEvictUs += tex16NowUs() - t0;
+    });
 }
 void setRenderScale(float scale) {
     if (scale > 1.f) scale = 1.f;
