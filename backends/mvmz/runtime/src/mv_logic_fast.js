@@ -6900,6 +6900,11 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
         typeof ImageManager !== 'undefined' && typeof ImageManager.loadCharacter === 'function' &&
         !window.__hrpgNoAsyncSwapHold && !Sprite_Character.prototype.updateBitmap.__hrpgSwapHold) {
         var origScUpdateBitmap = Sprite_Character.prototype.updateBitmap;
+        // While the old sheet is held, the frame must stay on it too: stock
+        // updateFrame reads the character's NEW index/pose, which cut another
+        // cell out of the old sheet (another character, or the wrong pose)
+        // for the frames the new sheet took to load (F&H2 sewer ladders).
+        var holdFrame = function() {};
         Sprite_Character.prototype.updateBitmap = function() {
             var ch = this._character;
             if (ch && this.isImageChanged()) {
@@ -6911,6 +6916,7 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
                     if (pending && !pending.isReady() &&
                         !(typeof pending.isError === 'function' && pending.isError())) {
                         this._hrpgPendingCharBmp = pending;
+                        if (this.updateFrame !== holdFrame) this.updateFrame = holdFrame;
                         return;
                     }
                     this._hrpgPendingCharBmp = null;
@@ -6918,6 +6924,7 @@ function applyUniversalRuntimeFast(srcLet, sameFn) {
                     this._hrpgPendingCharBmp = null;
                 }
             }
+            if (this.updateFrame === holdFrame) delete this.updateFrame;
             return origScUpdateBitmap.call(this);
         };
         Sprite_Character.prototype.updateBitmap.__hrpgSwapHold = true;
