@@ -18,6 +18,7 @@ static const char *const releaseNews = R"(MV and MZ games now draw on their own 
 
 ## Also new
 
+- Save anywhere in MV and MZ games: six save-state slots in the in-game menu (L+R+Start)
 - HardRPG's menus confirm with the button your Vita uses (Circle or Cross)
 - A CPU speed setting in Settings
 - VX Ace games start faster, and LonaRPG no longer freezes the Vita on map changes
@@ -25,6 +26,7 @@ static const char *const releaseNews = R"(MV and MZ games now draw on their own 
 This shows once. The full notes for this version are in About.)";
 static const char *const releaseNotes[] = {
     "0.7.5 Alpha - " HARDRPG_RELEASE_UTC,
+    "- Save anywhere in MV/MZ (L+R+Start)",
     "- Faster MV and MZ games (#46 #59)",
     "- MV/MZ fixes (#44 #47 #49 #50 #63)",
     "- VX Ace fixes (#51 #52 #53 #54 #55)",

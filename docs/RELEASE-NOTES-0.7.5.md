@@ -7,13 +7,22 @@ Vita's Circle/Cross setting.
 
 ## RPG Maker MV and MZ
 
+- **Save anywhere:** the in-game menu (L+R+Start) has six save-state
+  slots. Square saves where you stand on a map, even where the game
+  does not let you save, and the confirm button loads the slot, even
+  in the middle of a battle. They are kept apart from the game's own
+  saves.
 - **Faster:** drawing runs on its own CPU core, and many common
   plugins (YEP, VisuStella, Olivia, Terrax lights, PrettySleekGauges)
   do less work each frame. Fear & Hunger 1 and 2 battles and menus
   are faster, screen fades run at full speed, and the Fear & Hunger 2
-  item menu no longer crashes (#46, #59).
+  item menu no longer crashes (#46, #59). In Fear & Hunger 2,
+  climbing a ladder no longer shows another character for a moment,
+  and battles stay smooth in long sessions.
 - **Faster start and lower memory use:** boot, the database load and
   music start sooner, and big games keep more memory free.
+- **Resume from crash** saves smaller snapshots less often, so games
+  with huge event data no longer pause for it.
 - **Idol of Fear** (#44): no longer stops after the title screen.
 - **Your Turn To Die** (#47): the touchscreen works as a mouse. A tap
   clicks where you touch, a two-finger tap is a right-click, and a
