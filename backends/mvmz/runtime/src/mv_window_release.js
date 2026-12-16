@@ -562,7 +562,7 @@
     };
     var kFlushFolders = ['img/animations/', 'img/enemies/', 'img/sv_enemies/',
                          'img/battlebacks1/', 'img/battlebacks2/'];
-    var kMaxPreloadSheets = 24;
+    var kMaxPreloadSheets = 24, kFirstSheets = 8;
 
     function isFlushKey(key) {
         for (var i = 0; i < kFlushFolders.length; i++) {
@@ -652,15 +652,18 @@
                            (px / 1e6).toFixed(1) + 'M px), kept ' + (entries.length - n) + ' in use');
     }
 
-    // Animation ids a fight can show: the enemies' skills (also enemies a
-    // troop event turns them into), troop "Show Battle Animation" commands,
-    // the party's skills, normal attacks and battle-usable items.
+    // Animation ids a fight can show, in two lists. "first": what the
+    // opening turns use (the enemies' skills, also enemies a troop event turns
+    // them into, troop "Show Battle Animation" commands, normal attacks). The
+    // fight waits for these. "later": the rest of the party's skills and
+    // battle items, loaded one at a time once the fight runs (Trench Face:
+    // waiting for all of them froze the battle start 1.4 s).
     function battleAnimationIds() {
-        var ids = [], seenIds = {};
-        function add(id) {
-            if (id > 0 && !seenIds[id] && $dataAnimations[id]) { seenIds[id] = true; ids.push(id); }
+        var first = [], later = [], seenIds = {};
+        function add(list, id) {
+            if (id > 0 && !seenIds[id] && $dataAnimations[id]) { seenIds[id] = true; list.push(id); }
         }
-        function addSkill(sid) { var s = $dataSkills[sid]; if (s) add(s.animationId); }
+        function addSkill(list, sid) { var s = $dataSkills[sid]; if (s) add(list, s.animationId); }
         var enemyIds = [];
         $gameTroop.members().forEach(function(m) { enemyIds.push(m.enemyId()); });
         var troop = $gameTroop.troop && $gameTroop.troop();
@@ -668,23 +671,26 @@
             troop.pages.forEach(function(p) {
                 (p.list || []).forEach(function(c) {
                     if (c.code === 336 && c.parameters) enemyIds.push(c.parameters[1]);
-                    if (c.code === 337 && c.parameters) add(c.parameters[1]);
+                    if (c.code === 337 && c.parameters) add(first, c.parameters[1]);
                 });
             });
         }
         enemyIds.forEach(function(eid) {
             var en = $dataEnemies[eid];
-            if (en && en.actions) en.actions.forEach(function(a) { addSkill(a.skillId); });
+            if (en && en.actions) en.actions.forEach(function(a) { addSkill(first, a.skillId); });
         });
-        $gameParty.battleMembers().forEach(function(a) {
-            if (typeof a.attackAnimationId1 === 'function') add(a.attackAnimationId1());
-            if (typeof a.attackAnimationId2 === 'function') add(a.attackAnimationId2());
-            a.skills().forEach(function(s) { if (s) add(s.animationId); });
+        var members = $gameParty.battleMembers();
+        members.forEach(function(a) {
+            if (typeof a.attackAnimationId1 === 'function') add(first, a.attackAnimationId1());
+            if (typeof a.attackAnimationId2 === 'function') add(first, a.attackAnimationId2());
+        });
+        members.forEach(function(a) {
+            a.skills().forEach(function(s) { if (s) add(later, s.animationId); });
         });
         $gameParty.items().forEach(function(it) {
-            if (it && (it.occasion === 0 || it.occasion === 1)) add(it.animationId);
+            if (it && (it.occasion === 0 || it.occasion === 1)) add(later, it.animationId);
         });
-        return ids;
+        return { first: first, later: later };
     }
 
     var warmCanvas = null;
@@ -713,25 +719,59 @@
         return false;
     }
 
+    var laterSheets = [];
+    function sheetNames(ids, out) {
+        for (var i = 0; i < ids.length; i++) {
+            var an = $dataAnimations[ids[i]];
+            var names = [[an.animation1Name, an.animation1Hue], [an.animation2Name, an.animation2Hue]];
+            for (var j = 0; j < 2; j++) {
+                if (!names[j][0]) continue;
+                var dup = false;
+                for (var k = 0; k < out.length; k++) if (out[k][0] === names[j][0] && out[k][1] === (names[j][1] || 0)) dup = true;
+                if (!dup) out.push([names[j][0], names[j][1] || 0]);
+            }
+        }
+        return out;
+    }
+    function loadSheet(sheet) {
+        if (!animationSheetExists(sheet[0])) return false;
+        var b = ImageManager.loadAnimation(sheet[0], sheet[1]);
+        if (b && typeof b.addLoadListener === 'function') b.addLoadListener(warmTexture);
+        return true;
+    }
+
     function preloadBattleAnimations() {
+        laterSheets = [];
         if (window.__hrpgBattleImagesOff || typeof window.__hrpgFileExists !== 'function') return;
         if (typeof ImageManager === 'undefined' || typeof ImageManager.loadAnimation !== 'function') return;
         var ids;
         try { ids = battleAnimationIds(); } catch (e) { return; }
-        var sheets = 0;
-        for (var i = 0; i < ids.length && sheets < kMaxPreloadSheets; i++) {
-            var an = $dataAnimations[ids[i]];
-            var names = [[an.animation1Name, an.animation1Hue], [an.animation2Name, an.animation2Hue]];
-            for (var j = 0; j < 2 && sheets < kMaxPreloadSheets; j++) {
-                if (!names[j][0] || !animationSheetExists(names[j][0])) continue;
-                var b = ImageManager.loadAnimation(names[j][0], names[j][1] || 0);
-                sheets++;
-                if (b && typeof b.addLoadListener === 'function') b.addLoadListener(warmTexture);
-            }
+        var first = sheetNames(ids.first, []), sheets = 0;
+        for (var i = 0; i < first.length; i++) {
+            if (sheets < kFirstSheets) { if (loadSheet(first[i])) sheets++; }
+            else laterSheets.push(first[i]);
         }
+        var later = sheetNames(ids.later, first.slice());
+        for (var j = first.length; j < later.length && laterSheets.length < kMaxPreloadSheets; j++)
+            laterSheets.push(later[j]);
         battleImg.preloads++;
         battleImg.preloaded += sheets;
-        console.log('[battle-img] preload ' + sheets + ' animation sheets for ' + ids.length + ' animations');
+        console.log('[battle-img] preload ' + sheets + ' animation sheets now, ' + laterSheets.length + ' during the fight');
+    }
+
+    // One later sheet every 20 frames while the fight runs.
+    if (typeof Scene_Battle !== 'undefined' && Scene_Battle.prototype &&
+        typeof Scene_Battle.prototype.update === 'function') {
+        var battleUpdate = Scene_Battle.prototype.update;
+        var laterTick = 0;
+        Scene_Battle.prototype.update = function() {
+            var r = battleUpdate.apply(this, arguments);
+            if (laterSheets.length && ++laterTick >= 20) {
+                laterTick = 0;
+                try { loadSheet(laterSheets.shift()); } catch (e) { laterSheets = []; }
+            }
+            return r;
+        };
     }
 
     if (typeof BattleManager !== 'undefined' && typeof BattleManager.setup === 'function') {
