@@ -2,7 +2,8 @@
 
 Results from testing on a real PS Vita. Versions are noted for relevant fixes.
 Games change between versions and editions, so your copy may behave differently.
-"Runs" means the game has been played on the Vita.
+"Runs" means the game has been played on the Vita. A few fixes were checked
+only in the Vita3K emulator so far; their notes say so.
 
 | Status | Meaning |
 | --- | --- |
@@ -35,7 +36,7 @@ but not end to end, so problems later in those games are still possible.
 | Ao Oni | XP | ✅ Runs | Played from start to finish. |
 | Ao Oni R | VX Ace | ✅ Runs | Rooms 58–60 fps since 0.5.2 ([#20](https://github.com/Asukate/mkxp-z-vita/issues/20)); the Mines drop to about 55 fps while walking. |
 | The Witch's House | VX | ✅ Runs | |
-| To the Moon | XP | ✅ Runs | Slowdowns in some areas, shorter since 0.4.9. |
+| To the Moon | XP | ✅ Runs | Slowdowns in some areas, shorter since 0.4.9. Repacks with a version picker start straight into the game (0.7.5, [#45](https://github.com/Asukate/mkxp-z-vita/issues/45); checked in the Vita3K emulator). |
 | LISA: The Painful | VX Ace | ✅ Runs | Map W/A/S/D for combo attacks in Controls. |
 | LISA: The Joyful | VX Ace | ✅ Runs | The archer cave runs at 60 fps since 0.5.2 (about 31 before, [#21](https://github.com/Asukate/mkxp-z-vita/issues/21)). |
 | FNaF b Final Mix | VX Ace | ✅ Runs | |
@@ -58,6 +59,12 @@ but not end to end, so problems later in those games are still possible.
 | King Exit | VX Ace | 🟡 Partial | Langscore translation loading no longer runs out of memory at startup (0.6.2, [#36](https://github.com/Asukate/mkxp-z-vita/issues/36)); English edition reaches title in testing. Older Langscore builds such as Japanese 3.0.0j no longer stop with an `ArgumentError` in `changeLanguage` (0.7.0, [#42](https://github.com/Asukate/mkxp-z-vita/issues/42)). Later progression untested. |
 | Orc Strike (trial) | VX | 🟡 Partial | Starts and its first battle plays through since 0.6.0 ([#29](https://github.com/Asukate/mkxp-z-vita/issues/29)); it stopped with a NoMethodError before. Later progression untested. |
 | A New Game (RJ273807, Chinese translation) | VX Ace | 🟡 Partial | Starts since 0.4.9 (it stopped with "class variable access from toplevel" before). Later progression untested. |
+| Vitamin Quest 2ND Attract | VX Ace | 🟡 Partial | Starts since 0.7.5 ([#51](https://github.com/Asukate/mkxp-z-vita/issues/51)); it ran out of memory loading its very large event data before. Checked in the Vita3K emulator; not yet played on a Vita. |
+| Princess of Zeven | VX Ace | 🟡 Partial | A standing picture no longer stays on screen after its scene ends (0.7.5, [#52](https://github.com/Asukate/mkxp-z-vita/issues/52)). Not played further. |
+| Kodachi | VX Ace | 🟡 Partial | The title screen draws (0.7.5, [#53](https://github.com/Asukate/mkxp-z-vita/issues/53)): HardRPG stands in for the Windows picture DLL it uses. Checked in the Vita3K emulator; not yet played on a Vita. |
+| Bible Violet | VX Ace | 🟡 Partial | Maps, characters and darkness draw (0.7.5, [#55](https://github.com/Asukate/mkxp-z-vita/issues/55)). Checked in the Vita3K emulator; not yet played on a Vita. |
+| Demoness Litty (English translation) | VX Ace | 🟡 Partial | Its translation's broken event scripts and text codes no longer stop the game (0.7.5, [#54](https://github.com/Asukate/mkxp-z-vita/issues/54)). Checked in the Vita3K emulator; not yet played on a Vita. |
+| Didnapper | VX Ace | 🟡 Partial | Video scenes play and pictures over 4096 pixels draw (0.7.5, [#57](https://github.com/Asukate/mkxp-z-vita/issues/57)). Checked in the Vita3K emulator; not yet played on a Vita. |
 
 ## RPG Maker 2000 and 2003 (EasyRPG)
 
@@ -93,25 +100,36 @@ same in-game menu, controls, screen filters and fast forward as other games.
 | --- | --- | --- | --- |
 | Pokémon Uranium | XP (Essentials) | 🟡 Partial | Starts, loads saves and plays at 30–50 fps depending on the map. Progression untested. |
 | Pokémon Insurgence | XP (Essentials) | 🟡 Partial | Reaches its title and gameplay. Progression untested. |
+| Pokémon Iberia | XP (Essentials) | 🟡 Partial | Starts since 0.7.5 ([#61](https://github.com/Asukate/mkxp-z-vita/issues/61)). Checked in the Vita3K emulator; not yet played on a Vita. |
+| Pokémon Reborn | XP (Essentials) | 🟡 Partial | Starts since 0.7.5. Checked in the Vita3K emulator; not yet played on a Vita. |
+| Pokémon Nova | XP (Essentials) | 🟡 Partial | Starts since 0.7.5. Checked in the Vita3K emulator; not yet played on a Vita. |
 | Pokémon Infinite Fusion | XP (Essentials) | ⛔ Not supported | Its data is larger than the memory the Vita gives the game; needs memory work. |
 
 ## RPG Maker MV and MZ (early alpha)
 
 > [!NOTE]
 > **RPG Maker MV and MZ support is new in 0.7.0 and is in early alpha testing.**
+> Frame rates below are from HardRPG 0.7.5 on a real Vita, on the maps and
+> battles its test runs visit.
 > Games run natively on a built-in V8 JavaScript and vitaGL runtime. None of the
 > games below have been played from start to finish yet, and frame drops,
 > loading stalls, memory limits and plugin incompatibilities can still happen.
 
 | Game | Engine | Status | Notes |
 | --- | --- | --- | --- |
-| Fear & Hunger | MV | 🟡 Partial | Starts and plays (up to ~50–60 fps in lighter areas and menus; drops in heavier maps and battles, with occasional loading stalls). Later progression untested. |
-| Fear & Hunger 2: Termina | MV | 🟡 Partial | Starts and plays, with long startup times and frame drops on busy maps (around 20–45 fps depending on the area). Later progression untested. |
-| The Coffin of Andy and Leyley | MV | 🟡 Partial | Starts and plays around 50–60 fps in tested areas, with brief stalls on map changes and auto-saves. Later progression untested. |
-| Felvidek | MV | 🟡 Partial | Starts and plays; opening video playback, large collision maps and saving checked, with occasional loading stalls. Later progression untested. |
-| Trench Face | MV | 🟡 Partial | Starts and plays around 60 fps between map transfers, with short stalls on map changes. Later progression untested. |
+| Fear & Hunger | MV | 🟡 Partial | Starts and plays (up to ~50–60 fps in lighter areas and menus; battles about 53 fps since 0.7.5, with occasional loading stalls). The white strips at the right and bottom edge of foggy maps are gone (0.7.5). Later progression untested. |
+| Fear & Hunger 2: Termina | MV | 🟡 Partial | Starts and plays. Busy maps went from about 36 to 50 fps and battles from 42 to 51 fps in 0.7.5; battles stay smooth in long sessions, and the item menu no longer crashes ([#46](https://github.com/Asukate/mkxp-z-vita/issues/46), [#59](https://github.com/Asukate/mkxp-z-vita/issues/59)). Startup is still long. Later progression untested. |
+| The Coffin of Andy and Leyley | MV | 🟡 Partial | Starts and plays around 57–60 fps in tested areas, with brief stalls on map changes and auto-saves. Later progression untested. |
+| Felvidek | MV | 🟡 Partial | Starts and plays; opening video playback, large collision maps and saving checked, battles about 58 fps, with occasional loading stalls. Later progression untested. |
+| Trench Face | MV | 🟡 Partial | Starts and plays around 60 fps between map transfers, with short stalls on map changes. Battles run at about 50 fps (0.7.5). Later progression untested. |
 | Look Outside | MZ | 🟡 Partial | Starts and plays with streaming audio fixes; later progression untested. |
-| Saihate Station | MZ | 🟡 Partial | Starts and plays (unpacked from its Electron archive); native APNG playback and Unicode text work, with frame drops in heavy animated scenes (around 40–55 fps in the opening). Later progression untested. |
+| Saihate Station | MZ | 🟡 Partial | Starts and plays (unpacked from its Electron archive); native APNG playback and Unicode text work. About 51 fps in the opening since 0.7.5 (36 before). Later progression untested. |
+| Your Turn To Die | MV | 🟡 Partial | Starts since 0.7.5 ([#47](https://github.com/Asukate/mkxp-z-vita/issues/47)). The touchscreen works as a mouse: a tap clicks, a two-finger tap is a right-click, and an arrow shows where the game sees the pointer. Tested areas 52–60 fps. Later progression untested. |
+| Idol of Fear | MV | 🟡 Partial | No longer stops after the title screen (0.7.5, [#44](https://github.com/Asukate/mkxp-z-vita/issues/44)). Most tested areas 52–60 fps; the Catacombs Depths and the Ceremonial site run at about 28–35 fps. Later progression untested. |
+| Noelle Does Her Best! | MV | 🟡 Partial | The menu opens and the game runs at 59–60 fps after loading a save (0.7.5, [#50](https://github.com/Asukate/mkxp-z-vita/issues/50)). Later progression untested. |
+| Escaped Chasm | MV | 🟡 Partial | Its WebM videos play, and waiting for a button no longer slows the game to a crawl (0.7.5, [#64](https://github.com/Asukate/mkxp-z-vita/issues/64)). Maps run at 59–60 fps. One stretch of a heavy video lags. Later progression untested. |
+| Karryn's Prison | MV | 🟡 Partial | Starts and plays: maps about 55 fps. It can run out of memory in its menus and stop with an error report, so it is not playable for long yet. |
+| Nymphomania Paradox | MV (1.4) | 🟡 Partial | Gets past the loading screen since 0.7.5 ([#49](https://github.com/Asukate/mkxp-z-vita/issues/49)), like other MV games older than 1.5. Checked in the Vita3K emulator; not yet played on a Vita. |
 
 ## Tested a game?
 
