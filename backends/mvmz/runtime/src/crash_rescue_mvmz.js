@@ -607,30 +607,52 @@
     if (typeof N.stateMeta !== 'function') return null;
     try { var m = N.stateMeta(slot); return m ? JSON.parse(m) : null; } catch (_) { return null; }
   }
+  // A blank scene between the running game and the loaded state. The loaded
+  // game objects go in only once the old scene has terminated: the old map
+  // keeps updating (and Scene_Map.terminate updates its spriteset once more)
+  // until the scene change, and its sprites must never see the new $gameMap
+  // (F&H2: GALV layer sprites of the old map read the new map's layer list,
+  // TypeError 'graphic').
+  var pendingLoad = null, LoadScene = null;
+  function loadScene() {
+    if (LoadScene) return LoadScene;
+    var Base = g('Scene_Base');
+    LoadScene = function () { this.initialize.apply(this, arguments); };
+    LoadScene.prototype = Object.create(Base.prototype);
+    LoadScene.prototype.constructor = LoadScene;
+    LoadScene.prototype.start = function () {
+      Base.prototype.start.call(this);
+      var job = pendingLoad;
+      pendingLoad = null;
+      if (!job) { g('SceneManager').goto(g('Scene_Map')); return; }
+      resuming = true;
+      try {
+        restorePayload(job.payload, 'loaded state ' + job.slot);
+        lastWriteMs = Date.now();
+      } catch (e) {
+        if (root.console) console.log('[rescue] state ' + job.slot + ' load failed: ' + (e && e.stack ? e.stack : e));
+        // The running game is already gone: start from the title.
+        try { g('DataManager').createGameObjects(); } catch (_) {}
+        g('SceneManager').goto(g('Scene_Title'));
+      } finally {
+        resuming = false;
+      }
+    };
+    return LoadScene;
+  }
   // Runs from a scene's update (never inside the menu): leaves a battle or
   // menu as the game's own Load would.
   function loadState(slot) {
     var payload = typeof N.readState === 'function' ? N.readState(slot) : null;
     if (!payload || !payload.saveJson || !payload.metaJson) return false;
-    resuming = true;
-    try {
-      var am = g('AudioManager');
-      if (am && typeof am.stopAll === 'function') am.stopAll();
-      var bm = g('BattleManager');
-      if (bm && g('$gameParty') && g('$gameParty').inBattle && g('$gameParty').inBattle()) {
-        // Scene_Battle.terminate ends the battle on the loaded party: end it now instead.
-        try { g('$gameParty').onBattleEnd(); g('$gameTroop').onBattleEnd(); } catch (_) {}
-        bm._phase = '';
-      }
-      restorePayload(payload, 'loaded state ' + slot);
-      lastWriteMs = Date.now();
-      return true;
-    } catch (e) {
-      if (root.console) console.log('[rescue] state ' + slot + ' load failed: ' + (e && e.stack ? e.stack : e));
-      return false;
-    } finally {
-      resuming = false;
-    }
+    try { JSON.parse(payload.metaJson); } catch (_) { return false; }
+    var am = g('AudioManager');
+    if (am && typeof am.stopAll === 'function') am.stopAll();
+    var bm = g('BattleManager');
+    if (bm && g('$gameParty') && g('$gameParty').inBattle && g('$gameParty').inBattle()) bm._phase = '';
+    pendingLoad = {payload: payload, slot: slot};
+    g('SceneManager').goto(loadScene());
+    return true;
   }
 
   // Install gameplay hooks AFTER all game plugins have loaded so plugins that
