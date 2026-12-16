@@ -2099,6 +2099,13 @@ static void drawPositionTriangles(const Program &program,
                                   const std::vector<float> &verts) {
     if (verts.empty()) return;
     glEnableVertexAttribArray(program.pos);
+    // All canvas programs share canvas_v, which also reads aUV. Solid and
+    // gradient fills give no UVs, so a still-enabled aUV array would make
+    // vitaGL copy count * stride bytes from the last textured draw's pointer,
+    // often a small stack array that is long gone. On the render thread's
+    // short stack that read ran off the top (data abort in memcpy, Trench
+    // Face battle 4). The fragment shaders ignore the UV, so turn it off.
+    if (program.uv >= 0) glDisableVertexAttribArray(program.uv);
     const size_t total = verts.size() / 2;
     if (total > (size_t)kMaxVertsPerDraw)
         cbLog("[gpu-canvas] batching %u vertices for a path fill\n", (unsigned)total);
