@@ -4910,7 +4910,10 @@ public:
         }
         if (frame < layerRetry) return false;
         layerRetry = frame + 120;
-        if (layerImage.width != dst->width || layerImage.height != dst->height) {
+        // Every build starts from a new, zero-filled image. Clearing the old
+        // one in place left its last tile column and row behind on the Vita,
+        // so each rebuild added the fog there again (F&H: white edge strips).
+        {
             if (layerImage.width) canvasFreed(&layerImage);
             layerImage = {};
             // At most one 2 MiB cache. Do not displace active textures.
