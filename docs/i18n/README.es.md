@@ -33,6 +33,12 @@ Copia tus juegos a la Vita y ábrelos desde una biblioteca con portadas.
 
 Es homebrew gratuito y de código abierto para cualquier Vita con HENkaku o Ensō.
 
+> [!TIP]
+> **HardRPG es gratis y lo hace una sola persona.** Una estrella ayuda a que más
+> jugadores lo encuentren. [Patrocinar](https://github.com/sponsors/Asukate), cada mes o
+> una sola vez, paga el tiempo y las herramientas que traen más juegos y motores a la Vita.
+> [Cómo dar una estrella y patrocinar](#support-hardrpg)
+
 <a id="install"></a>
 ## Instalar
 
@@ -868,14 +874,20 @@ launcher en un PC para trabajar rápido en la interfaz.
 <a id="support-hardrpg"></a>
 ## Apoya HardRPG
 
-El patrocinio ayuda a financiar el desarrollo, los arreglos de compatibilidad y las pruebas
-en hardware real de PS Vita. Puedes apoyar el proyecto cada mes o con una aportación única.
-En ambos casos eliges la cantidad.
+HardRPG es gratis y lo hace una sola persona. Cada arreglo, mejora de velocidad y motor
+nuevo lleva muchas horas de trabajo, versión tras versión. Una estrella ayuda a que más
+jugadores de PS Vita lo encuentren, y no cuesta nada. Patrocinar, aunque sea con un monto
+mensual pequeño, paga el tiempo y las herramientas que traen más juegos y motores a la Vita.
 
-[Patrocina HardRPG en GitHub](https://github.com/sponsors/Asukate)
+<table>
+<tr>
+<td align="center" width="50%"><a href="https://github.com/Asukate/mkxp-z-vita"><img src="../images/how-to-star.gif" alt="Star"></a><br><b>Estrella:</b> pulsa <b>Star</b> arriba a la derecha de la página del proyecto.</td>
+<td align="center" width="50%"><a href="https://github.com/sponsors/Asukate"><img src="../images/how-to-sponsor.gif" alt="Sponsor"></a><br><b>Patrocinar:</b> <a href="https://github.com/sponsors/Asukate">github.com/sponsors/Asukate</a>, cada mes o una sola vez, la cantidad que quieras.</td>
+</tr>
+</table>
 
-¿Te gusta HardRPG? Una [estrella en GitHub](https://github.com/Asukate/mkxp-z-vita) ayuda a
-que otros jugadores de PS Vita lo encuentren, y no cuesta nada.
+En la Vita, los mismos dos enlaces son códigos QR: abre la página de información (i, arriba
+a la derecha del launcher) y pulsa Triángulo.
 
 <a id="credits-and-licenses"></a>
 ## Créditos y licencias

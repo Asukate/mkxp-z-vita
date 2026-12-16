@@ -33,6 +33,12 @@
 
 这是免费、开源的自制软件，适用于任何装有 HENkaku 或 Ensō 的 Vita。
 
+> [!TIP]
+> **HardRPG 免费，由一个人开发。** 点星能让更多玩家发现它。
+> [赞助](https://github.com/sponsors/Asukate)（按月或一次性）能支付把更多游戏和引擎带到
+> Vita 所需的时间和工具。
+> [如何点星和赞助](#support-hardrpg)
+
 <a id="install"></a>
 ## 安装
 
@@ -777,13 +783,18 @@ MV 和 MZ 游戏（测试版），摄于运行 HardRPG 0.7.0 的 PS Vita：
 <a id="support-hardrpg"></a>
 ## 支持 HardRPG
 
-赞助可以帮助支付开发、游戏兼容性修复以及在真实 PS Vita 上测试的费用。你可以按月支持，
-也可以一次性支持，两种方式都可以自选金额。
+HardRPG 免费，由一个人开发。每个修复、提速和新引擎，每个版本都需要许多小时的工作。
+点星能让更多 PS Vita 玩家发现它，而且不花一分钱。赞助，哪怕每月很少，也能支付把更多游戏和
+引擎带到 Vita 所需的时间和工具。
 
-[在 GitHub 上赞助 HardRPG](https://github.com/sponsors/Asukate)
+<table>
+<tr>
+<td align="center" width="50%"><a href="https://github.com/Asukate/mkxp-z-vita"><img src="../images/how-to-star.gif" alt="Star"></a><br><b>点星：</b>在项目页面右上角按 <b>Star</b>。</td>
+<td align="center" width="50%"><a href="https://github.com/sponsors/Asukate"><img src="../images/how-to-sponsor.gif" alt="Sponsor"></a><br><b>赞助：</b><a href="https://github.com/sponsors/Asukate">github.com/sponsors/Asukate</a>，按月或一次性，金额自选。</td>
+</tr>
+</table>
 
-喜欢 HardRPG？在 GitHub 上[点个星标](https://github.com/Asukate/mkxp-z-vita)，可以帮助
-其他 PS Vita 玩家找到它，而且不花一分钱。
+在 Vita 上，这两个链接是二维码：打开启动器右上角的信息页 (i)，然后按 △。
 
 <a id="credits-and-licenses"></a>
 ## 致谢与许可

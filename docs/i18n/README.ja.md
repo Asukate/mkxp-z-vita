@@ -34,6 +34,12 @@
 
 HENkaku または Ensō を導入した Vita なら、どの機種でも使える無料のオープンソース自作ソフトです。
 
+> [!TIP]
+> **HardRPG は無料で、一人で開発しています。** スターはより多くのプレイヤーに見つけて
+> もらう助けになります。[スポンサー](https://github.com/sponsors/Asukate)（毎月または 1 回）は、
+> Vita にもっと多くのゲームとエンジンを届けるための時間とツールを支えます。
+> [スターとスポンサーの方法](#support-hardrpg)
+
 <a id="install"></a>
 ## インストール
 
@@ -833,13 +839,20 @@ UI の作業用に PC 上でランチャーを動かせます。
 <a id="support-hardrpg"></a>
 ## HardRPG を支援する
 
-スポンサーになっていただくと、開発、ゲームの互換性の修正、実機の PS Vita でのテストの
-資金になります。毎月の支援も 1 回だけの支援もでき、どちらも金額を自由に選べます。
+HardRPG は無料で、一人で開発しています。修正、高速化、新しいエンジンは、リリースのたびに
+何時間もの作業から生まれています。スターはほかの PS Vita ユーザーが見つけやすくなり、費用も
+かかりません。少額の月額スポンサーでも、Vita にもっと多くのゲームとエンジンを届けるための
+時間とツールを支えます。
 
-[GitHub で HardRPG のスポンサーになる](https://github.com/sponsors/Asukate)
+<table>
+<tr>
+<td align="center" width="50%"><a href="https://github.com/Asukate/mkxp-z-vita"><img src="../images/how-to-star.gif" alt="Star"></a><br><b>スター：</b>プロジェクトページ右上の <b>Star</b> を押します。</td>
+<td align="center" width="50%"><a href="https://github.com/sponsors/Asukate"><img src="../images/how-to-sponsor.gif" alt="Sponsor"></a><br><b>スポンサー：</b><a href="https://github.com/sponsors/Asukate">github.com/sponsors/Asukate</a>（毎月または 1 回、金額は自由）。</td>
+</tr>
+</table>
 
-HardRPG を気に入っていただけたら、[GitHub でスター](https://github.com/Asukate/mkxp-z-vita)
-をお願いします。ほかの PS Vita ユーザーが見つけやすくなり、費用もかかりません。
+Vita では、同じ 2 つのリンクが QR コードになっています。ランチャー右上の情報ページ (i) を
+開いて △ を押してください。
 
 <a id="credits-and-licenses"></a>
 ## クレジットとライセンス

@@ -33,6 +33,12 @@ Copie seus jogos para o Vita e jogue a partir de uma biblioteca com capas.
 
 É homebrew gratuito e de código aberto para qualquer Vita com HENkaku ou Ensō.
 
+> [!TIP]
+> **O HardRPG é grátis e feito por uma só pessoa.** Uma estrela ajuda mais jogadores a
+> encontrá-lo. [Patrocinar](https://github.com/sponsors/Asukate), todo mês ou uma vez só,
+> paga o tempo e as ferramentas que trazem mais jogos e motores para o Vita.
+> [Como dar uma estrela e patrocinar](#support-hardrpg)
+
 <a id="install"></a>
 ## Instalar
 
@@ -849,14 +855,20 @@ para trabalhar rápido na interface.
 <a id="support-hardrpg"></a>
 ## Apoie o HardRPG
 
-O patrocínio ajuda a financiar o desenvolvimento, as correções de compatibilidade e os
-testes em PS Vita de verdade. Você pode apoiar o projeto todo mês ou com uma contribuição
-única. Nas duas opções você escolhe o valor.
+O HardRPG é grátis e feito por uma só pessoa. Cada correção, melhoria de velocidade e motor
+novo leva muitas horas de trabalho, versão após versão. Uma estrela ajuda mais jogadores de
+PS Vita a encontrá-lo, e não custa nada. Patrocinar, mesmo com um valor mensal pequeno, paga
+o tempo e as ferramentas que trazem mais jogos e motores para o Vita.
 
-[Patrocine o HardRPG no GitHub](https://github.com/sponsors/Asukate)
+<table>
+<tr>
+<td align="center" width="50%"><a href="https://github.com/Asukate/mkxp-z-vita"><img src="../images/how-to-star.gif" alt="Star"></a><br><b>Estrela:</b> aperte <b>Star</b> no canto superior direito da página do projeto.</td>
+<td align="center" width="50%"><a href="https://github.com/sponsors/Asukate"><img src="../images/how-to-sponsor.gif" alt="Sponsor"></a><br><b>Patrocinar:</b> <a href="https://github.com/sponsors/Asukate">github.com/sponsors/Asukate</a>, todo mês ou uma vez só, qualquer valor.</td>
+</tr>
+</table>
 
-Curtindo o HardRPG? Uma [estrela no GitHub](https://github.com/Asukate/mkxp-z-vita) ajuda
-outros jogadores de PS Vita a encontrá-lo, e não custa nada.
+No Vita, os mesmos dois links são códigos QR: abra a página de informações (i, canto
+superior direito do launcher) e aperte Triângulo.
 
 <a id="credits-and-licenses"></a>
 ## Créditos e licenças
