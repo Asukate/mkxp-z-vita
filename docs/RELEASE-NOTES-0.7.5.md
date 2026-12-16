@@ -1,6 +1,6 @@
 # HardRPG 0.7.5 Alpha
 
-**Faster MV and MZ games, and fixes for 14 reported games.** MV and MZ
+**Faster MV and MZ games, and fixes for 15 reported games.** MV and MZ
 games now draw on their own CPU core, start faster and use less
 memory. More RPG Maker games start, and the in-game menu follows your
 Vita's Circle/Cross setting.
@@ -34,6 +34,8 @@ Vita's Circle/Cross setting.
   (#49), get past the loading screen.
 - **Harem in Another World** (#63): no longer runs out of memory while
   loading its translation.
+- **Escaped Chasm** (#64): its WebM videos play, and waiting for a
+  button press no longer slows the game to a crawl.
 - **WebP pictures, autoplay videos** and more browser features that
   plugins use.
 - **Encrypted games:** when a game needs a decryption key, a guide

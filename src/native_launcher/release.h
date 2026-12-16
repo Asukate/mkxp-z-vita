@@ -3,7 +3,7 @@
 #define HARDRPG_VERSION "0.7.5 Alpha"
 #define HARDRPG_VERSION_TAG "v0.7.5-alpha"
 #define HARDRPG_APP_VER "00.75"
-#define HARDRPG_RELEASE_UTC "2026-12-14"
+#define HARDRPG_RELEASE_UTC "2026-12-16"
 namespace hardrpg {
 // "What's new", shown once on the first start after updating to this
 // version (UI::offerNews). Markdown as in the release notes; empty = none.
