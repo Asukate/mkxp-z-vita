@@ -2172,6 +2172,11 @@ class NativeLauncher(unittest.TestCase):
         self.assertEqual(self.ui('touch:725:31')['focus'],2)
         state=self.ui(ABOUT+',circle')
         self.assertTrue(state['homeActive'])
+        # Triangle in About opens the support page; Circle goes back to About.
+        state=self.ui(ABOUT+',triangle')
+        self.assertTrue(state['releaseIsSupport'])
+        state=self.ui(ABOUT+',triangle,circle')
+        self.assertEqual((state['releaseIsSupport'],state['focus']),(False,2))
         # Exit is the last settings row; Circle leaves Settings instead.
         self.assertTrue(self.ui(SETTINGS+',up,cross')['exitRequested'])
         state=self.ui(SETTINGS+',up,circle')
@@ -2509,8 +2514,14 @@ class NativeLauncher(unittest.TestCase):
         state=self.run_binary('--offer-news','1','--release-fixture',fixture)
         self.assertTrue(state['releaseIsNews'])
         prefs.write_text('{"homeView": "list", "welcomeSeen": true}')
+        # Closing the news shows the support page once; the newer release
+        # waits behind it too.
         state=self.run_binary('--offer-news','1','--release-fixture',fixture,'--actions','cross')
         self.assertFalse(state['releaseIsNews'])
+        self.assertTrue(state['releaseIsSupport'])
+        prefs.write_text('{"homeView": "list", "welcomeSeen": true}')
+        state=self.run_binary('--offer-news','1','--release-fixture',fixture,'--actions','cross,cross')
+        self.assertFalse(state['releaseIsSupport'])
         self.assertEqual(state['releaseTag'],newer)
         self.assertGreater(state['releaseLines'],0)
         # A first start (the welcome guide) is not an update: no news.

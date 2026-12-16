@@ -359,7 +359,7 @@ void View::buildSheet(const UI &u) {
   };
   std::vector<Hint> left, right;
   int topFocus = -1;
-  enum Special { NoSpecial, About, ControlsTest, ControlsPick, ControlsPad, ControlsMap, AchievementList } special = NoSpecial;
+  enum Special { NoSpecial, About, Support, ControlsTest, ControlsPick, ControlsPad, ControlsMap, AchievementList } special = NoSpecial;
   // Labels and values are given in English and shown translated.
   auto row = [&](Row::Kind kind, const std::string &label, const std::string &value = "", bool on = false) {
     Row r;
@@ -528,6 +528,14 @@ void View::buildSheet(const UI &u) {
              tr("Full speed is the fastest mode Sony lets games use, and the one HardRPG is tuned for. Only choose "
                 "Power saving if your Vita gets too hot or the battery drains too fast.")};
     left = {hint("btn-cross-26", "Answer", Button::Cross), hint("btn-circle-26", "Cancel", Button::Circle)};
+  } else if (u.releaseIsSupport) {
+    special = Support;
+    section = tr("Support HardRPG");
+    title = tr("Star and sponsor HardRPG");
+    subtitle = tr("Free, and made by one person");
+    notes = {u.supportFromNews ? tr("Shown once after each update. To see it again, open the info page (i, top right) and press Triangle.")
+                               : tr("Scan a code with your phone's camera.")};
+    left = {u.supportFromNews ? hint("btn-cross-26", "Continue", Button::Cross) : hint("btn-circle-26", "Back", Button::Circle)};
   } else if (!u.releaseReport.empty()) {
     section = tr(u.releaseIsNews ? "What's new" : "Update");
     title = u.releaseIsNews ? std::string("HardRPG ") + HARDRPG_VERSION : "HardRPG " + u.releaseNotice.tag;
@@ -1079,7 +1087,7 @@ void View::buildSheet(const UI &u) {
     styledBody = true;
     bodyFirst = u.aboutScroll;
     bodyLines = 9;
-    left = {back};
+    left = {back, hint("btn-triangle-26", "Support HardRPG", Button::Triangle)};
     right = {{"UP DOWN", tr("Release notes"), Button::None}};
   } else {
     section = tr("Settings");
@@ -1422,6 +1430,39 @@ void View::buildSheet(const UI &u) {
     place(headerLayer.image, G.x + 92, 144);
     y = oneLine ? 230 : 240;
     solidQuad(white, G.x, y - 8, G.w, 1, 0.12);
+  }
+  if (special == Support) {
+    // Two lines of why, then the two codes side by side, each with what it
+    // opens underneath.
+    constexpr int qr = 172, textH = 300;
+    const int qrY = G.top + 78;
+    const int centres[2] = {G.x + G.w * 27 / 100, G.x + G.w * 73 / 100};
+    const char *heads[2] = {"Star on GitHub", "Sponsor on GitHub"};
+    const char *links[2] = {"github.com/Asukate/mkxp-z-vita", "github.com/sponsors/Asukate"};
+    std::string key = std::string("support|") + languageCode(language());
+    if (beginLayer(supportLayer, key, G.w, textH)) {
+      int ty = 0;
+      for (const char *para : {"Every fix, speed-up and new engine in HardRPG takes many hours of work, release after release.",
+                               "A star helps more players find it. Sponsoring, even a small monthly amount, pays for the time "
+                               "and tools that bring more games and engines to the Vita."}) {
+        for (auto &line : wrap(tr(para), 16, G.w)) {
+          label(0, ty, line, 16, soft);
+          ty += 22;
+        }
+        ty += 4;
+      }
+      for (int i = 0; i < 2; ++i) {
+        int cx = centres[i] - G.x;
+        std::string head = tr(heads[i]);
+        label(cx - measure(head, 17, true) / 2, qrY - G.top + qr + 8, head, 17, white, 255, true);
+        label(cx - measure(links[i], 13) / 2, qrY - G.top + qr + 32, links[i], 13, faint);
+      }
+      endLayer();
+    }
+    place(supportLayer.image, G.x, G.top);
+    place(icon("qr-star"), centres[0] - qr / 2, qrY);
+    place(icon("qr-sponsor"), centres[1] - qr / 2, qrY);
+    y = qrY + qr + 54;
   }
   if (!body.empty()) {
     int lineH = 25;

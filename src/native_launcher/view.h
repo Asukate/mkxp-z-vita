@@ -228,7 +228,7 @@ private:
   void buildSheet(const UI &);
   std::vector<std::string> wrap(const std::string &, int size, int width, bool display = false);
   std::map<std::string, Layer> rowCache;
-  Layer headerLayer, notesLayer, bodyLayer;
+  Layer headerLayer, notesLayer, bodyLayer, supportLayer;
   // The achievements page (sheet_view.cpp): the header with the game's cover
   // and progress, and the list of rows with their icons, scrolled by
   // UI::achievementScroll. Icons are read when their row first shows.

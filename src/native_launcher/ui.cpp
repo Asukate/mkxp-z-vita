@@ -293,10 +293,23 @@ bool UI::offerNews() {
   savePreferences();
   return true;
 }
+void UI::openSupport(bool fromNews) {
+  releaseReport.assign(1,"support");
+  releaseScroll=0;releaseLaidOut=1;
+  releaseIsSupport=true;supportFromNews=fromNews;
+}
 void UI::closeRelease() {
   releaseReport.clear();
-  if(!releaseIsNews)return;
-  releaseIsNews=false;
+  if(releaseIsSupport) {
+    releaseIsSupport=false;
+    if(!supportFromNews)return;
+    supportFromNews=false;
+  } else {
+    if(!releaseIsNews)return;
+    releaseIsNews=false;
+    openSupport(true);
+    return;
+  }
   releaseNotice=heldRelease;heldRelease=ReleaseNotice{};
   if(!waitingRelease.tag.empty()) {
     releaseNotice=waitingRelease;waitingRelease=ReleaseNotice{};
@@ -2145,6 +2158,10 @@ void UI::action(Button b) {
     if (focus == Focus::About) {
       if (b == Button::Circle || b == Button::Left) {
         focus = Focus::Home;
+        return;
+      }
+      if (b == Button::Triangle) {
+        openSupport(false);
         return;
       }
       if (b == Button::Up || b == Button::Down)

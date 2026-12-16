@@ -607,6 +607,11 @@ public:
   ReleaseNotice waitingRelease;  // a newer release found while the news is up
   bool offerNews();
   void closeRelease();
+  // "Support HardRPG": star and Sponsors QR codes. It follows the news once
+  // per update and opens from About (Triangle). It borrows the release sheet
+  // too, so everything that waits for that sheet waits for it.
+  bool releaseIsSupport = false, supportFromNews = false;
+  void openSupport(bool fromNews);
   std::string controlLabel(int row) const;
   // A touch zone's name on the pad page ("Top left").
   std::string zoneName(int row) const;

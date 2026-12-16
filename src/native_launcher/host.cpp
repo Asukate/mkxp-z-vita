@@ -959,6 +959,7 @@ int main(int argc, char **argv) {
     state.as_object()["releaseScroll"] = ui.releaseScroll;
     state.as_object()["releaseTag"] = ui.releaseNotice.tag;
     state.as_object()["releaseIsNews"] = ui.releaseIsNews;
+    state.as_object()["releaseIsSupport"] = ui.releaseIsSupport;
     state.as_object()["newsSeen"] = ui.newsSeen;
     state.as_object()["controls"] = ui.controls.json();
     state.as_object()["controlsTesting"] = ui.controlsTesting;

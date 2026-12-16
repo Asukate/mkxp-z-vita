@@ -93,7 +93,15 @@ saves and settings stay.
 This is still an alpha: compatibility and speed vary by game. See
 the [compatibility list](COMPATIBILITY.md).
 
-## Enjoying HardRPG?
+## Support HardRPG
 
-- **Star it on GitHub:** a star at github.com/Asukate/mkxp-z-vita
-  helps other PS Vita players find HardRPG.
+HardRPG is free and made by one person, and this release alone took more than
+a week and a half of daily work. A star helps more players find it. Sponsoring,
+monthly or one-time, pays for the time and tools that bring more games and
+engines to the Vita: Pokémon games, bigger games, and every new MV and MZ
+release.
+
+- **Star:** press Star at the top of github.com/Asukate/mkxp-z-vita.
+- **Sponsor:** github.com/sponsors/Asukate, monthly or one-time, any amount.
+
+<!-- --><p align="center"><a href="https://github.com/Asukate/mkxp-z-vita"><img src="https://github.com/Asukate/mkxp-z-vita/raw/v0.7.5-alpha/docs/images/how-to-star.gif" width="440" alt="How to star HardRPG"></a> <a href="https://github.com/sponsors/Asukate"><img src="https://github.com/Asukate/mkxp-z-vita/raw/v0.7.5-alpha/docs/images/how-to-sponsor.gif" width="440" alt="How to sponsor HardRPG"></a></p>

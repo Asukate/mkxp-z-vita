@@ -30,6 +30,12 @@ MV and MZ games run on a built-in JavaScript runtime built on
 [V8](https://v8.dev/).
 It is free, open source homebrew for any Vita with HENkaku or Ensō.
 
+> [!TIP]
+> **HardRPG is free and made by one person.** A star helps more players find
+> it. [Sponsoring](https://github.com/sponsors/Asukate), monthly or one-time,
+> pays for the time and tools that bring more games and engines to the Vita.
+> [How to star and sponsor](#support-hardrpg)
+
 ## Install
 
 You need a homebrew-enabled Vita. Get HardRPG from these sources:
@@ -851,14 +857,20 @@ for quick UI work.
 
 ## Support HardRPG
 
-Sponsorship helps fund development, game compatibility fixes, and testing on
-real PS Vita hardware. You can support the project monthly or make a one-time
-contribution. Both options let you choose your own amount.
+HardRPG is free and made by one person. Every fix, speed-up and new engine
+takes many hours of work, release after release. A star helps more PS Vita
+players find it, and costs nothing. Sponsoring, even a small monthly amount,
+pays for the time and tools that bring more games and engines to the Vita.
 
-[Sponsor HardRPG on GitHub](https://github.com/sponsors/Asukate)
+<table>
+<tr>
+<td align="center" width="50%"><a href="https://github.com/Asukate/mkxp-z-vita"><img src="docs/images/how-to-star.gif" alt="Pressing Star on the HardRPG GitHub page"></a><br><b>Star:</b> press <b>Star</b> at the top right of this page.</td>
+<td align="center" width="50%"><a href="https://github.com/sponsors/Asukate"><img src="docs/images/how-to-sponsor.gif" alt="Pressing Sponsor, then choosing monthly or one-time and a tier"></a><br><b>Sponsor:</b> <a href="https://github.com/sponsors/Asukate">github.com/sponsors/Asukate</a>, monthly or one-time, any amount.</td>
+</tr>
+</table>
 
-Enjoying HardRPG? A [star on GitHub](https://github.com/Asukate/mkxp-z-vita)
-helps other PS Vita players find it, and costs nothing.
+On the Vita, the same two links are QR codes: open the info page (i, top
+right of the launcher) and press Triangle.
 
 ## Credits and licenses
 
