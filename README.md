@@ -233,7 +233,7 @@ A font included in the game's own `Fonts` folder always comes first.
 **0.7.5 Alpha** is the current release. New in 0.7.5:
 
 - **Faster MV and MZ games:** drawing runs on its own CPU core, games start faster and use less memory. Fear & Hunger 1 and 2 battles and menus are faster.
-- **More games work:** Idol of Fear, Your Turn To Die (the touchscreen works as a mouse), Noelle Does Her Best!, older MV games, Harem in Another World, Vitamin Quest 2ND Attract, Princess of Zeven, Kodachi, Bible Violet, Demoness Litty, Didnapper and Pokémon Iberia, Reborn and Nova.
+- **More games work:** Idol of Fear, Your Turn To Die (the touchscreen works as a mouse), Noelle Does Her Best!, older MV games, Harem in Another World, Escaped Chasm (its videos play), Vitamin Quest 2ND Attract, Princess of Zeven, Kodachi, Bible Violet, Demoness Litty, Didnapper and Pokémon Iberia, Reborn and Nova.
 - **Circle or Cross:** the launcher and HardRPG's menus in every engine confirm with the button your Vita uses ([#56](https://github.com/Asukate/mkxp-z-vita/issues/56)).
 - **Faster VX Ace starts** and a CPU speed setting.
 

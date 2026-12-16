@@ -7,12 +7,12 @@
 namespace hardrpg {
 // "What's new", shown once on the first start after updating to this
 // version (UI::offerNews). Markdown as in the release notes; empty = none.
-static const char *const releaseNewsHeadline = "Faster MV / MZ games and 14 game fixes";
+static const char *const releaseNewsHeadline = "Faster MV / MZ games and 15 game fixes";
 static const char *const releaseNews = R"(MV and MZ games now draw on their own CPU core, start faster and use less memory. Fear & Hunger 1 and 2 battles, menus and screen fades are faster.
 
 ## Now working
 
-- Idol of Fear, Your Turn To Die (tap to click), Noelle Does Her Best!, older MV games and Harem in Another World
+- Idol of Fear, Your Turn To Die (tap to click), Noelle Does Her Best!, older MV games, Harem in Another World and Escaped Chasm (videos)
 - Vitamin Quest 2ND Attract, Princess of Zeven, Kodachi, Bible Violet, Demoness Litty and Didnapper
 - Pokémon Iberia, Reborn and Nova start
 
@@ -28,7 +28,7 @@ static const char *const releaseNotes[] = {
     "0.7.5 Alpha - " HARDRPG_RELEASE_UTC,
     "- Save anywhere in MV/MZ (L+R+Start)",
     "- Faster MV and MZ games (#46 #59)",
-    "- MV/MZ fixes (#44 #47 #49 #50 #63)",
+    "- MV/MZ fixes (#44 #47 #49 #50 #63 #64)",
     "- VX Ace fixes (#51 #52 #53 #54 #55)",
     "- Didnapper videos, big pictures (#57)",
     "- Pokemon Iberia, Reborn, Nova start",
