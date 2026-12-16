@@ -1431,7 +1431,7 @@
         }
         G.__vbisInstalled = true;
         flog('native decodeStream installed');
-        try { if (G.__vitaInstallMvSongStreams) G.__vitaInstallMvSongStreams(); } catch (e) {}
+        if (G.__vitaSongStreamsSoon) G.__vitaSongStreamsSoon();
         return true;
     }
     G.__tryAudioSwap = tryInstall;
@@ -1635,7 +1635,28 @@
         flog('song streams installed (native mixer)');
         return true;
     };
-    if (G.__vbisInstalled) G.__vitaInstallMvSongStreams();
+    // The WebAudio hooks this needs (_loading/_onDecode) can come from a
+    // plugin loaded after the decoder (The Coffin of Andy and Leyley:
+    // stbvorbis_stream.js, then AudioStreaming.js). The native decoder stub
+    // makes the decoder ready at once, so the first try can be too early.
+    // Keep trying until the hooks exist; songs created before that still
+    // play through the chunked decoder.
+    var songRetry = null;
+    G.__vitaSongStreamsSoon = function () {
+        var ok = false;
+        try { ok = G.__vitaInstallMvSongStreams(); } catch (e) {}
+        if (ok || songRetry || typeof G.setInterval !== 'function') return;
+        var tries = 0;
+        songRetry = G.setInterval(function () {
+            var done = false;
+            try { done = G.__vitaInstallMvSongStreams(); } catch (e) {}
+            if (done || ++tries >= 1200) {
+                if (typeof G.clearInterval === 'function') G.clearInterval(songRetry);
+                if (!done) flog('song streams not installed: WebAudio hooks missing');
+            }
+        }, 50);
+    };
+    if (G.__vbisInstalled) G.__vitaSongStreamsSoon();
 })(typeof globalThis !== 'undefined' ? globalThis : this);
 
 // ---- <video> element: browser loading and event semantics ------------------------------
