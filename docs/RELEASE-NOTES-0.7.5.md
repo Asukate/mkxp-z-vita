@@ -107,3 +107,5 @@ release.
 - **Sponsor:** github.com/sponsors/Asukate, monthly or one-time, any amount.
 
 <!-- --><p align="center"><a href="https://github.com/Asukate/mkxp-z-vita"><img src="https://github.com/Asukate/mkxp-z-vita/raw/v0.7.5-alpha/docs/images/how-to-star.gif" width="440" alt="How to star HardRPG"></a> <a href="https://github.com/sponsors/Asukate"><img src="https://github.com/Asukate/mkxp-z-vita/raw/v0.7.5-alpha/docs/images/how-to-sponsor.gif" width="440" alt="How to sponsor HardRPG"></a></p>
+
+<!-- ea82c1e52020b12e93b0b9c0bd794a2f9c2a31e102f4cae5b837349f083cb5e0 -->

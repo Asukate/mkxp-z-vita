@@ -50,6 +50,7 @@ check('binary copy') { a = ['4beb05af1fedf36d1540c8bea5202274eb549a30863dce2b318
 check('binary list') { a = ['db9a6758dfdbbe873240a9ca5f82aa280ea8a3ab0e5e1876a82600fd4f0d9e7c'.b, ['db9a6758dfdbbe873240a9ca5f82aa280ea8a3ab0e5e1876a82600fd4f0d9e7c'.b]]; Marshal.load(Marshal.dump(a)) == a }
 check('binary wrap') { a = ['2143ad5b63d7ff01c0a2ca17920e7ee697c7596f3c375261319a90d6d241ebfa'.b, ['2143ad5b63d7ff01c0a2ca17920e7ee697c7596f3c375261319a90d6d241ebfa'.b]]; Marshal.load(Marshal.dump(a)) == a }
 check('binary mixed') { a = ['f4cde1b6061a2b18dc05fbe09328e35276c222deaee7bbcf9f7b70576c1c2f34'.b, ['f4cde1b6061a2b18dc05fbe09328e35276c222deaee7bbcf9f7b70576c1c2f34'.b]]; Marshal.load(Marshal.dump(a)) == a }
+check('binary twice') { a = ['007c3465e7633a5d9a35f1e7968441a02faf4e2778e7d6b458ee076b4c87f9c5'.b, ['007c3465e7633a5d9a35f1e7968441a02faf4e2778e7d6b458ee076b4c87f9c5'.b]]; Marshal.load(Marshal.dump(a)) == a }
 check('values') { loaded[1][19_999].code == 19_999 % 400 && loaded[1][19_999].parameters[3] == '19999' }
 
 # Cycles, user-defined dump formats, and compat loaders (Rational, Complex).
