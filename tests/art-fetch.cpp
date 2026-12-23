@@ -527,6 +527,63 @@ int main(int argc, char **argv) {
     assert(searched && !exists(root + "/art/zeven-unknown/info.json"));
   }
 
+  // 11. Japanese titles are compared by their Japanese letters: two different
+  // ones never match, in any source. DLsite's PC games have VJ codes, its
+  // titles arrive HTML-escaped, and a work found by name gets the same
+  // details as one found by its code.
+  {
+    std::string works;
+    ArtFetch::setTransport([&](const std::string &url, const std::string &, std::string &out) {
+      auto has = [&](const char *part) { return url.find(part) != std::string::npos; };
+      if (has("dlsite.com/soft/fsr"))
+        out = works;
+      else if (has("/fsr/"))
+        out = "";
+      else if (has("api/=/product.json?workno=VJ012345"))
+        out = "[{\"workno\":\"VJ012345\",\"age_category\":1,\"work_name\":\"夢の塔 & 魔女\",\"maker_name\":\"夢工房\","
+              "\"intro_s\":\"塔を登る。\",\"regist_date\":\"2015-02-03 00:00:00\","
+              "\"image_main\":{\"url\":\"//img.dlsite.jp/w/VJ012345_img_main.jpg\"}}]";
+      else if (has("VJ012345_img_main"))
+        out = cover;
+      else if (has("storesearch"))
+        out = "{\"items\":[{\"id\":7,\"name\":\"勇者の旅\"}]}"; // another all-Japanese title
+      else if (has("GetItems"))
+        out = "{\"response\":{\"store_items\":[{\"basic_info\":{\"short_description\":\"wrong game\"}}]}}";
+      else if (has("kana/"))
+        out = "{\"results\":[]}";
+      else
+        return false;
+      return true;
+    });
+    auto link = [](const std::string &id, const std::string &title) {
+      return "<a href=\"https://www.dlsite.com/soft/work/=/product_id/" + id + ".html\" title=\"" + title + "\">";
+    };
+    auto look = [&](const std::string &name, const std::string &folder) {
+      ArtFetch fetch;
+      int found = run(fetch, name, folder, true).found;
+      finish(fetch);
+      return found;
+    };
+    // Only other games: nothing is taken.
+    works = link("VJ000001", "竜の城");
+    assert(look("夢の塔 & 魔女", "tower-none") == 0 && !exists(root + "/art/tower-none/info.json"));
+    // A shared Latin word is not enough when the Japanese parts differ.
+    works = link("VJ000001", "竜の城 QUEST");
+    assert(look("夢の塔 QUEST", "tower-latin") == 0);
+    works = link("VJ000001", "竜の城") + link("VJ012345", "夢の塔 &amp; 魔女");
+    // Full-width letters, spaces and a version count as the plain ones.
+    for (auto *name : {"夢の塔 & 魔女", "夢の塔　＆　魔女", "夢の塔_&_魔女_ver1.02"}) {
+      auto folder = "tower-" + std::to_string(std::string(name).size());
+      assert(look(name, folder) == 1);
+      assert(read(root + "/art/" + folder + "/cover.jpg") == cover);
+      info = read(root + "/art/" + folder + "/info.json");
+      assert(info.find("\"title\": \"夢の塔 & 魔女\"") != std::string::npos && info.find("wrong game") == std::string::npos);
+      assert(info.find("\"developer\": \"夢工房\"") != std::string::npos);
+      assert(info.find("\"description\": \"塔を登る。\"") != std::string::npos);
+      assert(info.find("\"released\": \"2015\"") != std::string::npos && info.find("\"adult\": false") != std::string::npos);
+    }
+  }
+
   ArtFetch::setTransport(nullptr);
   std::cout << "art-fetch: all checks passed\n";
 }

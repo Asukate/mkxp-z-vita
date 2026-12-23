@@ -52,11 +52,68 @@ std::string plain(const std::string &s) {
   }
   return out;
 }
+// The characters of a UTF-8 text, with full-width letters, digits and signs
+// ("ＲＰＧ", "＆") as their plain ones. Broken bytes are left out.
+std::u32string characters(const std::string &s) {
+  std::u32string out;
+  for (size_t i = 0; i < s.size();) {
+    unsigned char b = s[i];
+    size_t n = b < 0x80 ? 1 : (b & 0xe0) == 0xc0 ? 2 : (b & 0xf0) == 0xe0 ? 3 : (b & 0xf8) == 0xf0 ? 4 : 0;
+    if (!n || i + n > s.size()) {
+      ++i;
+      continue;
+    }
+    char32_t c = n == 1 ? b : b & (0x7f >> n);
+    for (size_t k = 1; k < n; ++k)
+      c = c << 6 | ((unsigned char)s[i + k] & 0x3f);
+    i += n;
+    out += c >= 0xff01 && c <= 0xff5e ? c - 0xff01 + '!' : c;
+  }
+  return out;
+}
+// The letters and digits a title is compared by: the Latin ones as plain()
+// has them, and Japanese and other scripts as they are. Spaces, punctuation
+// and symbols (including the Japanese ones) do not count.
+std::u32string letters(const std::string &title) {
+  std::u32string out;
+  for (char32_t c : characters(title)) {
+    if (c < 0x100) {
+      std::string one = c < 0x80 ? std::string(1, char(c)) : std::string{char(0xc0 | c >> 6), char(0x80 | (c & 0x3f))};
+      for (char l : plain(one))
+        out += char32_t(l);
+    } else if (c >= 0x250 && !(c >= 0x2000 && c < 0x2c00) && !(c >= 0x3000 && c < 0x3005) &&
+               !(c >= 0x3008 && c < 0x3021) && c != 0x3030 && c != 0x30fb && !(c >= 0xfe00 && c < 0xfe10) &&
+               !(c >= 0xff5f && c < 0xff66) && !(c >= 0x1f000 && c < 0x20000))
+      out += c;
+  }
+  return out;
+}
+bool latinOnly(const std::u32string &l) {
+  return std::all_of(l.begin(), l.end(), [](char32_t c) { return c < 0x80; });
+}
+// Whether a search result has the wanted game's name. Two titles in Japanese
+// must agree in full. When only one of them has Japanese, its Latin part may
+// match alone ("Dream Diary -夢-" is "Dream Diary").
+bool sameTitle(const std::string &wanted, const std::string &found) {
+  auto a = letters(wanted), b = letters(found);
+  if (a == b)
+    return !a.empty();
+  bool latinA = latinOnly(a), latinB = latinOnly(b);
+  if (latinA == latinB)
+    return false;
+  auto &mixed = latinA ? b : a;
+  mixed.erase(std::remove_if(mixed.begin(), mixed.end(), [](char32_t c) { return c >= 0x80; }), mixed.end());
+  // A wanted Japanese title needs more than a stray "2" or "RPG" in common.
+  return a == b && a.size() >= (latinA ? 1u : 4u);
+}
 // Names to search for, best first. Game folders and zips are often named
 // "YumeNikki.zip", "Mogeko Castle - English VX Ace" or "Game_v1.2 [ENG]":
 // the extension, bracketed notes, version numbers and tags such as the
 // language or the engine are dropped, and joined words are split.
-std::vector<std::string> searchTerms(const std::string &name) {
+std::vector<std::string> searchTerms(std::string name) {
+  // Japanese names separate their words with a wide space.
+  for (size_t at; (at = name.find("\u3000")) != std::string::npos;)
+    name.replace(at, 3, " ");
   auto lower = [](std::string s) {
     for (auto &c : s)
       c = char(std::tolower((unsigned char)c));
@@ -96,7 +153,8 @@ std::vector<std::string> searchTerms(const std::string &name) {
   for (size_t i = 0; i < words.size(); ++i) {
     auto w = lower(words[i]);
     bool version = (w.size() > 1 && w[0] == 'v' && std::isdigit((unsigned char)w[1])) || w == "ver" ||
-                   w == "ver." || w == "version" || (w.rfind("ver.", 0) == 0 && w.size() > 4);
+                   w == "ver." || w == "version" || (w.rfind("ver.", 0) == 0 && w.size() > 4) ||
+                   (w.rfind("ver", 0) == 0 && w.size() > 3 && std::isdigit((unsigned char)w[3]));
     if (version && i > 0)
       break;
     std::string bare;
@@ -135,8 +193,8 @@ std::vector<std::string> searchTerms(const std::string &name) {
   add(undotted);
   return terms;
 }
-// How alike two plain names are, from 0 to 1 (edit distance).
-double likeness(const std::string &a, const std::string &b) {
+// How alike two names' letters are, from 0 to 1 (edit distance).
+double likeness(const std::u32string &a, const std::u32string &b) {
   if (a.empty() || b.empty())
     return 0;
   std::vector<size_t> row(b.size() + 1);
@@ -487,6 +545,15 @@ std::string dlsiteCode(const std::string &name) {
 }
 
 namespace {
+// Text from a page's HTML, with its character entities resolved.
+std::string unescaped(std::string s) {
+  static const std::pair<const char *, const char *> entities[] = {
+      {"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&#39;", "'"}, {"&#039;", "'"}, {"&amp;", "&"}};
+  for (auto &entity : entities)
+    for (size_t at = 0; (at = s.find(entity.first, at)) != std::string::npos; at += std::strlen(entity.second))
+      s.replace(at, std::strlen(entity.first), entity.second);
+  return s;
+}
 // The JSON reader turns a \uD83D\uDE00 pair into two three-byte halves;
 // join them into the one four-byte character.
 std::string joinSurrogates(const std::string &s) {
@@ -556,22 +623,29 @@ struct ArtFetch::State {
   }
   // Picks the search result whose name matches; -1 when none does.
   int pick(const std::string &wanted, const std::vector<std::string> &names) {
-    auto w = plain(wanted);
+    auto w = letters(wanted);
+    if (w.empty())
+      return -1;
     for (size_t i = 0; i < names.size(); ++i)
-      if (plain(names[i]) == w)
+      if (letters(names[i]) == w)
         return int(i);
-    if (strict || w.size() < 4)
+    for (size_t i = 0; i < names.size(); ++i)
+      if (sameTitle(wanted, names[i]))
+        return int(i);
+    // Three Japanese characters say as much as four Latin letters.
+    auto enough = [](const std::u32string &l) { return l.size() >= (latinOnly(l) ? 4u : 3u); };
+    if (strict || !enough(w))
       return -1;
     for (size_t i = 0; i < names.size(); ++i) {
-      auto n = plain(names[i]);
-      if (n.size() >= 4 && (n.find(w) != std::string::npos || w.find(n) != std::string::npos))
+      auto n = letters(names[i]);
+      if (enough(n) && (n.find(w) != std::u32string::npos || w.find(n) != std::u32string::npos))
         return int(i);
     }
     // Close spellings: "Yume Nikki" and "Yume Nikki!", "Ib" remakes aside.
     int best = -1;
     double score = 0.8;
     for (size_t i = 0; i < names.size(); ++i) {
-      double l = likeness(w, plain(names[i]));
+      double l = likeness(w, letters(names[i]));
       if (l >= score)
         best = int(i), score = l;
     }
@@ -957,7 +1031,7 @@ struct ArtFetch::State {
     };
     int at = -1, best = 0;
     for (size_t i = 0; i < results.size(); ++i)
-      if (plain(names[i]) == plain(term)) {
+      if (sameTitle(term, names[i])) {
         int rank = (rpgMaker(results[i]) ? 0 : 10000) + year(results[i]);
         if (at < 0 || rank < best)
           at = int(i), best = rank;
@@ -1015,8 +1089,9 @@ struct ArtFetch::State {
   }
 
   // DLsite: Japanese doujin games, many of them RPG Maker ones. No API: its
-  // search page lists product IDs, and a small JSON reply describes each.
-  // Searched on its adult, all-ages and game floors.
+  // search page lists product IDs, and a JSON reply describes each. Searched
+  // on its adult and all-ages doujin floors (RJ codes) and its PC game floor
+  // (VJ codes).
   void dlsite(const std::string &term, Found &f) {
     std::string words = escaped(term), page;
     for (size_t at; (at = words.find("%20")) != std::string::npos;)
@@ -1032,12 +1107,12 @@ struct ArtFetch::State {
       const std::string mark = "product_id/";
       for (size_t at = page.find(mark); at != std::string::npos; at = page.find(mark, at + 1)) {
         size_t id = at + mark.size(), end = page.find(".html\" title=\"", id);
-        if (end == std::string::npos || end - id < 8 || end - id > 10 || (page[id] != 'R'))
+        if (end == std::string::npos || end - id < 8 || end - id > 10 || (page[id] != 'R' && page[id] != 'V'))
           continue;
         size_t t = end + 14, close = page.find('"', t);
         if (close == std::string::npos || close - t > 300)
           continue;
-        Hit h{site, page.substr(id, end - id), page.substr(t, close - t)};
+        Hit h{site, page.substr(id, end - id), unescaped(page.substr(t, close - t))};
         bool seen = false;
         for (auto &x : hits)
           seen = seen || x.id == h.id;
@@ -1052,7 +1127,13 @@ struct ArtFetch::State {
     if (at < 0)
       return;
     auto &h = hits[at];
-    if (!get("https://www.dlsite.com/" + h.site + "/product/info/ajax?product_id=" + h.id + "&cdn_cache_min=1", page))
+    // The full description, as for a product code. The match is still by
+    // name, so other sources' facts are not set aside for it.
+    dlsiteWork(h.id, f);
+    f.exact = false;
+    if (!f.source.empty())
+      return;
+    if (cancel || !get("https://www.dlsite.com/" + h.site + "/product/info/ajax?product_id=" + h.id + "&cdn_cache_min=1", page))
       return;
     try {
       auto all = json5pp::parse(page);
@@ -1203,10 +1284,8 @@ struct ArtFetch::State {
       if (open == std::string::npos || close == std::string::npos || end == std::string::npos)
         continue;
       auto name = part.substr(close + 1, end - close - 1);
-      for (auto entity : {std::make_pair("&amp;", "&"), std::make_pair("&#39;", "'"), std::make_pair("&quot;", "\"")})
-        for (size_t e; (e = name.find(entity.first)) != std::string::npos;)
-          name.replace(e, std::strlen(entity.first), entity.second);
-      if (plain(name) != plain(term) || plain(name).empty())
+      name = unescaped(name);
+      if (!sameTitle(term, name))
         continue;
       auto img = part.find("data-lazy_src=\"");
       std::string cover;
@@ -1364,10 +1443,10 @@ struct ArtFetch::State {
     return "{\n  \"title\": " +
            quoted(fact(&Found::title, {"Steam", "IGDB", "RAWG", "VNDB", "SteamGridDB", "DLsite", "itch.io"})) +
            ",\n  \"released\": " + quoted(fact(&Found::released, {"IGDB", "RAWG", "Steam", "VNDB", "DLsite"})) +
-           ",\n  \"developer\": " + quoted(fact(&Found::developer, {"IGDB", "RAWG", "Steam", "VNDB"})) +
+           ",\n  \"developer\": " + quoted(fact(&Found::developer, {"IGDB", "RAWG", "Steam", "VNDB", "DLsite"})) +
            ",\n  \"publisher\": " + quoted(best(&Found::publisher, {"IGDB", "RAWG", "Steam"})) +
            ",\n  \"genres\": " + quoted(best(&Found::genres, {"IGDB", "RAWG"})) +
-           ",\n  \"description\": " + quoted(fact(&Found::description, {"Steam", "IGDB", "RAWG", "VNDB"})) +
+           ",\n  \"description\": " + quoted(fact(&Found::description, {"Steam", "IGDB", "RAWG", "VNDB", "DLsite"})) +
            ",\n  \"steamAppId\": " + quoted(best(&Found::steamApp, {"Steam"})) + dlsite +
            ",\n  \"adult\": " + (adult ? "true" : "false") + ",\n  \"sources\": " + quoted(sources) + "\n}\n";
   }
