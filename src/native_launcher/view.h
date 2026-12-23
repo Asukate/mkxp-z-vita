@@ -233,6 +233,9 @@ private:
   // and progress, and the list of rows with their icons, scrolled by
   // UI::achievementScroll. Icons are read when their row first shows.
   void achievementList(const UI &);
+  // The Storage page (storage_page.cpp): a card per device, then the games.
+  void storageList(const UI &);
+  Layer storageCards[3];
   const Image &achievementIcon(const std::string &path);
   std::map<std::string, Image> achievementIcons;
   Image achievementCover;

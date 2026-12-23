@@ -1252,6 +1252,21 @@ const Text table[] = {
     {"Writes ux0:/data/hardrpg/power-log.txt while a game runs: every 30 seconds the CPU and GPU speeds, frames per second, how busy the game is, and the battery's charge, temperature and power drawn.", "Escribe ux0:/data/hardrpg/power-log.txt mientras un juego está abierto: cada 30 segundos la velocidad de CPU y GPU, los fotogramas por segundo, cuánto trabaja el juego y la carga, temperatura y consumo de la batería.", "Grava ux0:/data/hardrpg/power-log.txt enquanto um jogo roda: a cada 30 segundos a velocidade da CPU e da GPU, os quadros por segundo, o quanto o jogo trabalha e a carga, temperatura e consumo da bateria."},
     {"Turn it on when asked for it in a heat or battery report. Starting a game replaces the last log, so copy it first.", "Actívalo cuando te lo pidan en un informe de calor o batería. Al iniciar un juego se reemplaza el último registro, así que cópialo antes.", "Ative quando pedirem num relato de calor ou bateria. Iniciar um jogo substitui o último registro, então copie-o antes."},
     {"Full speed saved for the next game launch.", "Máxima velocidad guardada para el próximo inicio de un juego.", "Velocidade máxima salva para a próxima vez que um jogo iniciar."},
+    // Storage: game sizes and how full the card is.
+    {"Storage", "Almacenamiento", "Armazenamento"},
+    {"Measuring game {} of {}...", "Midiendo juego {} de {}...", "Medindo jogo {} de {}..."},
+    {"Measure again", "Medir de nuevo", "Medir de novo"},
+    {"Games: {}", "Juegos: {}", "Jogos: {}"},
+    {"Games", "Juegos", "Jogos"},
+    {"Other", "Otros", "Outros"},
+    {"{} free of {}", "{} libres de {}", "{} livres de {}"},
+    {"Free space unknown", "Espacio libre desconocido", "Espaço livre desconhecido"},
+    {"{} + {} unpacked", "{} + {} descomprimido", "{} + {} descompactado"},
+    {"Frees {}.", "Libera {}.", "Libera {}."},
+    {"Size", "Tamaño", "Tamanho"},
+    {"Largest first", "Mayor primero", "Maior primeiro"},
+    {"Smallest first", "Menor primero", "Menor primeiro"},
+    {"No games in the library yet.", "Aún no hay juegos en la biblioteca.", "Ainda não há jogos na biblioteca."},
 };
 
 struct CjkText {

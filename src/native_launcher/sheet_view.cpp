@@ -359,7 +359,7 @@ void View::buildSheet(const UI &u) {
   };
   std::vector<Hint> left, right;
   int topFocus = -1;
-  enum Special { NoSpecial, About, Support, ControlsTest, ControlsPick, ControlsPad, ControlsMap, AchievementList } special = NoSpecial;
+  enum Special { NoSpecial, About, Support, ControlsTest, ControlsPick, ControlsPad, ControlsMap, AchievementList, StorageList } special = NoSpecial;
   // Labels and values are given in English and shown translated.
   auto row = [&](Row::Kind kind, const std::string &label, const std::string &value = "", bool on = false) {
     Row r;
@@ -1021,6 +1021,10 @@ void View::buildSheet(const UI &u) {
                tr(zipOnly ? "Saves and settings stay: they are in the unpacked copy."
                   : copy  ? "The unpacked copy holds the game's saves. This cannot be undone."
                           : "Saves kept inside the game files go with them. This cannot be undone.")};
+      const auto size = u.gameSize(u.gameMenuSource);
+      const int64_t freed = q == UI::DeleteUnpacked ? size.unpacked : size.files;
+      if (size.known() && freed > 0)
+        notes.insert(notes.begin(), trf("Frees {}.", {sizeText(freed)}));
       if (!zipOnly)
         notes.push_back(tr("A copy of its saves stays in Settings, Save backups."));
       left = {hint("btn-cross-26", "Answer", Button::Cross), hint("btn-circle-26", "Cancel", Button::Circle)};
@@ -1033,6 +1037,10 @@ void View::buildSheet(const UI &u) {
       if (u.gameEntry.node.archive && !u.gameEntry.node.inner.empty())
         location += "!/" + u.gameEntry.node.inner;
       row(Row::Info, "Location", tail(location, 60));
+      const auto size = u.gameSize(u.gameMenuSource);
+      if (size.known())
+        row(Row::Info, "Size", size.unpacked ? trf("{} + {} unpacked", {sizeText(size.files), sizeText(size.unpacked)})
+                                             : sizeText(size.files));
       if (u.gameEntry.node.archive) {
         auto cache = u.model.paths.at("cache/zip-" + key(u.gameEntry.node.identity(u.model.paths)));
         row(Row::Info, directory(cache) ? "Unpacked copy" : "Unpacks to", tail(cache, 56));
@@ -1107,7 +1115,20 @@ void View::buildSheet(const UI &u) {
       metricsPage();
     else if (u.page == Page::Rtp)
       rtpPage();
-    else if (u.page == Page::Folders) {
+    else if (u.page == Page::Storage) {
+      // Its own layout (storageList below): a card per device, then the games.
+      special = StorageList;
+      title = tr("Storage");
+      const size_t games = u.model.list.size();
+      subtitle = u.storageUsage.running() && u.storageDone < u.storageTotal
+                     ? trf("Measuring game {} of {}...", {std::to_string(u.storageDone + 1), std::to_string(u.storageTotal)})
+                 : games ? (games == 1 ? std::string(tr("1 game")) : trf("{} games", {std::to_string(games)})) + "  \xc2\xb7  " +
+                               sizeText(u.gamesBytes())
+                         : "";
+      left = {hint("btn-square-26", "Measure again", Button::Square), back};
+      if (games)
+        left.insert(left.begin(), hint("btn-cross-26", "Open", Button::Cross));
+    } else if (u.page == Page::Folders) {
       title = tr("Game folders");
       subtitle = trf("Default: {}", {tail(u.model.paths.at("games"), 48)});
       row(Row::Action, "Add another folder");
@@ -1209,6 +1230,7 @@ void View::buildSheet(const UI &u) {
                              : u.themeMusic              ? "Title music only"
                                                          : "Off");
       row(Row::Nav, "Save backups");
+      row(Row::Nav, "Storage", u.gamesBytes() ? trf("Games: {}", {sizeText(u.gamesBytes())}) : "");
       row(Row::Action, "Exit HardRPG");
       focusRow = u.setting;
       first = u.settingFirst;
@@ -1408,6 +1430,8 @@ void View::buildSheet(const UI &u) {
     y = inGameMenuFooterY - 2; // one line just above the hint bar
   if (special == AchievementList)
     achievementList(u);
+  if (special == StorageList)
+    storageList(u);
   if (special == About) {
     place(icon("emblem-72"), G.x, 84);
     place(icon("wordmark-46"), G.x + 90, 92);
@@ -2000,6 +2024,8 @@ void View::buildSheet(const UI &u) {
   std::string counter;
   if (!rows.empty() && focusRow >= 0 && int(rows.size()) > shown)
     counter = std::to_string(focusRow + 1) + "|" + std::to_string(rows.size());
+  if (special == StorageList && int(u.model.list.size()) > storageRowsShown)
+    counter = std::to_string(u.setting + 1) + "|" + std::to_string(u.model.list.size());
   hintBar(u, left, right, counter);
   // The cheats number editor: a panel over the page with one box per digit,
   // the digit Up and Down change lit, with arrows over and under it.
@@ -2288,6 +2314,138 @@ void View::achievementList(const UI &u) {
     int offset = (view - thumb) * scroll / std::max(1, end - view);
     quad(nullptr, white, achX + achW + 6, top, 4, view, 0.1, 2);
     quad(nullptr, white, achX + achW + 6, top + offset, 4, thumb, 0.6, 2);
+  }
+}
+
+void View::storageList(const UI &u) {
+  auto solid = [&](Color c, double x, double y, double w, double h, double alpha, double radius) {
+    Quad q;
+    q.color = c;
+    q.x = float(x), q.y = float(y), q.w = float(w), q.h = float(h), q.alpha = float(alpha), q.radius = float(radius);
+    scene.push_back(q);
+  };
+  auto place = [&](const Image &img, double x, double y) {
+    Quad q;
+    q.image = &img;
+    q.x = float(x), q.y = float(y), q.w = float(img.width), q.h = float(img.height);
+    scene.push_back(q);
+  };
+  const std::string lang = languageCode(language());
+  const int x0 = wideSheetX, width = wideSheetW;
+
+  // How full each device is: games, HardRPG's own files, everything else.
+  const int devices = std::min<int>(3, int(u.storageDevices.size()));
+  const auto own = u.storageDevice(u.model.paths.root);
+  for (int i = 0; i < devices; ++i) {
+    const auto &d = u.storageDevices[size_t(i)];
+    const int w = (width - (devices - 1) * storageCardGap) / devices, x = x0 + i * (w + storageCardGap);
+    const int64_t games = u.gamesBytes(d.root), data = d.root == own ? std::max<int64_t>(0, u.storageData) : 0;
+    const bool known = d.capacity > 0;
+    const int64_t used = known ? std::max<int64_t>(0, d.capacity - d.free) : games + data;
+    const int64_t other = std::max<int64_t>(0, used - games - data);
+    solid({0, 0, 0}, x, storageCardY, w, storageCardH, 0.38, 10);
+    solid(white, x, storageCardY, w, storageCardH, 0.06, 10);
+    struct Part {
+      const char *name;
+      int64_t bytes;
+      Color color;
+    } parts[] = {{"Games", games, ruby}, {"HardRPG", data, {236, 236, 240}}, {"Other", other, {128, 128, 136}}};
+    std::string name = d.root;
+    while (name.size() > 1 && name.back() == '/')
+      name.pop_back();
+    std::string key = "storage|" + lang + "|" + name + "|" + std::to_string(w) + "|" + sizeText(d.free) + "|" + sizeText(d.capacity);
+    for (auto &p : parts)
+      key += "|" + std::to_string(p.bytes);
+    const int pad = 16, barY = 38, barH = 12, barW = w - 2 * pad;
+    if (beginLayer(storageCards[i], key, (w + 7) & ~7, storageCardH)) {
+      std::string room = known ? trf("{} free of {}", {sizeText(d.free), sizeText(d.capacity)}) : std::string(tr("Free space unknown"));
+      label(w - pad, 11, room, 15, soft, 255, false, 1);
+      label(pad, 8, tail(name, 28), 19, white, 255, true, -1, std::max(60, barW - measure(room, 15) - 16));
+      rect(pad, barY, barW, barH, {62, 62, 68}, 255, 4);
+      // Segments in order with a gap between them; the smallest stays visible.
+      const double whole = double(std::max<int64_t>(1, known ? d.capacity : used));
+      int at = 0;
+      for (auto &p : parts) {
+        if (p.bytes <= 0)
+          continue;
+        int pw = std::max(3, int(barW * (p.bytes / whole) + 0.5));
+        pw = std::min(pw, barW - at);
+        if (pw <= 0)
+          break;
+        rect(pad + at, barY, pw, barH, p.color, 255, std::min(4, pw / 2));
+        at += pw + 2;
+      }
+      int lx = pad;
+      for (auto &p : parts) {
+        if (p.bytes <= 0)
+          continue;
+        std::string text = std::string(tr(p.name)) + "  " + sizeText(p.bytes);
+        int tw = measure(text, 13);
+        if (lx + 16 + tw > w - pad)
+          break;
+        rect(lx, 61, 9, 9, p.color, 255, 2);
+        label(lx + 15, 57, text, 13, soft);
+        lx += 15 + tw + 18;
+      }
+      endLayer();
+    }
+    place(storageCards[i].image, x, storageCardY);
+  }
+
+  // The games, largest first, each with a bar next to the largest one's.
+  const auto rows = u.storageRows();
+  const int n = int(rows.size()), box = storageRowH - 6;
+  if (!n) {
+    auto &layer = rowCache["storage-empty|" + lang];
+    if (layer.key.empty()) {
+      beginLayer(layer, "storage-empty|" + lang, width, 30);
+      label(0, 4, tr("No games in the library yet."), 17, muted);
+      endLayer();
+    }
+    place(layer.image, x0, storageTop + 8);
+    return;
+  }
+  const int first = std::max(0, std::min(u.settingFirst, n - 1));
+  const int64_t largest = std::max<int64_t>(1, rows.front().bytes);
+  for (int i = first; i < std::min(n, first + storageRowsShown); ++i) {
+    const auto &r = rows[size_t(i)];
+    const auto &e = u.model.list[r.index];
+    const int y = storageTop + (i - first) * storageRowH;
+    solid({0, 0, 0}, x0, y, width, box, 0.38, 10);
+    solid(white, x0, y, width, box, 0.1, 10);
+    if (i == u.setting)
+      solid(ruby, x0, y, width, box, 0.3, 10);
+    const auto size = u.gameSize(e);
+    std::string detail = e.kind == Kind::Folder ? tr("Collection") : engineLong(e.version);
+    auto act = u.activity.find(r.key);
+    if (e.kind != Kind::Folder)
+      detail += "  \xc2\xb7  " + playedFor(act == u.activity.end() ? 0 : act->second.seconds);
+    if (size.known() && size.unpacked)
+      detail += "  \xc2\xb7  " + trf("{} + {} unpacked", {"ZIP " + sizeText(size.files), sizeText(size.unpacked)});
+    else if (e.node.archive)
+      detail += "  \xc2\xb7  ZIP";
+    const std::string value = r.bytes >= 0 ? sizeText(r.bytes) : u.storageUsage.running() ? "..." : "-";
+    std::string key = "storage-row|" + lang + "|" + e.name + "|" + detail + "|" + value;
+    auto &layer = rowCache[key];
+    if (layer.key.empty()) {
+      beginLayer(layer, key, width, box);
+      const int room = storageBarX - x0 - 18 - 16;
+      label(18, 4, e.name, 19, white, 255, true, -1, room);
+      label(18, 28, detail, 13, muted, 255, false, -1, room);
+      label(width - 38, (box - 25) / 2, value, 19, white, 255, false, 1);
+      label(width - 16, (box - 22) / 2, "\xe2\x80\xba", 20, muted, 255, false, 1);
+      endLayer();
+    }
+    place(layer.image, x0, y);
+    solid(white, storageBarX, y + (box - 8) / 2, storageBarW, 8, 0.12, 4);
+    if (r.bytes > 0)
+      solid(rubyHi, storageBarX, y + (box - 8) / 2, std::max(4.0, storageBarW * double(r.bytes) / largest), 8, 1, 4);
+  }
+  if (n > storageRowsShown) {
+    const int track = storageRowsShown * storageRowH - 6, thumb = std::max(24, track * storageRowsShown / n);
+    const int offset = (track - thumb) * first / std::max(1, n - storageRowsShown);
+    solid(white, x0 + width + 6, storageTop, 4, track, 0.1, 2);
+    solid(white, x0 + width + 6, storageTop + offset, 4, thumb, 0.6, 2);
   }
 }
 } // namespace hardrpg

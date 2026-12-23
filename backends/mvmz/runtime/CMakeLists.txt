@@ -390,7 +390,7 @@ if(VITA)
     target_compile_definitions(vita_runtime_vita.elf PRIVATE VITA)
     if(HARDRPG_SRC AND HARDRPG_DEPS)
         set(HARDRPG_LAUNCHER_NAMES
-            model ui save_backups achievements achievement_fetch view home home_view
+            model ui save_backups achievements achievement_fetch storage_usage storage_page view home home_view
             image art_loader art_fetch sheet_view welcome welcome_view i18n
             text_input update_check theme game_menu keyboard_view
         )

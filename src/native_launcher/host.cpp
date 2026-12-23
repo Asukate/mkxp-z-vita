@@ -789,6 +789,16 @@ int main(int argc, char **argv) {
             if (ui.achievementFetch)
               std::this_thread::sleep_for(std::chrono::milliseconds(100));
           }
+        } else if (action == "measure-new-sizes") {
+          // As the home loop does once the player has settled.
+          ui.measureNewSizes();
+        } else if (action == "wait-sizes") {
+          // Let the games' sizes be measured (up to ten seconds).
+          for (int i = 0; i < 2000 && ui.storageUsage.running(); ++i) {
+            ui.pollSizes();
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+          }
+          ui.pollSizes();
         } else if (action == "wait-art") {
           // Let an artwork download finish (up to two minutes).
           for (int i = 0; i < 1200 && ui.artFetch && ui.artFetch->running() && ui.home.panel != Home::Artwork; ++i) {
@@ -980,6 +990,34 @@ int main(int argc, char **argv) {
     state.as_object()["settingFirst"] = ui.settingFirst;
     state.as_object()["automaticUpdates"] = ui.automaticUpdates;
     state.as_object()["focus"] = int(ui.focus);
+    {
+      // Storage: the games by size, and what the page's cards show; bytes as text, exact past
+      // the 32 bits a JSON integer has here.
+      auto storage = object();
+      auto rows = array();
+      for (auto &r : ui.storageRows()) {
+        auto j = object();
+        const auto size = ui.gameSize(ui.model.list[r.index]);
+        j.as_object()["name"] = ui.model.list[r.index].name;
+        j.as_object()["files"] = std::to_string(size.files);
+        j.as_object()["unpacked"] = std::to_string(size.unpacked);
+        rows.as_array().push_back(j);
+      }
+      storage.as_object()["games"] = rows;
+      storage.as_object()["total"] = std::to_string(ui.gamesBytes());
+      storage.as_object()["data"] = std::to_string(ui.storageData);
+      storage.as_object()["running"] = ui.storageUsage.running();
+      auto devices = array();
+      for (auto &d : ui.storageDevices) {
+        auto j = object();
+        j.as_object()["root"] = d.root;
+        j.as_object()["games"] = std::to_string(ui.gamesBytes(d.root));
+        j.as_object()["known"] = d.capacity > 0 && d.free >= 0 && d.free <= d.capacity;
+        devices.as_array().push_back(j);
+      }
+      storage.as_object()["devices"] = devices;
+      state.as_object()["storage"] = storage;
+    }
     state.as_object()["errorScroll"] = ui.errorScroll;
     state.as_object()["errorLines"] = int(ui.errorReport.size());
     state.as_object()["fromSnapshot"] = fromSnapshot;

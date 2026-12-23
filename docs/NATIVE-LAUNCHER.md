@@ -43,7 +43,8 @@ own engine tabs and launch through `app0:/mvmz.self` (early alpha support).
   locations, game information, Play and Remove from library. Circle returns to
   the same game.
 - The filter panel hides engines, shows favourites or unplayed games only, and
-  sorts by recent play, name or play time (choosing the same sort reverses it).
+  sorts by recent play, name, play time or size (choosing the same sort
+  reverses it). Its header adds up the size of the games shown.
 - The library scans automatically on each fresh app boot, including extra
   search folders. Start opens the storage browser; Square scans its folder
   and adds references without moving game files.
@@ -56,6 +57,23 @@ and Dante 98). ZIP metadata is inspected
 without extraction. Launching shows a Starting game panel immediately; ZIP
 preparation displays progress and can be cancelled. Completed working copies
 are reused and never automatically evicted. See [library and save details](../launcher/README.md).
+
+## Storage
+
+Settings -> Storage lists every game by size, largest first, with its engine,
+play time and, for a ZIP game, the size of its unpacked copy. Above the list, a
+card for each storage device that holds games shows the games, HardRPG's own
+files (artwork, save backups, RTPs, caches), everything else and the free
+space. Cross opens the game's settings, where it can be removed; Circle comes
+back to the list. Square measures every game again.
+
+Sizes also show in a game's details, in the list view, in Game information and
+in the question before deleting a game's files. They are kept in
+`game-sizes.txt`. A thread at the lowest launcher priority measures games new
+to the library once the player has been idle for 2 seconds (5 in the list
+view); opening Storage measures all of them once after each start. Measuring
+stops before a game starts or its files are deleted. A game inside a listed
+collection counts once in the totals.
 
 ## Sound
 

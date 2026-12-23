@@ -7,6 +7,7 @@
 #include "model.h"
 #include "save_backups.h"
 #include "sounds.h"
+#include "storage_usage.h"
 #include "update_check.h"
 #include <map>
 #include <memory>
@@ -61,7 +62,8 @@ enum class Page {
   SaveVersions, // the kept versions of one save file
   SaveConfirm,  // restore, delete or adopt, asked first
   Backups,      // Settings: every game with backups, installed or not
-  Achievements
+  Achievements,
+  Storage // Settings: every game by size, and how full the card is
 };
 enum class BrowseMode { Games, Rtp, Folder };
 // The home screen: a centred cover carousel over the library, with an
@@ -69,7 +71,7 @@ enum class BrowseMode { Games, Rtp, Folder };
 // covers five across; the list shows names only, with no pictures, title
 // music or game info lookups, so it starts and moves the fastest.
 struct Home {
-  enum Sort { Recent, Name, PlayTime, SortCount };
+  enum Sort { Recent, Name, PlayTime, Size, SortCount };
   enum Panel { NoPanel, Filter, Options, Artwork };
   enum Zone { Shelf, Toolbar, Top };
   enum View { Carousel, Grid, List, ViewCount };
@@ -192,6 +194,39 @@ public:
   mutable uint64_t cachedTabsRev = ~0ull;
   mutable std::vector<int> cachedTabs;
   std::string entryKey(const Entry &) const;
+  // Storage (storage_page.cpp): what each game takes on the card. Sizes are
+  // kept between starts; games not measured yet are measured in the
+  // background, and the Storage page measures them all again.
+  StorageUsage storageUsage;
+  std::map<std::string, GameSize> gameSizes; // by entryKey
+  std::vector<StorageDevice> storageDevices;
+  int64_t storageData = -1; // HardRPG's own files (see StorageUsage)
+  int storageDone = 0, storageTotal = 0; // progress while measuring all
+  bool storageMeasured = false;          // all games measured since the start
+  bool gameFromStorage = false; // the open game settings go back to the Storage page
+  int storageSettingRow = 0;    // and to this row, when the game is gone
+  GameSize gameSize(const Entry &) const;
+  void measureSizes(bool all);
+  // Measures games new to the library; cheap when there are none.
+  void measureNewSizes();
+  unsigned sizesGeneration = ~0u;
+  size_t sizesCount = 0;
+  bool pollSizes();
+  void openStorage();
+  void showStorage(const std::string &key); // with this game focused
+  void storageAction(Button);
+  // Closes the game settings: back home, or to the Storage page.
+  void closeGameMenu();
+  struct StorageRow {
+    size_t index; // in model.list
+    std::string key;
+    int64_t bytes; // -1 not measured
+  };
+  std::vector<StorageRow> storageRows() const; // largest first
+  std::string storageDevice(const std::string &path) const;
+  // Bytes of every listed game, on one device or ("") all; a game inside
+  // another listed folder or sharing its ZIP counts once.
+  int64_t gamesBytes(const std::string &device = "") const;
   // Engine tabs present in the library: 0 is All, then format numbers.
   std::vector<int> engineTabs() const;
   void homeAction(Button);
@@ -637,7 +672,8 @@ public:
   // Touch on the sheets (every screen but home).
   void sheetTouch(int x, int y);
   // Rows on the settings page; the last is Exit.
-  int settingsRows() const { return 14; }
+  int settingsRows() const { return 15; }
+  static constexpr int storageSetting = 13;
   // Rows on the Sound page.
   static constexpr int soundRows = 4;
   void changeSound(int step, bool reset = false);

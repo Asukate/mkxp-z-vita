@@ -657,7 +657,7 @@ class NativeLauncher(unittest.TestCase):
         self.assertEqual(state['homePanel'],0)
         self.assertFalse(state['launchRequested'])
         # Unplayed only keeps every game; the last row resets the filters.
-        self.assertEqual(len(self.ui('up,cross,up,up,up,up,cross')['homeEntries']),24)
+        self.assertEqual(len(self.ui('up,cross,up,up,up,up,up,cross')['homeEntries']),24)
         state=self.ui('up,cross,down,down,down,down,down,down,down,cross,up,up,up,up,up,up,up,up,cross')
         self.assertEqual(len(state['homeEntries']),24)
     def test_play_time_favourites_and_sorting(self):
@@ -667,7 +667,7 @@ class NativeLauncher(unittest.TestCase):
         activity=self.root/'activity.txt'
         activity.write_text(f"{keys['Alpha']} 100 50\n{keys['Bravo']} 300 10\n")
         names=lambda state: [e['name'] for e in state['homeEntries']]
-        # Last played first, then the filter panel's sorts (rows 9 to 11); the
+        # Last played first, then the filter panel's sorts (rows 9 to 12); the
         # same sort again turns the order around.
         self.assertEqual(names(self.ui()),['Bravo','Alpha','Charlie'])
         sort=lambda row: 'up,cross'+',down'*row+',cross'
@@ -696,6 +696,88 @@ class NativeLauncher(unittest.TestCase):
         self.run_binary('--returning','no','--actions','')
         self.assertEqual(played(),10)
         self.assertNotIn('running',activity.read_text())
+
+    def test_storage_page_measures_sorts_and_frees_space(self):
+        sizes={'Small':3000,'Large':900000,'Middle':50000}
+        for name,extra in sizes.items():
+            path=self.game(self.games/name,title=name)
+            (path/'Audio/BGM').mkdir(parents=True)
+            (path/'Audio/BGM/track.bin').write_bytes(b'm'*extra)
+        folder=lambda path: sum(f.stat().st_size for f in path.rglob('*') if f.is_file())
+        want={name:folder(self.games/name) for name in sizes}
+        archive=self.zip(self.games/'Packed.zip')
+        # A link is not followed: its target is not in the game's folder.
+        (self.games/'Small/outside').symlink_to(self.games/'Large')
+        kept=self.root/'game-sizes.txt'
+        # Settings, Storage (the row above Exit): largest first, all measured.
+        storage=SETTINGS+',up,up,cross'
+        state=self.ui(storage+',wait-sizes')
+        self.assertEqual(state['page'],21)
+        got=state['storage']
+        self.assertFalse(got['running'])
+        self.assertEqual([g['name'] for g in got['games']][:3],['Large','Middle','Small'])
+        found={g['name']:int(g['files']) for g in got['games']}
+        self.assertEqual({k:found[k] for k in want},want)
+        self.assertEqual(found['Packed.zip'],archive.stat().st_size)
+        total=sum(want.values())+archive.stat().st_size
+        self.assertEqual(int(got['total']),total)
+        self.assertEqual([(d['root'],int(d['games']),d['known']) for d in got['devices']],[(str(self.storage)+'/',total,True)])
+        # Kept for the next start, which measures nothing again by itself.
+        self.assertEqual(len(kept.read_text().splitlines()),5)
+        (self.games/'Middle/patch.bin').write_bytes(b'p'*2000000)
+        self.assertEqual(int(self.ui('measure-new-sizes,wait-sizes')['storage']['total']),total)
+        # Opening the page does: the patched game is now the largest.
+        self.assertEqual(self.ui(storage+',wait-sizes')['storage']['games'][0]['name'],'Middle')
+        # A new game is measured in the background.
+        self.game(self.games/'Added',title='Added')
+        state=self.ui('measure-new-sizes,wait-sizes')
+        self.assertIn(str(folder(self.games/'Added')),[g['files'] for g in state['storage']['games']])
+        # The filter panel sorts the library by size, both ways.
+        names=lambda state: [e['name'] for e in state['homeEntries']]
+        order=['Middle','Large','Small','Added','Packed.zip']
+        by_size='up,cross'+',down'*12+',cross'
+        self.assertEqual(names(self.ui(by_size)),order)
+        self.assertEqual(names(self.ui(by_size+',cross')),order[::-1])
+        # Cross opens that game's settings, and Circle comes back to its row.
+        state=self.ui(storage+',wait-sizes,down,cross')
+        self.assertEqual((state['page'],state['configuredGame']),(8,'Large'))
+        state=self.ui(storage+',wait-sizes,down,cross,circle')
+        self.assertEqual((state['page'],state['setting'],state['gameOptions']),(21,1,False))
+        # A tap picks a row and a second tap opens it; Circle leaves the page.
+        self.assertEqual(self.ui(storage+',wait-sizes,touch:400:350')['setting'],2)
+        self.assertEqual(self.ui(storage+',wait-sizes,touch:400:350,touch:400:350')['configuredGame'],'Small')
+        state=self.ui(storage+',circle')
+        self.assertEqual((state['page'],state['setting']),(0,13))
+        # Deleting a game there comes back to the page without it.
+        state=self.ui(storage+',wait-sizes,down,cross'+',down'*9+',cross,down,cross,wait-sizes')
+        self.assertFalse((self.games/'Large').exists())
+        self.assertEqual(state['page'],21)
+        self.assertEqual([g['name'] for g in state['storage']['games']],['Middle','Small','Added','Packed.zip'])
+        # A damaged sizes file only means measuring again.
+        kept.write_text('nonsense')
+        self.assertEqual(self.ui()['storage']['total'],'0')
+        self.assertNotEqual(self.ui('measure-new-sizes,wait-sizes')['storage']['total'],'0')
+
+    def test_storage_counts_shared_files_once(self):
+        # A game added by itself from inside a listed collection, and a ZIP
+        # with its unpacked copy.
+        self.game(self.games/'Collection/One',title='One')
+        self.game(self.games/'Collection/Two',title='Two')
+        archive=self.zip(self.games/'Packed.zip')
+        (self.root/'library-paths.txt').write_text(f"{self.games/'Collection/One'}\tdir\t\n")
+        self.cmd('launch',archive,kind='zip',inner='Wrapper')
+        copies=[p for p in (self.root/'cache').iterdir() if p.name.startswith('zip-')]
+        self.assertEqual(len(copies),1)
+        folder=lambda path: sum(f.stat().st_size for f in path.rglob('*') if f.is_file())
+        state=self.ui(SETTINGS+',up,up,cross,wait-sizes')
+        games={g['name']:g for g in state['storage']['games']}
+        self.assertEqual(int(games['Packed.zip']['unpacked']),folder(copies[0]))
+        self.assertIn('One',games)
+        self.assertEqual(int(games['Collection/']['files']),folder(self.games/'Collection'))
+        self.assertEqual(int(state['storage']['total']),
+                         folder(self.games/'Collection')+archive.stat().st_size+folder(copies[0]))
+        # The copy is the game's, not one of HardRPG's own files.
+        self.assertLess(int(state['storage']['data']),folder(copies[0]))
 
     def test_language_setting_switches_at_once_and_is_kept(self):
         self.game(self.games/'Ace', 3, 'Ace')
@@ -1261,7 +1343,7 @@ class NativeLauncher(unittest.TestCase):
         self.assertTrue(self.ui()['autoGameInfo'])
         info=page+',down'
 
-        self.assertTrue(self.ui(SETTINGS+',down'*13+',cross')['exitRequested'])
+        self.assertTrue(self.ui(SETTINGS+',down'*14+',cross')['exitRequested'])
         # Confirm button (row 9): System, Cross, Circle, saved; Left goes back.
         self.assertEqual(self.ui(SETTINGS+',down'*9+',cross')['confirmButton'],'cross')
         self.assertEqual(json.loads(prefs.read_text())['confirmButton'],'cross')

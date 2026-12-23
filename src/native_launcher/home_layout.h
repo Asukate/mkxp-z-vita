@@ -24,6 +24,7 @@ constexpr int gridX = (960 - (gridCols * cardW + (gridCols - 1) * gridGapX)) / 2
 // List: one row per game, names only.
 constexpr int listX = 36, listW = 960 - 2 * listX, listTop = 126, listRowH = 37, listRows = 10;
 constexpr int listBottom = listTop + listRowH * listRows;
+constexpr int listSizeRight = listX + listW - 14 - 110; // sizes end here, left of the engines
 // Details panel; its Play and Options buttons sit under the cover.
 constexpr int detailsX = 344, detailsY = 70, detailsBottom = 494;
 constexpr int playX = 33, playY = 434, playW = 129, optionsX = 170, optionsW = 161, buttonH = 51;
@@ -56,6 +57,9 @@ inline int achievementRowY(int i, int unlocked, int total) {
   y += unlocked * achRowH + (total > unlocked ? achSectionH : 0);
   return y + (i - unlocked) * achRowH;
 }
+// The Storage page: a card for each device with its bar, then the games.
+constexpr int storageCardY = 132, storageCardH = 82, storageCardGap = 12, storageTop = 226;
+constexpr int storageRowH = 54, storageRowsShown = 5, storageBarX = 560, storageBarW = 220;
 // Over a running game the sheets use the whole width and taller rows with
 // bigger text, easier to read over the game and to hit with a thumb. Seven
 // rows still fit, so scrolling is the same.

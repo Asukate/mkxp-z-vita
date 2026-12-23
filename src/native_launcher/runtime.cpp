@@ -1476,6 +1476,11 @@ int runNativeLauncher(bool returning) {
 #endif
           serviced = ui.pollArt() || serviced;
           serviced = ui.pollAchievements() || serviced;
+          // The size of games new to the library, once the player has settled:
+          // later in the list view, which keeps the card to itself longer.
+          if (ui.homeActive() && SDL_GetTicks() - lastInputAt > (ui.home.list() ? 5000u : 2000u))
+            ui.measureNewSizes();
+          serviced = ui.pollSizes() || serviced;
           uint32_t now = SDL_GetTicks();
           double dt = std::min(0.05, (now - lastFrame) / 1000.0);
           lastFrame = now;

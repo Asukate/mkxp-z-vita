@@ -1051,6 +1051,7 @@ void View::buildHome(const UI &u) {
     auto act = u.activity.find(u.entryKey(*current));
     Activity stat = act == u.activity.end() ? Activity{} : act->second;
     bool fav = u.favourites.count(u.entryKey(*current));
+    const int64_t bytes = u.gameSize(*current).total();
 #if defined(__vita__) && defined(HARDRPG_LAUNCHER_BENCH)
     auto tAch = profMark();
 #endif
@@ -1079,7 +1080,7 @@ void View::buildHome(const UI &u) {
     const int progressTop = progressY(hasShots);
     const int detH = std::max(1, (progress.available ? progressTop - 6 : !hasShots ? detailsBottom : shotY - 12) - detailsY);
     std::string key = u.entryKey(*current) + "|" + std::to_string(fav) + "|" + std::to_string(stat.seconds) + "|" +
-                      std::to_string(stat.last) + "|" + std::to_string(a.logo.id) + "|" + a.info + "|" +
+                      std::to_string(stat.last) + "|" + std::to_string(bytes) + "|" + std::to_string(a.logo.id) + "|" + a.info + "|" +
                       std::to_string(int(hasShots)) + "|" + std::to_string(progress.available) + "|" + languageCode(language());
     if (beginLayer(detailsLayer, key, width - detailsX - 16, detH)) {
       int w = width - detailsX - 40;
@@ -1141,7 +1142,8 @@ void View::buildHome(const UI &u) {
       } facts[] = {{playtime(stat.seconds, false), tr("Play time")},
                    {lastPlayed(stat.last), tr("Last played")},
                    {current->kind == Kind::Zip ? "ZIP" : tr(current->kind == Kind::Folder ? "Collection" : "Folder"), tr("Source")},
-                   {engineName(current->version), tr("Engine")}};
+                   // The engine is named above; its place shows the size once known.
+                   bytes >= 0 ? Fact{sizeText(bytes), tr("Size")} : Fact{engineName(current->version), tr("Engine")}};
       int fx = 0;
       for (auto &f : facts) {
         label(fx, y, f.value, 23, white, 255, true);
@@ -1492,8 +1494,20 @@ void View::buildList(const UI &u, const std::vector<size_t> &list, int target) {
       const Image &star = icon("star-24:ruby");
       quad(&star, listX - 24, y + (listRowH - 18) / 2.0, 18, 18);
     }
+    // What it takes on the card, once measured.
+    const int64_t bytes = u.gameSize(e).total();
+    if (bytes >= 0) {
+      const std::string text = sizeText(bytes);
+      auto &size = listNames["size|" + text];
+      size.used = frameNumber;
+      if (beginLayer(size.layer, text, measure(text, 14) + 4, 20)) {
+        label(0, 1, text, 14, muted);
+        endLayer();
+      }
+      quad(&size.layer.image, listSizeRight - size.layer.image.width, y + (listRowH - 20) / 2.0, size.layer.image.width, 20);
+    }
     // The name.
-    int maxW = listW - 16 - 150;
+    int maxW = listSizeRight - 80 - nameX;
     auto &row = listNames[id];
     row.used = frameNumber;
     std::string key = e.name + "|" + lang;
@@ -1517,7 +1531,7 @@ void View::buildList(const UI &u, const std::vector<size_t> &list, int target) {
     quad(nullptr, listX + listW + 10, thumbY, 3, thumbH, 0.45, 1, 1)->color = white;
   }
   // Names not drawn this frame are forgotten once there are many.
-  if (listNames.size() > 60)
+  if (listNames.size() > 90)
     for (auto it = listNames.begin(); it != listNames.end();)
       it = it->second.used == frameNumber ? std::next(it) : listNames.erase(it);
 }
@@ -1624,6 +1638,9 @@ void View::homePanels(const UI &u, const std::vector<size_t> &list) {
   if (u.home.panel != Home::Filter)
     return;
   // Filter: a half-width panel under its icon, running down to the hints.
+  int64_t shownBytes = 0;
+  for (auto i : list)
+    shownBytes += std::max<int64_t>(0, u.gameSize(u.model.list[i]).total());
   int favs = 0, unplayed = 0, perEngine[formatLast + 1] = {};
   for (auto &e : u.model.list) {
     auto k = u.entryKey(e);
@@ -1637,12 +1654,14 @@ void View::homePanels(const UI &u, const std::vector<size_t> &list) {
   // filter tiles never rebuilds or re-uploads the 470x382 panel.
   std::string key = "filter|" + std::to_string(list.size()) + "|" + std::to_string(u.home.hiddenEngines) + "|" + std::to_string(u.home.favouritesOnly) + "|" +
                     std::to_string(u.home.unplayedOnly) + "|" + std::to_string(u.home.sort) + "|" + std::to_string(u.home.direction) + "|" +
-                    std::to_string(favs) + "|" + std::to_string(unplayed) + "|" + languageCode(language());
+                    std::to_string(favs) + "|" + std::to_string(unplayed) + "|" + std::to_string(shownBytes) + "|" + languageCode(language());
   int ph = hintsY - panelY;
   if (beginLayer(panelLayer, key, (panelW + 7) & ~7, ph)) {
     int x = 18, y = 10, inner = panelW - 36;
     label(x, y, tr("Filter"), 26, white, 255, true);
-    label(x, y + 28, trf("Showing {} of {} games", {std::to_string(list.size()), std::to_string(u.model.list.size())}), 13, muted);
+    label(x, y + 28, trf("Showing {} of {} games", {std::to_string(list.size()), std::to_string(u.model.list.size())}) +
+                             (shownBytes ? "  \xc2\xb7  " + sizeText(shownBytes) : std::string()),
+          13, muted);
     const int reset = u.filterRows() - 1;
     auto focusBox = [&](int row, int rx, int ry, int rw, int rh) {
       u.filterHit[row][0] = panelX + rx;
@@ -1673,7 +1692,7 @@ void View::homePanels(const UI &u, const std::vector<size_t> &list) {
       }
       // Narrow tiles (and tiles with an icon) put the small line under the title.
       bool stacked = !sub.empty() && (iconName || tw < 200);
-      label(lx, ty + (stacked ? 4 : 10), title, 18, on ? white : off ? faint : Color{207, 207, 211}, 255, true, -1,
+      label(lx, ty + (stacked ? tw < 120 ? 5 : 4 : 10), title, tw < 120 ? 16 : 18, on ? white : off ? faint : Color{207, 207, 211}, 255, true, -1,
             tx + tw - lx - (!sub.empty() && !stacked ? measure(sub, 11) + 16 : iconName ? 6 : 16));
       if (!sub.empty() && !stacked)
         label(tx + tw - 10, ty + 19, sub, 11, faint, 255, false, 1);
@@ -1682,26 +1701,27 @@ void View::homePanels(const UI &u, const std::vector<size_t> &list) {
     };
     int sy = y + 50;
     section(sy, "Order by");
-    const char *sortNames[] = {"Last played", "Name", "Play time"};
-    const char *sortIcons[] = {"sort-recent-24", "sort-name-24", "sort-time-24"};
-    const char *down[] = {"Newest first", "A to Z", "Most first"}, *up[] = {"Oldest first", "Z to A", "Least first"};
-    int tw3 = (inner - 12) / 3;
+    const char *sortNames[] = {"Last played", "Name", "Play time", "Size"};
+    const char *sortIcons[] = {"sort-recent-24", "sort-name-24", "sort-time-24", "sort-size-24"};
+    const char *down[] = {"Newest first", "A to Z", "Most first", "Largest first"},
+               *up[] = {"Oldest first", "Z to A", "Least first", "Smallest first"};
+    // Sorts two across, engines four across (smaller names, two lines).
+    int tw2 = (inner - 6) / 2, tw4 = (inner - 18) / 4;
     for (int i = 0; i < Home::SortCount; ++i) {
       bool on = u.home.sort == i;
-      tile(filterEngineCount + 2 + i, x + i * (tw3 + 6), sy + 18, tw3, on, false, tr(sortNames[i]),
+      tile(filterEngineCount + 2 + i, x + (i % 2) * (tw2 + 6), sy + 18 + (i / 2) * 46, tw2, on, false, tr(sortNames[i]),
            on ? std::string(u.home.direction > 0 ? "\xe2\x86\x93 " : "\xe2\x86\x91 ") + tr(u.home.direction > 0 ? down[i] : up[i]) : "", sortIcons[i]);
     }
-    sy += 70;
+    sy += 116;
     section(sy, "Engines");
-    int tw2 = (inner - 6) / 2;
-    // Three across: XP, VX, VX Ace / 2000/2003, MV, MZ / Dante 98.
+    // XP, VX, VX Ace, 2000/2003 / MV, MZ, Dante 98.
     for (int i = 0; i < filterEngineCount; ++i) {
       int f = filterEngineFormat(i), n = perEngine[f];
       bool hidden = u.home.hiddenEngines & (1u << f);
-      tile(i, x + (i % 3) * (tw3 + 6), sy + 18 + (i / 3) * 46, tw3, !hidden, hidden, engineName(f),
+      tile(i, x + (i % 4) * (tw4 + 6), sy + 18 + (i / 4) * 46, tw4, !hidden, hidden, engineName(f),
            n == 1 ? std::string(tr("1 game")) : trf("{} games", {std::to_string(n)}), nullptr);
     }
-    sy += 26 + (filterEngineCount + 2) / 3 * 46;
+    sy += 26 + (filterEngineCount + 3) / 4 * 46;
     section(sy, "Only show");
     tile(filterEngineCount, x, sy + 18, tw2, u.home.favouritesOnly, false, std::string("     ") + tr("Favourites"),
          favs == 1 ? std::string(tr("1 game")) : trf("{} games", {std::to_string(favs)}), nullptr);

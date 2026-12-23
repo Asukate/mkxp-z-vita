@@ -241,6 +241,7 @@ void UI::loadHome() {
   cachedAchievements.clear();
   ++homeCacheRev;
   activity = model.activity();
+  gameSizes = readGameSizes(model.paths.at("game-sizes.txt"));
   favourites = model.favourites();
   int lang = -1;
   welcomeSeen = false;
@@ -399,6 +400,7 @@ std::vector<size_t> UI::homeList() const {
     size_t index;
     Activity stat;
     std::string name;
+    int64_t bytes;
   };
   std::vector<Row> rows;
   rows.reserve(model.list.size());
@@ -413,7 +415,7 @@ std::vector<size_t> UI::homeList() const {
       continue;
     if (home.favouritesOnly && !favourites.count(k))
       continue;
-    rows.push_back({i, stat, home.sort == Home::Name ? lower(e.name) : std::string()});
+    rows.push_back({i, stat, home.sort == Home::Name ? lower(e.name) : std::string(), gameSize(e).total()});
   }
   // Stable sorts keep the library order between equal games.
   if (home.sort == Home::Name)
@@ -421,6 +423,13 @@ std::vector<size_t> UI::homeList() const {
   else if (home.sort == Home::PlayTime)
     std::stable_sort(rows.begin(), rows.end(), [&](const Row &a, const Row &b) {
       return home.direction > 0 ? a.stat.seconds > b.stat.seconds : a.stat.seconds < b.stat.seconds;
+    });
+  else if (home.sort == Home::Size)
+    // Games not measured yet come last either way.
+    std::stable_sort(rows.begin(), rows.end(), [&](const Row &a, const Row &b) {
+      if ((a.bytes < 0) != (b.bytes < 0))
+        return b.bytes < 0;
+      return home.direction > 0 ? a.bytes > b.bytes : a.bytes < b.bytes;
     });
   else
     std::stable_sort(rows.begin(), rows.end(), [&](const Row &a, const Row &b) {

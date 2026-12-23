@@ -385,6 +385,12 @@ void UI::search(const std::string &text) {
 void UI::scroll(int rows) {
   if (homeActive() || powerConfirm)
     return;
+  if (page == Page::Storage && !browser) {
+    int count = int(storageRows().size());
+    setting = std::max(0, std::min(setting + rows, std::max(0, count - 1)));
+    settingFirst = std::max(setting - homeLayout::storageRowsShown + 1, std::min(settingFirst, setting));
+    return;
+  }
   if (savesPage()) {
     int count = saveRowsCount();
     setting = std::max(0, std::min(setting + rows, std::max(0, count - 1)));
@@ -607,6 +613,11 @@ void UI::sheetTouch(int x, int y) {
     }
     return;
   }
+  if (page == Page::Storage) {
+    if (inside(x, y, G.x, storageTop, G.w, storageRowsShown * storageRowH))
+      pickRow(setting, settingFirst + (y - storageTop) / storageRowH, int(storageRows().size()));
+    return;
+  }
   if (page == Page::Achievements) {
     // A tap selects the achievement under it.
     if (x < achX || x >= achX + achW || y < achListTop || y >= achListBottom)
@@ -671,6 +682,7 @@ std::string comingSoonMessage(int format) {
 void UI::openGameMenu(size_t index) {
   if (index >= model.list.size())
     return;
+  gameFromStorage = false;
   auto source = model.list[index];
   if (comingSoon(source.version))
     throw std::runtime_error(comingSoonMessage(source.version));
@@ -925,10 +937,11 @@ void UI::answerRemove(bool yes) {
       return;
     }
     auto name = gameEntry.name;
+    storageUsage.stop();
     model.deleteZip(gameEntry);
-    gameOptions = false;
-    page = Page::Home;
-    focus = Focus::Home;
+    // The game's settings key stays, its files are now the unpacked copy.
+    gameSizes.erase(entryKey(gameMenuSource));
+    closeGameMenu();
     message = trf("ZIP deleted. {} plays from its unpacked copy.", {name});
     return;
   }
@@ -956,11 +969,11 @@ void UI::finishRemove() {
     } catch (const std::exception &) {
     }
   }
+  storageUsage.stop();
   model.remove(gameEntry, removeFiles, removeUnpacked);
+  gameSizes.erase(entryKey(gameMenuSource));
   ++homeCacheRev;
-  gameOptions = false;
-  page = Page::Home;
-  focus = Focus::Home;
+  closeGameMenu();
   // The neighbour takes the removed game's place on home.
   home.target = std::max(0, std::min(home.target, int(homeList().size()) - 1));
   message = removeFiles || removeUnpacked
@@ -1125,9 +1138,7 @@ void UI::gameAction(Button b) {
       rescuePreview = {};
     if (page == Page::Game || (page == Page::Achievements && achievementsFromDetails)) {
       achievementsFromDetails = false;
-      gameOptions = false;
-      page = Page::Home;
-      focus = Focus::Home;
+      closeGameMenu();
     } else {
       page = Page::Game;
       setting = gameSetting;
@@ -1973,7 +1984,11 @@ void UI::openSetting() {
       openBackups();
       return;
     }
-    if (setting == 13) {
+    if (setting == storageSetting) {
+      openStorage();
+      return;
+    }
+    if (setting == settingsRows() - 1) {
       exitRequested = true;
       return;
     }
@@ -2086,6 +2101,7 @@ void UI::setLaunchExecutable(const Json &request) {
 }
 void UI::startGame(const Entry &chosen) {
   missingKeyEntry = chosen;
+  storageUsage.stop(); // the card is the game's now
   launchingName = chosen.name;
   if (beginLaunch)
     beginLaunch();
@@ -2113,6 +2129,7 @@ void UI::play(size_t index) {
   if (e.kind != Kind::Folder) preparation(tr(e.kind == Kind::Zip ? "Reading game archive" : "Reading game folder"));
   if (model.enter(e, chosen)) {
     missingKeyEntry = chosen;
+    storageUsage.stop(); // the card is the game's now
     auto request = model.launch(chosen, [this](uint64_t done, uint64_t total) {
       progress(done, total);
     }, [this](const std::string &label) { preparation(label); });
@@ -2255,6 +2272,10 @@ void UI::action(Button b) {
       return;
     if (b == Button::Start) {
       openBrowser(BrowseMode::Games);
+      return;
+    }
+    if (page == Page::Storage) {
+      storageAction(b);
       return;
     }
     if (b == Button::Up || b == Button::Down) {
