@@ -28,7 +28,7 @@ changed). A start shows that list at once and scans the card again on a worker
 thread; moving around and opening game details or menus use the saved list
 without waiting for the scan to finish. Without a saved library, or with a
 damaged one, the start scans first. RPG Maker MV and MZ games appear in their
-own engine tabs and launch through `app0:/mvmz.self` (early alpha support).
+own engine tabs and launch through `app0:/mvmz.self` (beta support).
 
 - Up reaches the toolbar: view (carousel, grid, list), Add games, search and filter.
   Up again reaches the top bar's About and Settings (the gear). L/R switch the

@@ -181,7 +181,7 @@ const Image &View::welcomeSlide(const UI &u, int slide) {
     break;
   }
   case Welcome::MvMz: {
-    heading("MV and MZ", "MV and MZ games, in early alpha");
+    heading("MV and MZ", "MV and MZ games, in beta");
     // The covers of the games tested for this release, as on What's new.
     const Image &banner = icon("news-banner");
     if (!banner.empty()) {

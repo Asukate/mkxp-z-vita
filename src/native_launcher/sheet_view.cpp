@@ -1098,7 +1098,7 @@ void View::buildSheet(const UI &u) {
       row(Row::Action, "Check now");
       row(Row::Nav, "Newer release notes", u.releaseNotice.tag.empty() ? "None found" : u.releaseNotice.tag);
       focusRow = u.setting;
-      notes = {tr("Checks published Alpha releases. Nothing is shown when you are up to date or offline."),
+      notes = {tr("Checks published Beta releases. Nothing is shown when you are up to date or offline."),
                tr("Updates are downloaded and installed by hand.")};
       left = {cross, back};
     } else if (u.page == Page::Display)

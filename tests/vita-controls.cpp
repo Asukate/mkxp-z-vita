@@ -179,6 +179,11 @@ int main() {
       "v0.3.0");
   assert(newerRelease("[" + release("v0.3.0-alpha", true) + "]", "v0.3.0-alpha")
              .tag.empty());
+  // Alpha to beta to 1.0: each stage is offered the next one, never the last.
+  auto only = [&](const char *tag) { return "[" + release(tag, false) + "]"; };
+  assert(newerRelease(only("v0.8.0-beta"), "v0.7.5-alpha").tag == "v0.8.0-beta");
+  assert(newerRelease(only("v0.7.5-alpha"), "v0.8.0-beta").tag.empty());
+  assert(newerRelease(only("v1.0.0"), "v0.8.0-beta").tag == "v1.0.0");
   assert(newerRelease("invalid", "v0.3.0-alpha").tag.empty());
   bool retrieved = false;
   assert(newerRelease("[]", "v0.3.0-alpha", &retrieved).tag.empty());

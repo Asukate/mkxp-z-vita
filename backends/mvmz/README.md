@@ -2,7 +2,7 @@
 
 HardRPG runs RPG Maker MV and MZ games with this runtime. It ships inside the
 HardRPG package as `app0:/mvmz.self`, and the launcher starts it when you open
-an MV or MZ game. It is in early alpha.
+an MV or MZ game. It is in beta.
 
 The runtime runs the game's own JavaScript on [V8](https://v8.dev/) 12.4 with
 its JIT, and draws through [vitaGL](https://github.com/Rinnegatamante/vitaGL)

@@ -25,7 +25,7 @@ manually. The checker never installs packages or writes game files.
 
 The launcher reads the public
 [GitHub releases API](https://docs.github.com/en/rest/releases/releases#list-releases)
-for Asukate/mkxp-z-vita, without a token. Alpha builds consider published
+for Asukate/mkxp-z-vita, without a token. Alpha and beta builds consider published
 prereleases as well as stable releases; stable builds ignore prereleases. Drafts,
 malformed version tags and release URLs outside this repository are rejected.
 Semantic version ordering prevents announcing an older or equal release. Only

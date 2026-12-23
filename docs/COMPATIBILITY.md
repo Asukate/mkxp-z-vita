@@ -105,10 +105,10 @@ same in-game menu, controls, screen filters and fast forward as other games.
 | Pokémon Nova | XP (Essentials) | 🟡 Partial | Starts since 0.7.5. Checked in the Vita3K emulator; not yet played on a Vita. |
 | Pokémon Infinite Fusion | XP (Essentials) | ⛔ Not supported | Its data is larger than the memory the Vita gives the game; needs memory work. |
 
-## RPG Maker MV and MZ (early alpha)
+## RPG Maker MV and MZ (beta)
 
 > [!NOTE]
-> **RPG Maker MV and MZ support is new in 0.7.0 and is in early alpha testing.**
+> **RPG Maker MV and MZ support arrived in 0.7.0 and is in beta testing.**
 > Frame rates below are from HardRPG 0.7.5 on a real Vita, on the maps and
 > battles its test runs visit.
 > Games run natively on a built-in V8 JavaScript and vitaGL runtime. None of the

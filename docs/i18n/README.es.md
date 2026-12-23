@@ -6,11 +6,11 @@
   <img src="../images/readme-header.gif" width="900" alt="HardRPG en una PS Vita: el launcher, juegos MV y MZ como Fear &amp; Hunger 2: Termina, Look Outside y The Coffin of Andy and Leyley, y después To the Moon, LISA, Hylics y otros juegos">
 </p>
 
-<p align="center"><b>Juega tus juegos de RPG Maker en PlayStation Vita</b><br>XP · VX · VX Ace · 2000 · 2003 · Dante 98 · MV / MZ (alfa)</p>
+<p align="center"><b>Juega tus juegos de RPG Maker en PlayStation Vita</b><br>XP · VX · VX Ace · 2000 · 2003 · Dante 98 · MV / MZ (beta)</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-PS%20Vita-0070d1?style=for-the-badge" alt="Platform: PS Vita">
-  <a href="#status"><img src="https://img.shields.io/badge/Status-Alpha-orange?style=for-the-badge" alt="Status: Alpha"></a>
+  <a href="#status"><img src="https://img.shields.io/badge/Status-Beta-blue?style=for-the-badge" alt="Status: Beta"></a>
   <a href="../COMPATIBILITY.md"><img src="https://img.shields.io/badge/RPG%20Maker-XP%20%2F%20VX%20%2F%20Ace%20%2F%202000%20%2F%202003%20%2F%20Dante%2098%20%2F%20MV%20%2F%20MZ-5865f2?style=for-the-badge" alt="RPG Maker: XP, VX, VX Ace, 2000, 2003, Dante 98, MV, MZ"></a>
   <a href="https://github.com/Asukate/mkxp-z-vita/stargazers"><img src="https://img.shields.io/github/stars/Asukate/mkxp-z-vita?style=for-the-badge&logo=github&label=Star%20HardRPG&color=f5c542" alt="Star HardRPG on GitHub"></a>
 </p>
@@ -21,7 +21,7 @@
 > Esta es una traducción del [README](../../README.md) en inglés. Si algo no coincide, la versión en inglés es la más actual.
 
 **HardRPG** ejecuta juegos de RPG Maker XP, VX, VX Ace, 2000, 2003, Dante 98, MV y
-MZ en la PS Vita (MV y MZ en alfa temprana).
+MZ en la PS Vita (MV y MZ en beta).
 Copia tus juegos a la Vita y ábrelos desde una biblioteca con portadas.
 
 - Los juegos XP, VX y VX Ace funcionan de forma nativa en mkxp-z-vita, el port para
@@ -232,7 +232,7 @@ incluida en la carpeta `Fonts` del propio juego siempre tiene prioridad.
 ## Estado
 
 > [!NOTE]
-> HardRPG está en alfa. Muchos juegos funcionan bien, algunos tienen problemas y unos
+> HardRPG está en beta. Muchos juegos funcionan bien, algunos tienen problemas y unos
 > pocos no arrancan. Consulta la [lista de compatibilidad](../COMPATIBILITY.md) (en inglés) para tu juego.
 
 **0.7.0 Alpha** es la versión actual. Novedades de 0.7.0:
@@ -266,7 +266,7 @@ Versiones anteriores: [0.6.2](../RELEASE-NOTES-0.6.2.md) · [0.6.1](../RELEASE-N
   [logros de HardRPG](../ACHIEVEMENTS.md) (en inglés).
 - Los juegos de RPG Maker **2000 y 2003** funcionan en el EasyRPG Player integrado, desde
   la misma biblioteca.
-- Los juegos de RPG Maker **MV y MZ** (alfa temprana) funcionan de forma nativa en un
+- Los juegos de RPG Maker **MV y MZ** (beta) funcionan de forma nativa en un
   runtime integrado de JavaScript V8 y vitaGL, desde la misma biblioteca, con el menú del
   juego, trucos, controles, teclado en pantalla, rescate tras un fallo, avance rápido y
   aumento de volumen. Aún son frecuentes las caídas de rendimiento, las pausas al cargar
@@ -450,8 +450,8 @@ título. No se descarga. El volumen y el encendido/apagado están en **Ajustes �
 <a id="compatibility"></a>
 ## Compatibilidad
 
-HardRPG ejecuta juegos de RPG Maker XP, VX, VX Ace, 2000, 2003, Dante 98 y (en alfa
-temprana) MV y MZ. Algunos juegos se detienen con un error de script, y los juegos muy
+HardRPG ejecuta juegos de RPG Maker XP, VX, VX Ace, 2000, 2003, Dante 98 y (en beta)
+MV y MZ. Algunos juegos se detienen con un error de script, y los juegos muy
 exigentes pueden ir lentos.
 
 **Cuadros por segundo:** cada versión de RPG Maker tiene su propio límite de velocidad.
@@ -488,13 +488,13 @@ y recursos pesados). Los juegos Dante 98 van a los **56 fps** del PC-98.
 | Corpse Party (1996, original de PC-98) | Dante 98 | 🟡 Funciona a velocidad completa con sonido y guardado, partes finales sin probar |
 | Pokémon Uranium, Pokémon Insurgence | XP (Pokémon Essentials) | 🟡 Funciona, progreso sin probar |
 | Pokémon Infinite Fusion | XP (Pokémon Essentials) | ⛔ No: necesita más memoria de la que la Vita le da al juego |
-| Fear & Hunger | MV | 🟡 Funciona (alfa temprana; ralentizaciones en zonas y batallas pesadas, partes finales sin probar) |
-| Fear & Hunger 2: Termina | MV | 🟡 Funciona (alfa temprana; cargas lentas y caídas de cuadros en mapas concurridos, partes finales sin probar) |
-| The Coffin of Andy and Leyley | MV | 🟡 Funciona (alfa temprana; pausas ocasionales, partes finales sin probar) |
-| Felvidek | MV | 🟡 Funciona (alfa temprana; vídeos y mapas funcionan, partes finales sin probar) |
-| Trench Face | MV | 🟡 Funciona (alfa temprana; pausas breves al cambiar de mapa, partes finales sin probar) |
-| Look Outside | MZ | 🟡 Funciona (alfa temprana; partes finales sin probar) |
-| Saihate Station | MZ | 🟡 Funciona (alfa temprana; caídas de cuadros en escenas pesadas, partes finales sin probar) |
+| Fear & Hunger | MV | 🟡 Funciona (beta; ralentizaciones en zonas y batallas pesadas, partes finales sin probar) |
+| Fear & Hunger 2: Termina | MV | 🟡 Funciona (beta; cargas lentas y caídas de cuadros en mapas concurridos, partes finales sin probar) |
+| The Coffin of Andy and Leyley | MV | 🟡 Funciona (beta; pausas ocasionales, partes finales sin probar) |
+| Felvidek | MV | 🟡 Funciona (beta; vídeos y mapas funcionan, partes finales sin probar) |
+| Trench Face | MV | 🟡 Funciona (beta; pausas breves al cambiar de mapa, partes finales sin probar) |
+| Look Outside | MZ | 🟡 Funciona (beta; partes finales sin probar) |
+| Saihate Station | MZ | 🟡 Funciona (beta; caídas de cuadros en escenas pesadas, partes finales sin probar) |
 
 Un juego que no está en la lista aún no se ha probado. La mayoría de los juegos XP, VX,
 VX Ace, 2000 y 2003 arrancan, así que pruébalo. La
@@ -503,7 +503,7 @@ un juego que no está en la lista? [Cuéntanos](../COMPATIBILITY.md#tested-a-gam
 funcione bien.
 
 > [!NOTE]
-> **El soporte de RPG Maker MV y MZ está en pruebas de alfa temprana.** Los juegos probados
+> **El soporte de RPG Maker MV y MZ está en pruebas beta.** Los juegos probados
 > arrancan y se juegan, pero ninguno se ha jugado de principio a fin todavía, y las caídas
 > de cuadros, las pausas al cargar, los límites de memoria y las incompatibilidades de
 > plugins aún son frecuentes. Los informes y partidas de pruebas MV/MZ son muy bienvenidos.
@@ -564,7 +564,7 @@ informe. Las versiones anteriores de cada partida (copias de partidas) están en
 
 **¿Puede una PS Vita ejecutar juegos de RPG Maker?**
 Sí, con homebrew (HENkaku o Ensō). HardRPG ejecuta juegos de RPG Maker XP, VX, VX Ace,
-2000, 2003, Dante 98 y (en alfa temprana) MV y MZ. Consulta [Instalar](#install).
+2000, 2003, Dante 98 y (en beta) MV y MZ. Consulta [Instalar](#install).
 
 **¿Puedo jugar juegos de RPG Maker XP, VX o VX Ace en la Vita?**
 Sí. HardRPG los ejecuta de forma nativa, con un intérprete de Ruby real, como la versión
@@ -575,7 +575,7 @@ de PC del juego. Los juegos empaquetados en un archivo `Game.rgssad`, `.rgss2a` 
 Sí, todos funcionan en HardRPG. Consulta la [tabla de juegos populares](#compatibility).
 
 **¿Y los juegos de RPG Maker MV y MZ, como Fear & Hunger, Look Outside u OMORI?**
-El soporte de MV y MZ está disponible en **pruebas de alfa temprana** desde la 0.7.0.
+El soporte de MV y MZ está disponible en **pruebas beta** desde la 0.7.0.
 HardRPG ejecuta los juegos MV y MZ de forma nativa en un runtime integrado de JavaScript V8
 y vitaGL. Varios juegos ya arrancan y se juegan (entre ellos Fear & Hunger, Fear & Hunger 2:
 Termina, The Coffin of Andy and Leyley, Felvidek, Trench Face, Look Outside y Saihate
@@ -591,13 +591,13 @@ instalar.
 
 **¿En qué se diferencia de EasyRPG Player para la Vita?**
 EasyRPG Player solo ejecuta juegos de RPG Maker 2000 y 2003. HardRPG incluye EasyRPG Player
-para esos y añade juegos XP, VX, VX Ace, Dante 98 y MV/MZ en alfa, todo en una biblioteca
+para esos y añade juegos XP, VX, VX Ace, Dante 98 y MV/MZ en beta, todo en una biblioteca
 con portadas, controles por juego, rescate tras un fallo y el menú del juego. Tus juegos
 2000 y 2003 pueden quedarse en la carpeta de EasyRPG: añádela con el explorador de carpetas.
 
 **¿Puedo jugar mis juegos de RPG Maker de Steam en la Vita?**
 Si el juego se hizo con RPG Maker XP, VX, VX Ace, 2000, 2003, MV o MZ, sí (con MV y MZ en
-pruebas de alfa temprana). Copia su carpeta desde la carpeta de instalación de Steam
+pruebas beta). Copia su carpeta desde la carpeta de instalación de Steam
 (`steamapps/common/<juego>`) a `ux0:/data/hardrpg/games/`. Copia la carpeta que tiene
 `Game.ini`, `RPG_RT.ini` o `index.html` / `www/`.
 
@@ -702,7 +702,7 @@ la anterior. Por favor, [infórmalo](#something-went-wrong), con tu partida si p
 <a id="screenshots"></a>
 ## Capturas
 
-Juegos MV y MZ (alfa), en una PS Vita con HardRPG 0.7.0:
+Juegos MV y MZ, en una PS Vita con HardRPG 0.7.0:
 
 <table>
   <tr>

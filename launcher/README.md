@@ -3,7 +3,7 @@
 The home screen shows the library's games as a carousel, a grid or a list.
 HardRPG uses a C++ launcher (`src/native_launcher/`); XP, VX and VX Ace games
 run in the RGSS engine, 2000/2003 games in EasyRPG, Dante 98 games in OpenDT,
-and MV/MZ games (early alpha) in the built-in V8 + vitaGL runtime. Starting a
+and MV/MZ games (beta) in the built-in V8 + vitaGL runtime. Starting a
 game restarts the engine into its folder. About (the i icon) shows the version,
 author, repository and dated one-line release notes; the gear opens Settings.
 

@@ -6,11 +6,11 @@
   <img src="../images/readme-header.gif" width="900" alt="PS Vita で動く HardRPG：ランチャー、Fear &amp; Hunger 2: Termina、Look Outside、The Coffin of Andy and Leyley などの MV / MZ ゲーム、To the Moon、LISA、Hylics など">
 </p>
 
-<p align="center"><b>RPGツクールのゲームを PS Vita で遊ぼう</b><br>XP · VX · VX Ace · 2000 · 2003 · Dante 98 · MV / MZ（アルファ）</p>
+<p align="center"><b>RPGツクールのゲームを PS Vita で遊ぼう</b><br>XP · VX · VX Ace · 2000 · 2003 · Dante 98 · MV / MZ（ベータ）</p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-PS%20Vita-0070d1?style=for-the-badge" alt="Platform: PS Vita">
-  <a href="#status"><img src="https://img.shields.io/badge/Status-Alpha-orange?style=for-the-badge" alt="Status: Alpha"></a>
+  <a href="#status"><img src="https://img.shields.io/badge/Status-Beta-blue?style=for-the-badge" alt="Status: Beta"></a>
   <a href="../COMPATIBILITY.md"><img src="https://img.shields.io/badge/RPG%20Maker-XP%20%2F%20VX%20%2F%20Ace%20%2F%202000%20%2F%202003%20%2F%20Dante%2098%20%2F%20MV%20%2F%20MZ-5865f2?style=for-the-badge" alt="RPG Maker: XP, VX, VX Ace, 2000, 2003, Dante 98, MV, MZ"></a>
   <a href="https://github.com/Asukate/mkxp-z-vita/stargazers"><img src="https://img.shields.io/github/stars/Asukate/mkxp-z-vita?style=for-the-badge&logo=github&label=Star%20HardRPG&color=f5c542" alt="Star HardRPG on GitHub"></a>
 </p>
@@ -21,7 +21,7 @@
 > これは英語版 [README](../../README.md) の日本語訳です。内容に違いがある場合は、英語版が最新です。
 
 **HardRPG** は、RPGツクール XP、VX、VX Ace、2000、2003、Dante 98、MV、MZ
-のゲームを PS Vita で遊べるようにするアプリです（MV と MZ は初期アルファ版）。
+のゲームを PS Vita で遊べるようにするアプリです（MV と MZ はベータ版）。
 ゲームを Vita にコピーするだけで、カバー画像つきのライブラリから起動できます。
 
 - XP、VX、VX Ace のゲームは、このリポジトリで Vita 向けに移植した
@@ -234,7 +234,7 @@ Kosugi を使います）。文字はきちんと読めますが、作者が意�
 ## 開発状況
 
 > [!NOTE]
-> HardRPG はアルファ版です。快適に遊べるゲームが多い一方で、問題があるゲームや、
+> HardRPG はベータ版です。快適に遊べるゲームが多い一方で、問題があるゲームや、
 > 起動しないゲームもあります。遊びたいゲームは [動作確認リスト](../COMPATIBILITY.md)（英語）でご確認ください。
 
 現在のリリースは **0.7.0 Alpha** です。0.7.0 の主な変更点：
@@ -267,7 +267,7 @@ Kosugi を使います）。文字はきちんと読めますが、作者が意�
 - Steam 版の XP、VX、VX Ace ゲームでは、実績をローカルで解除できます。
   詳しくは [HardRPG の実績](../ACHIEVEMENTS.md)（英語）をご覧ください。
 - RPGツクール **2000 と 2003** のゲームは、内蔵の EasyRPG Player で、同じライブラリから動きます。
-- RPGツクール **MV と MZ** のゲーム（初期アルファ）は、内蔵の V8 JavaScript と vitaGL
+- RPGツクール **MV と MZ** のゲーム（ベータ）は、内蔵の V8 JavaScript と vitaGL
   のランタイムでネイティブに動きます。同じライブラリから起動でき、ゲーム内メニュー、
   チート、操作設定、画面キーボード、クラッシュ救済、早送り、音量ブーストも使えます。
   処理落ち、読み込み時の停止、未検証のプラグインによる問題はまだよくあります。
@@ -431,7 +431,7 @@ RAWG には無料のキーが必要で、**設定 → ゲーム情報と画像**
 <a id="compatibility"></a>
 ## 動作状況
 
-HardRPG は、RPGツクール XP、VX、VX Ace、2000、2003、Dante 98、そして（初期アルファで）
+HardRPG は、RPGツクール XP、VX、VX Ace、2000、2003、Dante 98、そして（ベータで）
 MV と MZ のゲームを動かします。スクリプトエラーで止まるゲームもあり、とても重いゲームは
 遅くなることがあります。
 
@@ -469,13 +469,13 @@ PC-98 と同じ **56 fps** で動きます。
 | Corpse Party（1996 年、PC-98 オリジナル版） | Dante 98 | 🟡 フルスピードで音もセーブも動作、後半は未確認 |
 | Pokémon Uranium、Pokémon Insurgence | XP（ポケモン Essentials） | 🟡 遊べます、進行は未確認 |
 | Pokémon Infinite Fusion | XP（ポケモン Essentials） | ⛔ 不可：Vita がゲームに割り当てられる以上のメモリが必要 |
-| Fear & Hunger | MV | 🟡 遊べます（初期アルファ。重い場所や戦闘で処理落ち、後半は未確認） |
-| Fear & Hunger 2: Termina | MV | 🟡 遊べます（初期アルファ。読み込みが遅く、にぎやかなマップで処理落ち、後半は未確認） |
-| The Coffin of Andy and Leyley | MV | 🟡 遊べます（初期アルファ。たまに止まる、後半は未確認） |
-| Felvidek | MV | 🟡 遊べます（初期アルファ。ムービーとマップは動作、後半は未確認） |
-| Trench Face | MV | 🟡 遊べます（初期アルファ。マップ移動で少し止まる、後半は未確認） |
-| Look Outside | MZ | 🟡 遊べます（初期アルファ。後半は未確認） |
-| 最果て駅（Saihate Station） | MZ | 🟡 遊べます（初期アルファ。重い場面で処理落ち、後半は未確認） |
+| Fear & Hunger | MV | 🟡 遊べます（ベータ。重い場所や戦闘で処理落ち、後半は未確認） |
+| Fear & Hunger 2: Termina | MV | 🟡 遊べます（ベータ。読み込みが遅く、にぎやかなマップで処理落ち、後半は未確認） |
+| The Coffin of Andy and Leyley | MV | 🟡 遊べます（ベータ。たまに止まる、後半は未確認） |
+| Felvidek | MV | 🟡 遊べます（ベータ。ムービーとマップは動作、後半は未確認） |
+| Trench Face | MV | 🟡 遊べます（ベータ。マップ移動で少し止まる、後半は未確認） |
+| Look Outside | MZ | 🟡 遊べます（ベータ。後半は未確認） |
+| 最果て駅（Saihate Station） | MZ | 🟡 遊べます（ベータ。重い場面で処理落ち、後半は未確認） |
 
 表にないゲームは、まだ確認されていないだけです。XP、VX、VX Ace、2000、2003 の
 ゲームはたいてい起動するので、ぜひ試してみてください。ゲームごとの詳しいメモは
@@ -483,7 +483,7 @@ PC-98 と同じ **56 fps** で動きます。
 問題なく動いた場合も [ぜひ教えてください](../COMPATIBILITY.md#tested-a-game)。
 
 > [!NOTE]
-> **RPGツクール MV と MZ への対応は初期アルファテスト中です。** 確認済みのゲームは起動して
+> **RPGツクール MV と MZ への対応はベータテスト中です。** 確認済みのゲームは起動して
 > 遊べますが、最後までプレイしたものはまだなく、処理落ち、読み込み時の停止、メモリ不足、
 > プラグインの非互換はまだよくあります。MV/MZ の動作報告やセーブデータは大歓迎です。
 
@@ -538,7 +538,7 @@ PC-98 と同じ **56 fps** で動きます。
 
 **PS Vita で RPGツクールのゲームは遊べますか？**
 はい、自作ソフト環境（HENkaku または Ensō）があれば遊べます。HardRPG は RPGツクール XP、
-VX、VX Ace、2000、2003、Dante 98、そして（初期アルファで）MV と MZ のゲームを動かします。
+VX、VX Ace、2000、2003、Dante 98、そして（ベータで）MV と MZ のゲームを動かします。
 [インストール](#install) をご覧ください。
 
 **RPGツクール XP、VX、VX Ace のゲームは遊べますか？**
@@ -549,7 +549,7 @@ VX、VX Ace、2000、2003、Dante 98、そして（初期アルファで）MV �
 はい、どれも HardRPG で遊べます。[人気ゲームの表](#compatibility) をご覧ください。
 
 **Fear & Hunger、Look Outside、OMORI など、RPGツクール MV・MZ のゲームは？**
-0.7.0 から、MV と MZ に **初期アルファテスト** として対応しました。HardRPG は内蔵の
+0.7.0 から、MV と MZ に **ベータテスト** として対応しました。HardRPG は内蔵の
 V8 JavaScript と vitaGL のランタイムで MV・MZ ゲームをネイティブに動かします。いくつかの
 ゲーム（Fear & Hunger、Fear & Hunger 2: Termina、The Coffin of Andy and Leyley、Felvidek、
 Trench Face、Look Outside、最果て駅など）はすでに起動して遊べますが、最後までプレイした
@@ -564,14 +564,14 @@ mkxp の後継として開発が続いている mkxp-z の Vita 移植版で、�
 
 **Vita 版 EasyRPG Player とは何が違いますか？**
 EasyRPG Player が遊べるのは RPGツクール 2000 と 2003 のゲームだけです。HardRPG は
-それらのために EasyRPG Player を内蔵したうえで、XP、VX、VX Ace、Dante 98、アルファ版の
+それらのために EasyRPG Player を内蔵したうえで、XP、VX、VX Ace、Dante 98、ベータ版の
 MV/MZ のゲームにも対応し、すべてをカバー画像つきの 1 つのライブラリ、ゲームごとの操作設定、
 クラッシュ救済、ゲーム内メニューとともに使えます。2000 と 2003 のゲームは EasyRPG の
 フォルダに置いたままでも、フォルダブラウザで追加できます。
 
 **Steam や DLsite で買った RPGツクールのゲームは遊べますか？**
 RPGツクール XP、VX、VX Ace、2000、2003、MV、MZ で作られたゲームなら遊べます（MV と MZ は
-初期アルファテスト中）。Steam ならインストールフォルダ（`steamapps/common/<ゲーム>`）から、
+ベータテスト中）。Steam ならインストールフォルダ（`steamapps/common/<ゲーム>`）から、
 DLsite なら展開したフォルダから、`ux0:/data/hardrpg/games/` にコピーしてください。
 `Game.ini`、`RPG_RT.ini`、または `index.html` / `www/` が入っているフォルダをコピーします。
 
@@ -668,7 +668,7 @@ PC-98 ディスクは内蔵の NP2kai で動きます。[ゲームの追加](#ad
 <a id="screenshots"></a>
 ## スクリーンショット
 
-MV・MZ のゲーム（アルファ）。HardRPG 0.7.0 を動かす PS Vita で撮影：
+MV・MZ のゲーム。HardRPG 0.7.0 を動かす PS Vita で撮影：
 
 <table>
   <tr>

@@ -10,7 +10,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-PS%20Vita-0070d1?style=for-the-badge" alt="Platform: PS Vita">
-  <a href="#status"><img src="https://img.shields.io/badge/Status-Alpha-orange?style=for-the-badge" alt="Status: Alpha"></a>
+  <a href="#status"><img src="https://img.shields.io/badge/Status-Beta-blue?style=for-the-badge" alt="Status: Beta"></a>
   <a href="../COMPATIBILITY.md"><img src="https://img.shields.io/badge/RPG%20Maker-XP%20%2F%20VX%20%2F%20Ace%20%2F%202000%20%2F%202003%20%2F%20Dante%2098%20%2F%20MV%20%2F%20MZ-5865f2?style=for-the-badge" alt="RPG Maker: XP, VX, VX Ace, 2000, 2003, Dante 98, MV, MZ"></a>
   <a href="https://github.com/Asukate/mkxp-z-vita/stargazers"><img src="https://img.shields.io/github/stars/Asukate/mkxp-z-vita?style=for-the-badge&logo=github&label=Star%20HardRPG&color=f5c542" alt="Star HardRPG on GitHub"></a>
 </p>
@@ -21,7 +21,7 @@
 > 本文是英文 [README](../../README.md) 的翻译。如有不一致，以英文版为准。
 
 **HardRPG** 可以在 PS Vita 上运行 RPG Maker XP、VX、VX Ace、2000、2003、Dante 98、MV
-和 MZ 游戏（MV 和 MZ 处于早期测试版）。
+和 MZ 游戏（MV 和 MZ 处于测试版）。
 把游戏复制到 Vita，就能从带封面的游戏库中启动。
 
 - XP、VX 和 VX Ace 游戏在 mkxp-z-vita 上原生运行，这是本仓库为 Vita 移植的
@@ -221,7 +221,7 @@ HardRPG 会列出 ZIP 游戏，但不会解压：在 Vita 上即使是小游戏�
 ## 开发状态
 
 > [!NOTE]
-> HardRPG 处于测试版（Alpha）。很多游戏运行良好，有些有问题，少数无法启动。请在
+> HardRPG 处于测试版（Beta）。很多游戏运行良好，有些有问题，少数无法启动。请在
 > [兼容性列表](../COMPATIBILITY.md)（英文）中查看你的游戏。
 
 当前版本是 **0.7.0 Alpha**。0.7.0 的新内容：
@@ -253,7 +253,7 @@ HardRPG 会列出 ZIP 游戏，但不会解压：在 Vita 上即使是小游戏�
 - 为 XP、VX 和 VX Ace 游戏的 Steam 版提供本地成就。详见
   [HardRPG 成就](../ACHIEVEMENTS.md)（英文）。
 - RPG Maker **2000 和 2003** 游戏在内置的 EasyRPG Player 上运行，从同一个游戏库启动。
-- RPG Maker **MV 和 MZ** 游戏（早期测试版）在内置的 V8 JavaScript 与 vitaGL 运行时上
+- RPG Maker **MV 和 MZ** 游戏（测试版）在内置的 V8 JavaScript 与 vitaGL 运行时上
   原生运行，从同一个游戏库启动，支持游戏内菜单、作弊、操作设置、屏幕键盘、崩溃救援、
   快进和音量增强。性能下降、加载停顿和未经测试的插件问题仍然常见。
 - RPG Maker **Dante 98 和 Dante 98 II** 游戏（PC-98）在内置的 OpenDT 移植版上直接从
@@ -400,7 +400,7 @@ HardRPG 打开并联网时，会在后台为每个新游戏自动查找封面、
 <a id="compatibility"></a>
 ## 兼容性
 
-HardRPG 可以运行 RPG Maker XP、VX、VX Ace、2000、2003、Dante 98，以及（早期测试版的）
+HardRPG 可以运行 RPG Maker XP、VX、VX Ace、2000、2003、Dante 98，以及（测试版的）
 MV 和 MZ 游戏。有些游戏会因脚本错误停止，要求很高的游戏可能会变慢。
 
 **帧率：** 每个 RPG Maker 版本都有自己的速度上限。XP 游戏最高 **40 fps**，所以 40 fps
@@ -435,20 +435,20 @@ MV 和 MZ 游戏。有些游戏会因脚本错误停止，要求很高的游戏�
 | Corpse Party（1996 年 PC-98 原版） | Dante 98 | 🟡 全速运行，声音和存档正常，后期未测试 |
 | Pokémon Uranium、Pokémon Insurgence | XP（Pokémon Essentials） | 🟡 能玩，流程未测试 |
 | Pokémon Infinite Fusion | XP（Pokémon Essentials） | ⛔ 不行：需要的内存超过 Vita 能给游戏的 |
-| Fear & Hunger | MV | 🟡 能玩（早期测试版；繁重区域和战斗中卡顿，后期未测试） |
-| Fear & Hunger 2: Termina | MV | 🟡 能玩（早期测试版；加载慢，热闹的地图掉帧，后期未测试） |
-| The Coffin of Andy and Leyley | MV | 🟡 能玩（早期测试版；偶尔停顿，后期未测试） |
-| Felvidek | MV | 🟡 能玩（早期测试版；影片和地图正常，后期未测试） |
-| Trench Face | MV | 🟡 能玩（早期测试版；切换地图时短暂停顿，后期未测试） |
-| Look Outside | MZ | 🟡 能玩（早期测试版；后期未测试） |
-| Saihate Station（最果站） | MZ | 🟡 能玩（早期测试版；繁重场景掉帧，后期未测试） |
+| Fear & Hunger | MV | 🟡 能玩（测试版；繁重区域和战斗中卡顿，后期未测试） |
+| Fear & Hunger 2: Termina | MV | 🟡 能玩（测试版；加载慢，热闹的地图掉帧，后期未测试） |
+| The Coffin of Andy and Leyley | MV | 🟡 能玩（测试版；偶尔停顿，后期未测试） |
+| Felvidek | MV | 🟡 能玩（测试版；影片和地图正常，后期未测试） |
+| Trench Face | MV | 🟡 能玩（测试版；切换地图时短暂停顿，后期未测试） |
+| Look Outside | MZ | 🟡 能玩（测试版；后期未测试） |
+| Saihate Station（最果站） | MZ | 🟡 能玩（测试版；繁重场景掉帧，后期未测试） |
 
 不在列表中的游戏只是还没有测试。大多数 XP、VX、VX Ace、2000 和 2003 游戏都能启动，不妨
 试试。完整的[兼容性列表](../COMPATIBILITY.md)有每个游戏的说明。玩过不在列表中的游戏？
 即使运行正常，也请[告诉我们](../COMPATIBILITY.md#tested-a-game)。
 
 > [!NOTE]
-> **RPG Maker MV 和 MZ 支持处于早期测试阶段。** 测试过的游戏可以启动和游玩，但还没有一个
+> **RPG Maker MV 和 MZ 支持处于测试阶段。** 测试过的游戏可以启动和游玩，但还没有一个
 > 从头玩到尾，掉帧、加载停顿、内存限制和插件不兼容仍然常见。非常欢迎 MV/MZ 测试的报告和存档。
 
 > [!NOTE]
@@ -498,7 +498,7 @@ MV 和 MZ 游戏。有些游戏会因脚本错误停止，要求很高的游戏�
 
 **PS Vita 能玩 RPG Maker 游戏吗？**
 能，需要自制软件环境（HENkaku 或 Ensō）。HardRPG 可以运行 RPG Maker XP、VX、VX Ace、
-2000、2003、Dante 98，以及（早期测试版的）MV 和 MZ 游戏。见[安装](#install)。
+2000、2003、Dante 98，以及（测试版的）MV 和 MZ 游戏。见[安装](#install)。
 
 **能在 Vita 上玩 RPG Maker XP、VX 或 VX Ace 游戏吗？**
 能。HardRPG 像电脑版一样，用真正的 Ruby 解释器原生运行它们。打包在 `Game.rgssad`、
@@ -508,7 +508,7 @@ MV 和 MZ 游戏。有些游戏会因脚本错误停止，要求很高的游戏�
 能，它们都可以在 HardRPG 上运行。见[热门游戏表](#compatibility)。
 
 **Fear & Hunger、Look Outside、OMORI 等 RPG Maker MV 和 MZ 游戏呢？**
-从 0.7.0 起，MV 和 MZ 支持以 **早期测试版** 提供。HardRPG 在内置的 V8 JavaScript 与
+从 0.7.0 起，MV 和 MZ 支持以 **测试版** 提供。HardRPG 在内置的 V8 JavaScript 与
 vitaGL 运行时上原生运行 MV 和 MZ 游戏。已有多款游戏可以启动和游玩（包括 Fear & Hunger、
 Fear & Hunger 2: Termina、The Coffin of Andy and Leyley、Felvidek、Trench Face、Look
 Outside 和 Saihate Station），但还没有一款从头玩到尾，掉帧、加载停顿和插件问题仍然常见。
@@ -527,7 +527,7 @@ EasyRPG Player 只能运行 RPG Maker 2000 和 2003 游戏。HardRPG 内置了 E
 
 **能在 Vita 上玩我在 Steam 上买的 RPG Maker 游戏吗？**
 如果游戏是用 RPG Maker XP、VX、VX Ace、2000、2003、MV 或 MZ 制作的，就能（MV 和 MZ 处于
-早期测试阶段）。把它的文件夹从 Steam 安装目录（`steamapps/common/<游戏>`）复制到
+测试阶段）。把它的文件夹从 Steam 安装目录（`steamapps/common/<游戏>`）复制到
 `ux0:/data/hardrpg/games/`。复制里面有 `Game.ini`、`RPG_RT.ini` 或 `index.html` / `www/`
 的那个文件夹。
 
@@ -613,7 +613,7 @@ EasyRPG Player 只能运行 RPG Maker 2000 和 2003 游戏。HardRPG 内置了 E
 <a id="screenshots"></a>
 ## 截图
 
-MV 和 MZ 游戏（测试版），摄于运行 HardRPG 0.7.0 的 PS Vita：
+MV 和 MZ 游戏，摄于运行 HardRPG 0.7.0 的 PS Vita：
 
 <table>
   <tr>

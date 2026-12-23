@@ -1,5 +1,5 @@
 name: MV / MZ game report
-description: Tell us how an RPG Maker MV or MZ game runs on HardRPG (early alpha), even if it runs well.
+description: Tell us how an RPG Maker MV or MZ game runs on HardRPG (beta), even if it runs well.
 title: "[MV/MZ] "
 labels: ["engine: MV/MZ", compatibility report, needs triage]
 assignees: [Asukate]
@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        MV and MZ support is new and in early alpha, so every report helps, including games that run well. One game per report. Check the [compatibility list](https://github.com/Asukate/mkxp-z-vita/blob/master/docs/COMPATIBILITY.md) and the [open MV/MZ reports](https://github.com/Asukate/mkxp-z-vita/issues?q=is%3Aissue+%5BMV%2FMZ%5D) first; if your game is there, add to that report instead.
+        MV and MZ support is new and in beta, so every report helps, including games that run well. One game per report. Check the [compatibility list](https://github.com/Asukate/mkxp-z-vita/blob/master/docs/COMPATIBILITY.md) and the [open MV/MZ reports](https://github.com/Asukate/mkxp-z-vita/issues?q=is%3Aissue+%5BMV%2FMZ%5D) first; if your game is there, add to that report instead.
   - type: input
     id: game
     attributes:
@@ -31,7 +31,7 @@ body:
     id: version
     attributes:
       label: HardRPG version
-      placeholder: "For example: 0.7.5 Alpha"
+      placeholder: "For example: 0.8.0 Beta"
     validations:
       required: true
   - type: dropdown
